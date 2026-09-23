@@ -69,6 +69,27 @@ idf.py -C $fwDir -B "$fwDir/build-usb" -D "SDKCONFIG=$fwDir/build-usb/sdkconfig"
 
 也可在已激活 IDF 环境使用 `scripts/build-firmware.ps1 -Transport uart` 或 `usb-validation`。两种固件的业务接口不同；固件校验通过不代表目标接线经过实测。[烧录与首次配对](GETTING_STARTED.md)。
 
+可选 4G 驱动使用单独构建目录：
+
+```powershell
+./scripts/build-firmware.ps1 -Transport cellular-ppp-native-usb
+./scripts/build-firmware.ps1 -Transport cellular-rndis-uart
+```
+
+前者保留电脑原生 USB 接口并启用 UART PPP 构建选项，后者使用电脑 UART 并启用 USB RNDIS 构建选项。启用驱动就检查真实驱动源文件的 SDK API，板级接线能力默认未启用，启动函数会拒绝驱动未声明接线的硬件。必须根据真实板卡在 `menuconfig` 中设置模块 UART、USB Host/VBUS 等资源。
+
+另有 `cellular-ppp-native-usb-wired`、`cellular-rndis-uart-wired` 两种**仅用于编译验证**的模式，合并 `firmware/tests/*-wired.defaults.txt`，覆盖实际驱动启动路径的编译与链接；不可直接烧录到任意开发板。模块的型号与 AT 指令兼容性仍需实机确认，详见 [4G 指南](CELLULAR.md)。
+
+固件离线专项检查：
+
+```powershell
+python firmware/tests/management_payload_budget_test.py
+python firmware/tests/driver_lifecycle_test.py
+python firmware/tests/cellular_header_constraints_test.py
+```
+
+生命周期测试编译真实驱动源文件，通过 SDK 桩注入初始化和清理故障；Windows 下调用 WSL，需要其中的 Python 3 与 C11 编译器 `cc`。策略测试 `firmware/tests/cellular_policy_test.c` 与 `firmware/main/cellular_policy.c` 可使用主机 C11 编译器编译执行。这些检查不替代 SIM 联网或 USB/串口电气验证。
+
 ## 离线发行物
 
 ```powershell
@@ -92,7 +113,7 @@ python -m unittest discover -s scripts -p "*test*.py"
 python scripts/check-source.py
 ```
 
-部分 Python 测试需要 `esp-idf-nvs-partition-gen`，实时测试另需 pyserial、websocket-client 或 Pillow；以脚本帮助和 `packaging/offline-tools-requirements.txt` 为准。Harness 安装器测试需要本机安装 Harness，不能用未安装环境的跳过代替该项通过。
+离线 Python 单测需要 `esp-idf-nvs-partition-gen==0.3.0` 和 `websocket-client==1.9.0`。实时串口测试另需 pyserial，Harness 图片阶段另需 Pillow；以脚本帮助和 `packaging/offline-tools-requirements.txt` 为准。Harness 安装器测试需要本机安装 Harness，不能用未安装环境的跳过代替该项通过。
 
 生成源码归档：`python scripts/source-archive.py --output ../uart2llm-source.zip`。它按源码目录和文件类型清单归档，排除生成资产、缓存、设备凭据和原始测试输出；目标文件已存在时拒绝覆盖。
 

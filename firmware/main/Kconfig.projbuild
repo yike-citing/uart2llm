@@ -27,6 +27,82 @@ config U2_UART_CTS
     int "Tunnel CTS GPIO (-1 absent)"
     range -1 48
     default -1
+config U2_CELLULAR_UART_PPP_DRIVER
+    bool "Compile ESP-MODEM UART PPP support"
+    default n
+    select LWIP_PPP_SUPPORT
+    help
+        Compiles the official esp_modem PPPoS driver. This does not assert that
+        a modem is physically wired; enable the board-wiring option separately.
+config U2_CELLULAR_UART_WIRED
+    bool "Board has a cellular modem wired to UART"
+    default n
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_NUM
+    int "Cellular modem UART controller"
+    range 0 2
+    default 1
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_TX
+    int "Cellular modem TX GPIO (-1 unset)"
+    range -1 48
+    default -1
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_RX
+    int "Cellular modem RX GPIO (-1 unset)"
+    range -1 48
+    default -1
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_RTS
+    int "Cellular modem RTS GPIO (-1 absent)"
+    range -1 48
+    default -1
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_CTS
+    int "Cellular modem CTS GPIO (-1 absent)"
+    range -1 48
+    default -1
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_UART_BAUD
+    int "Cellular modem UART baud rate"
+    range 9600 3000000
+    default 115200
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+config U2_CELLULAR_MODEM_TYPE
+    int "ESP-MODEM device type (0 is generic)"
+    range 0 7
+    default 0
+    depends on U2_CELLULAR_UART_PPP_DRIVER
+    help
+        esp_modem C API device enum: 0 generic, 1 SIM7600, 2 SIM7070,
+        3 SIM7000, 4 BG96, 5 EC20, 6 SIM800, 7 SQN GM02S.
+config U2_CELLULAR_POWER_ENABLE_GPIO
+    int "Optional cellular power-enable GPIO (-1 absent)"
+    range -1 48
+    default -1
+config U2_CELLULAR_POWER_ENABLE_LEVEL
+    int "Active level for cellular power-enable GPIO"
+    range 0 1
+    default 1
+config U2_CELLULAR_RNDIS_DRIVER
+    bool "Compile official USB RNDIS host support"
+    default n
+    help
+        Compiles espressif/iot_usbh_rndis. A separate board-wiring option is
+        required before firmware will start the USB host or drive VBUS.
+config U2_CELLULAR_USB_HOST_WIRED
+    bool "Board has isolated modem USB host wiring and switched VBUS"
+    default n
+    depends on U2_CELLULAR_RNDIS_DRIVER
+config U2_CELLULAR_USB_VBUS_ENABLE_GPIO
+    int "USB host VBUS power-switch enable GPIO (-1 unset)"
+    range -1 48
+    default -1
+    depends on U2_CELLULAR_RNDIS_DRIVER
+config U2_CELLULAR_USB_VBUS_ENABLE_LEVEL
+    int "Active level for USB host VBUS power switch"
+    range 0 1
+    default 1
 config U2_SPI_MOSI
     int "Reserved future SPI MOSI (-1 unused)"
     range -1 48

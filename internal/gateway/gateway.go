@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,10 +24,20 @@ import (
 type Dialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
+
+var errRequestBodyTooLarge = errors.New("request body exceeds 2097152 bytes")
+
 type Gateway struct {
-	Config             func() config.Host
-	Dialer             Dialer
-	Key                func() (string, error)
+	Config         func() config.Host
+	ConfigRevision func() uint64
+	ConfigSnapshot func() (config.Host, uint64)
+	Dialer         Dialer
+	Key            func() (string, error)
+	ResponsesKey   func() (string, error)
+	AnthropicKey   func() (string, error)
+	// ProviderKey resolves credential references from the OS credential store.
+	// It is optional so existing single-upstream installations remain unchanged.
+	ProviderKey        func(string) (string, error)
 	Token              string
 	TLSConfig          *tls.Config
 	LogFailure         func(string)
@@ -34,6 +46,26 @@ type Gateway struct {
 	Requests, Failures atomic.Uint64
 	userPaused         atomic.Bool
 	metrics            statistics
+	discovery          openAIDiscovery
+	automaticWaiter    atomic.Bool
+	providerWaiter     atomic.Bool
+	discoveryRoundWait time.Duration
+	discoveryProbeWait time.Duration
+	providerDiscovery  providerDiscoveryCache
+}
+
+func (g *Gateway) currentConfigRevision() uint64 {
+	if g.ConfigRevision == nil {
+		return 0
+	}
+	return g.ConfigRevision()
+}
+
+func (g *Gateway) currentConfigSnapshot() (config.Host, uint64) {
+	if g.ConfigSnapshot != nil {
+		return g.ConfigSnapshot()
+	}
+	return g.Config(), g.currentConfigRevision()
 }
 
 func (g *Gateway) UserPaused() bool          { return g.userPaused.Load() }
@@ -59,12 +91,8 @@ func Authorized(header, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(v), []byte(token)) == 1
 }
 func Allowed(path string) bool {
-	for _, p := range []string{"/v1/chat/completions", "/v1/fine_tuning/jobs", "/v1/files", "/v1/models"} {
-		if path == p || strings.HasPrefix(path, p+"/") {
-			return true
-		}
-	}
-	return false
+	_, matched, allowed := routeRequest(http.MethodGet, path)
+	return matched && allowed
 }
 func WriteError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -72,23 +100,120 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "proxy_error", "code": code, "message": message}})
 }
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !Authorized(r.Header.Get("Authorization"), g.Token) {
-		WriteError(w, 401, "unauthorized", "local API token required")
-		return
-	}
-	if !Allowed(r.URL.Path) || strings.Contains(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") {
+	cfg, revision := g.currentConfigSnapshot()
+	route, matched, methodAllowed := routeRequest(r.Method, r.URL.Path)
+	if !matched {
+		if !Authorized(r.Header.Get("Authorization"), g.Token) {
+			WriteError(w, 401, "unauthorized", "local API token required")
+			return
+		}
 		WriteError(w, 404, "unsupported_endpoint", "endpoint is outside the supported API families")
 		return
 	}
-	if r.Header.Get("Upgrade") != "" || r.Method == "CONNECT" {
-		WriteError(w, 400, "unsupported_transport", "HTTP and SSE only")
+	if strings.Contains(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") {
+		if !localAuthorized(r, g.Token, route.protocol) {
+			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
+		} else {
+			g.writeError(w, route.protocol, 404, "unsupported_endpoint", "endpoint is outside the supported API families")
+		}
 		return
 	}
-	o := g.metrics.begin(r.Method == "POST" && r.URL.Path == "/v1/chat/completions")
+	if r.Method == http.MethodGet && mappedModelsAvailable(cfg, route.protocol, route.upstream) {
+		if !localAuthorized(r, g.Token, route.protocol) {
+			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
+			return
+		}
+		g.writeMappedModels(w, cfg, route.protocol)
+		return
+	}
+	if r.Method == http.MethodGet && mappedModelEndpoint(route, r.URL) && modelMappingsConfigured(cfg) {
+		if !localAuthorized(r, g.Token, route.protocol) {
+			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
+			return
+		}
+		g.writeMappedModel(w, cfg, route.protocol, mappedModelID(route, r.URL))
+		return
+	}
+	if r.Method != http.MethodGet && mappedModelEndpoint(route, r.URL) && modelMappingsConfigured(cfg) {
+		if !localAuthorized(r, g.Token, route.protocol) {
+			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
+			return
+		}
+		g.writeError(w, route.protocol, http.StatusMethodNotAllowed, "mapped_model_resource_unsupported", "mapped model resources support GET only; resource IDs use the legacy service")
+		return
+	}
+	g.serve(w, r, cfg, revision, route, methodAllowed)
+}
+
+// ServeModels runs a management model-list check through the same admission,
+// TLS and device-dial path as public requests while fixing the selected target.
+func (g *Gateway) ServeModels(w http.ResponseWriter, r *http.Request, protocol Protocol) {
+	cfg, revision := g.currentConfigSnapshot()
+	if mappedModelsAvailable(cfg, protocol, "/models") {
+		if !localAuthorized(r, g.Token, protocol) {
+			g.writeError(w, protocol, 401, "unauthorized", "local API token required")
+			return
+		}
+		g.writeMappedModels(w, cfg, protocol)
+		return
+	}
+	var path string
+	switch protocol {
+	case ProtocolChat:
+		path = "/v1/models"
+	case ProtocolResponses, ProtocolAnthropic:
+		path = "/models"
+	default:
+		WriteError(w, 400, "invalid_protocol", "protocol must be chat, responses or anthropic")
+		return
+	}
+	g.serve(w, r, cfg, revision, route{protocol: protocol, upstream: path, pathAllowed: true}, true)
+}
+
+func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host, revision uint64, selected route, methodAllowed bool) {
+	if !localAuthorized(r, g.Token, selected.protocol) {
+		g.writeError(w, selected.protocol, 401, "unauthorized", "local API token required")
+		return
+	}
+	if !selected.pathAllowed {
+		g.writeError(w, selected.protocol, 404, "unsupported_endpoint", "resource is not supported for this protocol")
+		return
+	}
+	if !methodAllowed {
+		g.writeError(w, selected.protocol, 405, "unsupported_method", "method is not supported for this endpoint")
+		return
+	}
+	var selectedProvider config.Provider
+	var upstreamModel string
+	var mapped bool
+	if r.Header.Get("Upgrade") != "" || r.Method == "CONNECT" {
+		g.writeError(w, selected.protocol, 400, "unsupported_transport", "HTTP and SSE only")
+		return
+	}
+	automaticDone := g.preemptAutomaticDiscovery()
+	providerDone := g.preemptProviderDiscovery()
+	o := g.metrics.begin(selected.protocol, selected.generation)
 	w = &observedWriter{ResponseWriter: w, o: o}
+	var observedKey string
+	var observedAlternate bool
+	var observedProvider config.Provider
+	var observedProviderPath string
 	defer func() {
 		failure := recover()
-		g.metrics.finish(o, failure != nil || r.Context().Err() != nil)
+		cancelled := o.cancelled(failure, r.Context().Err())
+		success, _ := o.outcome(cancelled)
+		g.metrics.finish(o, cancelled)
+		if observedKey != "" && selectedProvider.ID == "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
+			g.observeOpenAIRequest(cfg, revision, observedKey, selected.protocol, observedAlternate, o.status, success && o.terminalSeen)
+		}
+		if observedKey != "" && observedProvider.ID != "" && selectedProvider.ID != "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
+			g.observeProviderOpenAIRequest(observedProvider, observedKey, revision, selected.protocol, observedProviderPath, o.status, success && o.terminalSeen)
+			if !success {
+				// A failed real request does not replay or switch providers. It may,
+				// however, trigger the bounded OPTIONS discovery for the next request.
+				g.scheduleProviderDiscovery(context.Background(), cfg, observedProvider, observedKey, revision)
+			}
+		}
 		if failure != nil {
 			panic(failure)
 		}
@@ -96,21 +221,67 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.UserPaused() {
 		o.rejected = true
 		w.Header().Set("Retry-After", "1")
-		WriteError(w, 503, "proxy_paused", "proxy is paused; resume from tray or management")
+		g.writeError(w, selected.protocol, 503, "proxy_paused", "proxy is paused; resume from tray or management")
 		return
 	}
-	cfg := g.Config()
 	if g.maintenance.Load() {
 		o.rejected = true
-		WriteError(w, 503, "maintenance", "device configuration or firmware maintenance in progress")
+		g.writeError(w, selected.protocol, 503, "maintenance", "device configuration or firmware maintenance in progress")
 		return
+	}
+	if providerDone != nil {
+		if !g.providerWaiter.CompareAndSwap(false, true) {
+			o.rejected = true
+			w.Header().Set("Retry-After", "1")
+			g.writeError(w, selected.protocol, 503, "capacity_exceeded", "background discovery is stopping")
+			return
+		}
+		select {
+		case <-providerDone:
+			g.providerWaiter.Store(false)
+		case <-r.Context().Done():
+			g.providerWaiter.Store(false)
+			o.rejected = true
+			return
+		case <-time.After(automaticDiscoveryPreemptionTimeout):
+			g.providerWaiter.Store(false)
+			o.rejected = true
+			w.Header().Set("Retry-After", "1")
+			g.writeError(w, selected.protocol, 503, "capacity_exceeded", "background discovery is stopping")
+			return
+		}
 	}
 	for {
 		n := g.active.Load()
 		if n >= int32(cfg.MaxConcurrent) {
+			if automaticDone != nil && g.automaticWaiter.CompareAndSwap(false, true) {
+				timer := time.NewTimer(automaticDiscoveryPreemptionTimeout)
+				select {
+				case <-automaticDone:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				case <-timer.C:
+				case <-r.Context().Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					g.automaticWaiter.Store(false)
+					return
+				}
+				g.automaticWaiter.Store(false)
+				automaticDone = nil
+				continue
+			}
 			o.rejected = true
 			w.Header().Set("Retry-After", "1")
-			WriteError(w, 503, "capacity_exceeded", "all upstream request slots are occupied")
+			g.writeError(w, selected.protocol, 503, "capacity_exceeded", "all upstream request slots are occupied")
 			return
 		}
 		if g.active.CompareAndSwap(n, n+1) {
@@ -120,22 +291,105 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.active.Add(-1)
 	if g.maintenance.Load() {
 		o.rejected = true
-		WriteError(w, 503, "maintenance", "device configuration or firmware maintenance in progress")
+		g.writeError(w, selected.protocol, 503, "maintenance", "device configuration or firmware maintenance in progress")
 		return
+	}
+	// Enter admission before reading a model-bearing request body. This keeps a
+	// slow local sender inside the same four-slot and idle-time bounds as the
+	// eventual upstream operation.
+	rc := http.NewResponseController(w)
+	if e := rc.EnableFullDuplex(); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		g.writeError(w, selected.protocol, 500, "duplex_unavailable", "cannot enable streaming duplex transfer")
+		return
+	}
+	r.Body = &idleBody{ReadCloser: &countedBody{ReadCloser: r.Body, o: o}, rc: rc, idle: time.Duration(cfg.IdleTimeout) * time.Second}
+	if routeUsesModelMapping(selected) {
+		_, mappings := configuredProviderMappings(cfg)
+		if len(mappings) > 0 {
+			if _, err := requestModel(r); err != nil {
+				status, code := http.StatusBadRequest, "invalid_request"
+				if errors.Is(err, errRequestBodyTooLarge) {
+					status, code = http.StatusRequestEntityTooLarge, "request_too_large"
+				}
+				g.writeError(w, selected.protocol, status, code, err.Error())
+				return
+			}
+		}
+	}
+	selectedProvider, upstreamModel, mapped = g.providerRoute(cfg, selected, r)
+	// Legacy protocol switches apply only to the legacy single-upstream service.
+	// A configured mapping selects its named provider and is gated by that
+	// provider's native protocol instead of the old global switch.
+	if selectedProvider.ID == "" && !mapped && !protocolEnabled(cfg, selected.protocol) {
+		g.writeError(w, selected.protocol, 404, "protocol_disabled", string(selected.protocol)+" protocol is disabled")
+		return
+	}
+	if mapped {
+		if selectedProvider.ID == "" || upstreamModel == "" {
+			g.writeError(w, selected.protocol, 404, "model_not_found", "no enabled provider mapping matches request model")
+			return
+		}
+		if selectedProvider.BaseURL == "" {
+			g.writeError(w, selected.protocol, 502, "provider_unavailable", "selected provider has no base URL")
+			return
+		}
+		if publicModel, modelErr := requestModel(r); modelErr == nil {
+			o.publicModel = publicModel
+		}
+		o.model = upstreamModel
+		if err := rewriteModelBody(r, upstreamModel); err != nil {
+			status, code := http.StatusBadRequest, "invalid_request"
+			if errors.Is(err, errRequestBodyTooLarge) {
+				status, code = http.StatusRequestEntityTooLarge, "request_too_large"
+			}
+			g.writeError(w, selected.protocol, status, code, err.Error())
+			return
+		}
 	}
 	g.Requests.Add(1)
-	key, e := g.Key()
+	key, e := g.keyForProvider(cfg, selected.protocol, selectedProvider)
 	if e != nil || key == "" {
-		WriteError(w, 503, "upstream_key_missing", "configure an upstream API key")
+		g.writeError(w, selected.protocol, 503, "upstream_key_missing", "configure an upstream API key")
 		return
 	}
-	target, e := url.Parse(cfg.UpstreamURL)
+	targetURL := g.targetURLForProvider(cfg, selected.protocol, selectedProvider)
+	target, e := url.Parse(targetURL)
 	if e != nil || target.Scheme != "https" {
-		WriteError(w, 500, "invalid_upstream", "invalid upstream configuration")
+		g.writeError(w, selected.protocol, 500, "invalid_upstream", "invalid upstream configuration")
 		return
+	}
+	if mapped && selected.protocol == ProtocolAnthropic {
+		base, escaped := anthropicV1Base(strings.TrimRight(target.Path, "/"), strings.TrimRight(target.EscapedPath(), "/"))
+		target.Path = base
+		target.RawPath = ""
+		if escaped != base {
+			target.RawPath = escaped
+		}
+	}
+	if selectedProvider.ID == "" && cfg.OpenAIUnified && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) {
+		observedKey = key
+		if routeUsesOpenAIDiscovery(selected) {
+			observedAlternate = g.selectedOpenAIAlternate(cfg, revision, key, selected.protocol)
+		}
+	} else if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation {
+		observedProvider, observedKey = selectedProvider, key
+	}
+	namedPath := ""
+	if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) {
+		namedPath = g.cachedProviderPath(selectedProvider, key, revision, selected.protocol)
+		if selected.generation {
+			observedProviderPath = providerObservationPath(target, r.URL, selected)
+			if namedPath != "" {
+				observedProviderPath = namedPath
+			}
+		}
 	}
 	// A fresh transport per request disables connection reuse/replay of ambiguous requests.
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ForceAttemptHTTP2: false, MaxConnsPerHost: 1, ResponseHeaderTimeout: time.Duration(cfg.HeaderTimeout) * time.Second, TLSHandshakeTimeout: time.Duration(cfg.ConnectTimeout) * time.Second, TLSClientConfig: g.TLSConfig}
+	headerTimeout := cfg.HeaderTimeout
+	if mapped && selectedProvider.TimeoutSeconds > 0 {
+		headerTimeout = selectedProvider.TimeoutSeconds
+	}
+	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ForceAttemptHTTP2: false, MaxConnsPerHost: 1, ResponseHeaderTimeout: time.Duration(headerTimeout) * time.Second, TLSHandshakeTimeout: time.Duration(cfg.ConnectTimeout) * time.Second, TLSClientConfig: g.TLSConfig}
 	connections := newRequestConnections(g.Dialer, time.Duration(cfg.ConnectTimeout)*time.Second, time.Duration(cfg.IdleTimeout)*time.Second)
 	// net/http can close a non-reusable connection on its read goroutine after
 	// ReverseProxy returns. Keep admission occupied through the serial CLOSE
@@ -144,32 +398,40 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	tr.DialContext = connections.dial
 	defer tr.CloseIdleConnections()
 	p := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, BufferPool: buffers{}, ErrorLog: log.New(failureWriter{g}, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
-		path := pr.In.URL.Path
-		base := strings.TrimRight(target.Path, "/")
-		if base != "" {
-			path = base + strings.TrimPrefix(path, "/v1")
+		path, rawPath := targetPathMode(target, pr.In.URL, selected, observedAlternate)
+		if namedPath != "" {
+			path, rawPath = providerDiscoveredPath(namedPath, pr.In.URL, selected)
 		}
 		pr.Out.URL.Scheme = target.Scheme
 		pr.Out.URL.Host = target.Host
 		pr.Out.URL.Path = path
-		pr.Out.URL.RawPath = pr.In.URL.RawPath
-		if base != "" && pr.In.URL.RawPath != "" {
-			pr.Out.URL.RawPath = strings.TrimRight(target.EscapedPath(), "/") + strings.TrimPrefix(pr.In.URL.EscapedPath(), "/v1")
-		}
+		pr.Out.URL.RawPath = rawPath
 		pr.Out.Host = target.Host
-		pr.Out.Header.Set("Authorization", "Bearer "+key)
+		pr.Out.Header.Del("Authorization")
+		pr.Out.Header.Del("x-api-key")
+		if selected.protocol == ProtocolAnthropic {
+			pr.Out.Header.Set("x-api-key", key)
+		} else {
+			pr.Out.Header.Set("Authorization", "Bearer "+key)
+		}
 		pr.Out.Header.Del("Cookie")
 		pr.Out.Header.Del("Proxy-Authorization")
 		pr.Out.Header.Del("X-Forwarded-For")
 		pr.Out.Header.Del("Forwarded")
 		pr.Out.Header.Del("X-Forwarded-Host")
 		pr.Out.Header.Del("X-Forwarded-Proto")
+		if mapped {
+			for name, value := range selectedProvider.Headers {
+				pr.Out.Header.Set(name, value)
+			}
+		}
 		pr.Out.GetBody = nil
 	}, ModifyResponse: func(response *http.Response) error {
-		if o.chat && response.StatusCode >= 200 && response.StatusCode < 300 && response.Header.Get("Content-Encoding") == "" {
+		if o.generation && response.StatusCode >= 200 && response.StatusCode < 300 {
 			kind := response.Header.Get("Content-Type")
-			if strings.Contains(kind, "text/event-stream") || strings.Contains(kind, "application/json") {
-				response.Body = &usageBody{ReadCloser: response.Body, o: o, sse: strings.Contains(kind, "text/event-stream")}
+			o.sse = strings.Contains(kind, "text/event-stream")
+			if response.Header.Get("Content-Encoding") == "" && (o.sse || strings.Contains(kind, "application/json")) {
+				response.Body = &usageBody{ReadCloser: response.Body, o: o, protocol: selected.protocol, sse: o.sse}
 			}
 		}
 		return nil
@@ -184,18 +446,413 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = 504
 			code = "upstream_timeout"
 		}
-		WriteError(w, status, code, "upstream connection failed; inspect local diagnostics")
+		g.writeError(w, selected.protocol, status, code, "upstream connection failed; inspect local diagnostics")
 	}}
-	// Limit inactivity at the local client too. There is intentionally no total request timeout.
-	rc := http.NewResponseController(w)
-	// HTTP/1 must not drain/close the incoming body while the upstream writer
-	// is finishing it and an early streaming response is already flowing.
-	if e := rc.EnableFullDuplex(); e != nil && !errors.Is(e, http.ErrNotSupported) {
-		WriteError(w, 500, "duplex_unavailable", "cannot enable streaming duplex transfer")
+	g.metrics.attempt(o)
+	p.ServeHTTP(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r)
+}
+
+func routeUsesOpenAIDiscovery(selected route) bool {
+	switch selected.protocol {
+	case ProtocolChat:
+		return selected.upstream == "/v1/chat/completions" || strings.HasPrefix(selected.upstream, "/v1/chat/completions/")
+	case ProtocolResponses:
+		return selected.upstream == "/responses" || strings.HasPrefix(selected.upstream, "/responses/")
+	default:
+		return false
+	}
+}
+
+// providerDiscoveredPath swaps only the discovered API-family root and keeps
+// resource suffixes such as Responses /compact and /input_tokens intact.
+func providerDiscoveredPath(root string, incoming *url.URL, selected route) (string, string) {
+	if selected.protocol == ProtocolResponses {
+		suffix := strings.TrimPrefix(selected.upstream, "/responses")
+		return strings.TrimRight(root, "/") + suffix, ""
+	}
+	return root, ""
+}
+
+func providerObservationPath(target, incoming *url.URL, selected route) string {
+	rootRoute := selected
+	if selected.protocol == ProtocolResponses {
+		rootRoute.upstream = "/responses"
+	}
+	path, _ := targetPathMode(target, incoming, rootRoute, false)
+	return path
+}
+
+func (g *Gateway) targetURL(cfg config.Host, protocol Protocol) string {
+	switch protocol {
+	case ProtocolResponses:
+		if cfg.OpenAIUnified {
+			return cfg.UpstreamURL
+		}
+		return cfg.ResponsesURL
+	case ProtocolAnthropic:
+		return cfg.AnthropicURL
+	default:
+		return cfg.UpstreamURL
+	}
+}
+
+func (g *Gateway) targetURLForProvider(cfg config.Host, protocol Protocol, p config.Provider) string {
+	if p.ID != "" {
+		return p.BaseURL
+	}
+	return g.targetURL(cfg, protocol)
+}
+
+func (g *Gateway) keyForProvider(cfg config.Host, protocol Protocol, p config.Provider) (string, error) {
+	if p.ID != "" {
+		if g.ProviderKey != nil {
+			return g.ProviderKey(p.CredentialRef)
+		}
+		// A named reference is intentionally never interpreted as a secret. This
+		// compatibility exception permits existing shared slots during migration.
+		if p.CredentialRef == "upstream-key" || p.CredentialRef == "responses-key" || p.CredentialRef == "anthropic-key" {
+			return g.key(cfg, protocol)
+		}
+		return "", errors.New("provider credential unavailable")
+	}
+	return g.key(cfg, protocol)
+}
+
+func configuredProviderMappings(cfg config.Host) ([]config.Provider, []config.ModelMapping) {
+	providers := []config.Provider{}
+	mappings := []config.ModelMapping{}
+	if cfg.Providers != nil {
+		providers = *cfg.Providers
+	}
+	if cfg.ModelMappings != nil {
+		mappings = *cfg.ModelMappings
+	}
+	return providers, mappings
+}
+
+func modelMappingsConfigured(cfg config.Host) bool {
+	return cfg.ModelMappings != nil
+}
+
+func mappingProtocol(protocol Protocol) string {
+	if protocol == ProtocolAnthropic {
+		return "anthropic"
+	}
+	if protocol == ProtocolChat || protocol == ProtocolResponses {
+		return "openai"
+	}
+	return ""
+}
+
+func mappedModelsAvailable(cfg config.Host, protocol Protocol, upstream string) bool {
+	if protocol != ProtocolChat && protocol != ProtocolResponses && protocol != ProtocolAnthropic {
+		return false
+	}
+	if upstream != "/v1/models" && upstream != "/models" {
+		return false
+	}
+	providers, mappings := configuredProviderMappings(cfg)
+	// Once mappings exist, the configured catalog is authoritative even when
+	// every row is disabled. Falling through would expose an unrelated legacy
+	// upstream model list and make disabled models appear to be available.
+	if !modelMappingsConfigured(cfg) {
+		return false
+	}
+	for _, m := range mappings {
+		if !m.Enabled {
+			continue
+		}
+		if _, _, ok := config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, mappingProtocol(protocol)); ok {
+			return true
+		}
+	}
+	// An explicit empty/disabled catalog is authoritative and must still
+	// intercept the list endpoint so the caller sees an empty list.
+	return true
+}
+
+func (g *Gateway) writeMappedModels(w http.ResponseWriter, cfg config.Host, protocol Protocol) {
+	providers, mappings := configuredProviderMappings(cfg)
+	seen := map[string]bool{}
+	data := make([]map[string]any, 0)
+	for _, m := range config.SortMappings(mappings) {
+		if !m.Enabled || seen[m.DownstreamModel] {
+			continue
+		}
+		p, _, ok := config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, mappingProtocol(protocol))
+		if !ok {
+			continue
+		}
+		seen[m.DownstreamModel] = true
+		if protocol == ProtocolAnthropic {
+			data = append(data, map[string]any{"id": m.DownstreamModel, "type": "model", "display_name": m.DownstreamModel, "created_at": "1970-01-01T00:00:00Z"})
+		} else {
+			data = append(data, map[string]any{"id": m.DownstreamModel, "object": "model", "created": 0, "owned_by": p.DisplayName, "capabilities": m.Capabilities})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if protocol == ProtocolAnthropic {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data, "has_more": false, "first_id": "", "last_id": ""})
 		return
 	}
-	r.Body = &idleBody{ReadCloser: &countedBody{ReadCloser: r.Body, o: o}, rc: rc, idle: time.Duration(cfg.IdleTimeout) * time.Second}
-	p.ServeHTTP(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r)
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+func mappedModelEndpoint(selected route, u *url.URL) bool {
+	if selected.protocol == ProtocolAnthropic {
+		return strings.HasPrefix(u.Path, "/anthropic/v1/models/") || strings.HasPrefix(u.Path, "/v1/models/")
+	}
+	return selected.protocol == ProtocolChat && strings.HasPrefix(u.Path, "/v1/models/")
+}
+
+func mappedModelID(selected route, u *url.URL) string {
+	path := u.EscapedPath()
+	for _, prefix := range []string{"/anthropic/v1/models/", "/v1/models/"} {
+		if strings.HasPrefix(path, prefix) {
+			value, err := url.PathUnescape(strings.TrimPrefix(path, prefix))
+			if err == nil {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func (g *Gateway) writeMappedModel(w http.ResponseWriter, cfg config.Host, protocol Protocol, model string) {
+	providers, mappings := configuredProviderMappings(cfg)
+	p, m, ok := config.FindModelMappingForProtocol(providers, mappings, model, mappingProtocol(protocol))
+	if !ok {
+		g.writeError(w, protocol, http.StatusNotFound, "model_not_found", "no enabled provider mapping matches request model")
+		return
+	}
+	var value map[string]any
+	if protocol == ProtocolAnthropic {
+		value = map[string]any{"id": m.DownstreamModel, "type": "model", "display_name": m.DownstreamModel, "created_at": "1970-01-01T00:00:00Z"}
+	} else {
+		value = map[string]any{"id": m.DownstreamModel, "object": "model", "created": 0, "owned_by": p.DisplayName}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (g *Gateway) providerRoute(cfg config.Host, selected route, r *http.Request) (config.Provider, string, bool) {
+	if !routeUsesModelMapping(selected) {
+		return config.Provider{}, "", false
+	}
+	providers, mappings := configuredProviderMappings(cfg)
+	if !modelMappingsConfigured(cfg) {
+		return config.Provider{}, "", false
+	}
+	model, err := requestModel(r)
+	if err != nil || model == "" {
+		return config.Provider{}, "", true
+	}
+	p, m, ok := config.FindModelMappingForProtocol(providers, mappings, model, mappingProtocol(selected.protocol))
+	if !ok {
+		return config.Provider{}, "", true
+	}
+	return p, m.SourceModel, true
+}
+
+func routeUsesModelMapping(selected route) bool {
+	if selected.protocol != ProtocolChat && selected.protocol != ProtocolResponses && selected.protocol != ProtocolAnthropic {
+		return false
+	}
+	return selected.generation || (selected.protocol == ProtocolResponses && selected.upstream == "/responses/input_tokens") || (selected.protocol == ProtocolAnthropic && selected.upstream == "/messages/count_tokens")
+}
+
+func requestModel(r *http.Request) (string, error) {
+	if r.Body == nil {
+		return "", nil
+	}
+	b, err := readBoundedRequestBody(r, 2<<20)
+	if err != nil {
+		return "", err
+	}
+	var payload struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return "", err
+	}
+	return payload.Model, nil
+}
+
+func rewriteModelBody(r *http.Request, model string) error {
+	if r.Body == nil {
+		return errors.New("model is required")
+	}
+	b, err := readBoundedRequestBody(r, 2<<20)
+	if err != nil {
+		return err
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(b, &payload); err != nil {
+		return err
+	}
+	encodedModel, err := json.Marshal(model)
+	if err != nil {
+		return err
+	}
+	payload["model"] = encodedModel
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(out))
+	r.ContentLength = int64(len(out))
+	r.Header.Set("Content-Length", strconv.Itoa(len(out)))
+	return nil
+}
+
+func readBoundedRequestBody(r *http.Request, limit int64) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	closeErr := r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	if int64(len(b)) > limit {
+		return nil, errRequestBodyTooLarge
+	}
+	return b, nil
+}
+
+func (g *Gateway) key(cfg config.Host, protocol Protocol) (string, error) {
+	if cfg.OpenAIUnified && (protocol != ProtocolAnthropic || cfg.AnthropicKeySource == "shared") {
+		if cfg.OpenAIKeySource == config.OpenAIKeySourceResponses {
+			if g.ResponsesKey == nil {
+				return "", errors.New("responses key unavailable")
+			}
+			return g.ResponsesKey()
+		}
+		if g.Key == nil {
+			return "", errors.New("openai key unavailable")
+		}
+		return g.Key()
+	}
+	if protocol == ProtocolResponses && cfg.ResponsesKeySource == "dedicated" {
+		if g.ResponsesKey == nil {
+			return "", errors.New("responses key unavailable")
+		}
+		return g.ResponsesKey()
+	}
+	if protocol == ProtocolAnthropic && cfg.AnthropicKeySource == "dedicated" {
+		if g.AnthropicKey == nil {
+			return "", errors.New("anthropic key unavailable")
+		}
+		return g.AnthropicKey()
+	}
+	if g.Key == nil {
+		return "", errors.New("shared key unavailable")
+	}
+	return g.Key()
+}
+
+func (g *Gateway) writeError(w http.ResponseWriter, protocol Protocol, status int, code, message string) {
+	if protocol != ProtocolAnthropic {
+		WriteError(w, status, code, message)
+		return
+	}
+	typeName := "invalid_request_error"
+	if status == http.StatusUnauthorized {
+		typeName = "authentication_error"
+	}
+	if status == http.StatusServiceUnavailable {
+		typeName = "overloaded_error"
+	}
+	if status >= 500 && status != http.StatusServiceUnavailable {
+		typeName = "api_error"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": typeName, "message": message}})
+}
+
+func targetPath(target *url.URL, incoming *url.URL, selected route) (string, string) {
+	return targetPathMode(target, incoming, selected, false)
+}
+
+func targetPathMode(target *url.URL, incoming *url.URL, selected route, alternate bool) (string, string) {
+	base := strings.TrimRight(target.Path, "/")
+	baseEscaped := strings.TrimRight(target.EscapedPath(), "/")
+	if alternate && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) {
+		configured := base
+		configuredEscaped := baseEscaped
+		if selected.protocol == ProtocolChat && configured == "" {
+			configured, configuredEscaped = "/v1", "/v1"
+		}
+		base = toggleV1Path(configured)
+		baseEscaped = toggleV1Path(configuredEscaped)
+		if selected.protocol == ProtocolChat {
+			path := base + strings.TrimPrefix(selected.upstream, "/v1")
+			raw := ""
+			if incoming.RawPath != "" || baseEscaped != base {
+				raw = baseEscaped + strings.TrimPrefix(incoming.EscapedPath(), "/v1")
+			}
+			return path, raw
+		}
+	}
+	if selected.protocol == ProtocolChat {
+		path := selected.upstream
+		raw := incoming.RawPath
+		if base != "" {
+			path = base + strings.TrimPrefix(path, "/v1")
+			if incoming.RawPath != "" {
+				raw = baseEscaped + strings.TrimPrefix(incoming.EscapedPath(), "/v1")
+			}
+		}
+		return path, raw
+	}
+	path := base + selected.upstream
+	if base == "" {
+		path = selected.upstream
+	}
+	rawSuffix := selected.upstream
+	if incoming.RawPath != "" {
+		switch selected.protocol {
+		case ProtocolResponses:
+			rawSuffix = strings.TrimPrefix(incoming.EscapedPath(), "/v1")
+		case ProtocolAnthropic:
+			rawSuffix = incoming.EscapedPath()
+			if strings.HasPrefix(rawSuffix, "/anthropic/v1") {
+				rawSuffix = strings.TrimPrefix(rawSuffix, "/anthropic/v1")
+			} else {
+				rawSuffix = strings.TrimPrefix(rawSuffix, "/v1")
+			}
+		}
+	}
+	raw := ""
+	if incoming.RawPath != "" || baseEscaped != base {
+		raw = baseEscaped + rawSuffix
+	}
+	return path, raw
+}
+
+// Anthropic base URLs identify the API root. Accept an explicit /v1 for
+// existing configurations and append it once for root or prefixed URLs.
+func anthropicV1Base(base, escaped string) (string, string) {
+	if !strings.HasSuffix(base, "/v1") {
+		return base + "/v1", escaped + "/v1"
+	}
+	return base, escaped
+}
+
+func toggleV1Path(path string) string {
+	path = strings.TrimRight(path, "/")
+	if path == "/v1" {
+		return ""
+	}
+	if strings.HasSuffix(path, "/v1") {
+		return strings.TrimSuffix(path, "/v1")
+	}
+	return path + "/v1"
 }
 
 type idleConn struct {

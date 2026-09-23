@@ -55,9 +55,16 @@ type Snapshot struct {
 			Tasks float64 `json:"tasks"`
 		} `json:"memory"`
 		Network struct {
-			Connected bool     `json:"connected"`
-			RSSI      *float64 `json:"rssi_dbm"`
-			IP        string   `json:"address"`
+			Connected     bool     `json:"connected"`
+			ActiveUplink  string   `json:"active_uplink"`
+			WiFiConnected *bool    `json:"wifi_connected"`
+			RSSI          *float64 `json:"rssi_dbm"`
+			IP            string   `json:"address"`
+			Cellular      struct {
+				Phase              string `json:"phase"`
+				EffectiveTransport string `json:"effective_transport"`
+				DowngradeReason    string `json:"downgrade_reason"`
+			} `json:"cellular"`
 		} `json:"network"`
 	} `json:"device"`
 	LLM gateway.Statistics `json:"llm"`
@@ -91,7 +98,7 @@ func (s Snapshot) Status() string {
 		return "等待设备状态"
 	}
 	if !s.Device.Network.Connected {
-		return "Wi-Fi 未连接"
+		return "网络未连接"
 	}
 	if s.LLM.Active > 0 {
 		return fmt.Sprintf("正在处理 %d 个请求", s.LLM.Active)
@@ -99,6 +106,15 @@ func (s Snapshot) Status() string {
 	return "已就绪"
 }
 func row(s string) Item { return Item{Label: s} }
+func (s Snapshot) wifiConnected() bool {
+	if s.Device == nil {
+		return false
+	}
+	if s.Device.Network.WiFiConnected != nil {
+		return *s.Device.Network.WiFiConnected
+	}
+	return s.Device.Network.Connected
+}
 func (s Snapshot) Telemetry() []Item {
 	transport := "传输方式：等待设备确认"
 	if s.Fresh() {
@@ -112,13 +128,34 @@ func (s Snapshot) Telemetry() []Item {
 	if !s.Fresh() {
 		return append(rows, row("设备遥测不可用或已过期"))
 	}
+	uplink := "无可用上行连接"
+	switch s.Device.Network.ActiveUplink {
+	case "cellular":
+		uplink = "4G 蜂窝网络"
+		if s.Device.Network.Cellular.EffectiveTransport != "" {
+			uplink += "（" + s.Device.Network.Cellular.EffectiveTransport + "）"
+		}
+	case "wifi":
+		uplink = "Wi-Fi"
+	default:
+		if s.Device.Network.Connected {
+			uplink = "网络已连接"
+		}
+	}
+	rows = append(rows, row("上行："+uplink))
 	wifi := "未连接"
-	if s.Device.Network.Connected {
+	if s.wifiConnected() {
 		wifi = "已连接"
 	}
 	rows = append(rows, row("Wi-Fi："+wifi))
 	if s.Device.Network.RSSI != nil {
-		rows = append(rows, row(fmt.Sprintf("信号：%.0f dBm", *s.Device.Network.RSSI)))
+		rows = append(rows, row(fmt.Sprintf("Wi-Fi 信号：%.0f dBm", *s.Device.Network.RSSI)))
+	}
+	if s.Device.Network.Cellular.Phase != "" {
+		rows = append(rows, row("4G 状态："+s.Device.Network.Cellular.Phase))
+	}
+	if s.Device.Network.Cellular.DowngradeReason != "" {
+		rows = append(rows, row("4G 降级原因："+s.Device.Network.Cellular.DowngradeReason))
 	}
 	if s.Device.Network.IP != "" {
 		rows = append(rows, row("IP："+s.Device.Network.IP))
@@ -135,7 +172,14 @@ func (s Snapshot) Statistics() []Item {
 	if model == "" {
 		model = "尚无模型响应"
 	}
-	return []Item{row("范围：本次后台运行（重启清零）"), row(fmt.Sprintf("请求：%d   活跃：%d", v.Requests, v.Active)), row(fmt.Sprintf("成功 / 失败：%d / %d", v.Succeeded, v.Failed)), row(fmt.Sprintf("拒绝 / 中断：%d / %d", v.Rejected, v.Cancelled)), row(fmt.Sprintf("最近 60 秒请求：%d", v.RecentRequests)), row("最近模型：" + model), row(fmt.Sprintf("输入 / 输出 Token：%d / %d", v.PromptTokens, v.CompletionTokens)), row(fmt.Sprintf("总 Token / 缓存命中：%d / %d", v.TotalTokens, v.CachedTokens)), row(fmt.Sprintf("usage 已报告 / 缺失：%d / %d", v.UsageReported, v.UsageMissing)), row(fmt.Sprintf("平均首响应字节：%.0f ms", v.AverageFirstByteMS)), row(fmt.Sprintf("平均请求时长：%.0f ms", v.AverageDurationMS)), row(fmt.Sprintf("已读请求 / 已写响应：%.1f / %.1f KiB", float64(v.RequestBytes)/1024, float64(v.ResponseBytes)/1024)), row("费用：未设置价格，不估算账单")}
+	rangeLabel := "范围：持久化累计"
+	if !v.PersistenceEnabled {
+		rangeLabel = "范围：当前进程累计"
+	}
+	if v.PersistenceError != "" {
+		rangeLabel += "（持久化异常）"
+	}
+	return []Item{row(rangeLabel), row(fmt.Sprintf("请求：%d   活跃：%d", v.Requests, v.Active)), row(fmt.Sprintf("成功 / 失败：%d / %d", v.Succeeded, v.Failed)), row(fmt.Sprintf("拒绝 / 中断：%d / %d", v.Rejected, v.Cancelled)), row(fmt.Sprintf("最近 60 秒请求：%d", v.RecentRequests)), row("最近模型：" + model), row(fmt.Sprintf("输入 / 输出 Token：%d / %d", v.PromptTokens, v.CompletionTokens)), row(fmt.Sprintf("总 Token / 缓存命中：%d / %d", v.TotalTokens, v.CachedTokens)), row(fmt.Sprintf("usage 已报告 / 缺失：%d / %d", v.UsageReported, v.UsageMissing)), row(fmt.Sprintf("平均首响应字节：%.0f ms", v.AverageFirstByteMS)), row(fmt.Sprintf("平均请求时长：%.0f ms", v.AverageDurationMS)), row(fmt.Sprintf("已读请求 / 已写响应：%.1f / %.1f KiB", float64(v.RequestBytes)/1024, float64(v.ResponseBytes)/1024)), row("费用：未设置价格，不估算账单")}
 }
 func (s Snapshot) Menu(busy bool) []Item {
 	action := func(label string, id Action) Item { return Item{Label: label, Action: id, Enabled: !busy} }

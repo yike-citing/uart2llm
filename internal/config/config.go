@@ -14,22 +14,55 @@ import (
 )
 
 type Host struct {
-	APIListen      string `json:"api_listen"`
-	AdminListen    string `json:"admin_listen"`
-	UpstreamURL    string `json:"upstream_url"`
-	SerialPort     string `json:"serial_port"`
-	Baud           int    `json:"baud"`
-	FlowControl    bool   `json:"flow_control"`
-	ConnectTimeout int    `json:"connect_timeout_seconds"`
-	HeaderTimeout  int    `json:"header_timeout_seconds"`
-	IdleTimeout    int    `json:"idle_timeout_seconds"`
-	MaxConcurrent  int    `json:"max_concurrent"`
+	APIListen       string `json:"api_listen"`
+	AdminListen     string `json:"admin_listen"`
+	UpstreamURL     string `json:"upstream_url"`
+	OpenAIUnified   bool   `json:"openai_unified"`
+	OpenAIKeySource string `json:"openai_key_source"`
+	// Deprecated Responses fields are retained only to keep a conflicting
+	// pre-unification installation working until its owner explicitly migrates.
+	ResponsesEnabled   bool            `json:"responses_enabled,omitempty"`
+	ResponsesURL       string          `json:"responses_url,omitempty"`
+	ResponsesKeySource string          `json:"responses_key_source,omitempty"`
+	AnthropicEnabled   bool            `json:"anthropic_enabled"`
+	AnthropicURL       string          `json:"anthropic_url"`
+	AnthropicKeySource string          `json:"anthropic_key_source"`
+	SerialPort         string          `json:"serial_port"`
+	Baud               int             `json:"baud"`
+	FlowControl        bool            `json:"flow_control"`
+	ConnectTimeout     int             `json:"connect_timeout_seconds"`
+	HeaderTimeout      int             `json:"header_timeout_seconds"`
+	IdleTimeout        int             `json:"idle_timeout_seconds"`
+	MaxConcurrent      int             `json:"max_concurrent"`
+	Providers          *[]Provider     `json:"providers,omitempty"`
+	ModelMappings      *[]ModelMapping `json:"model_mappings,omitempty"`
 }
 
+const (
+	OpenAIKeySourceOpenAI    = "openai"
+	OpenAIKeySourceResponses = "responses"
+)
+
 func Default() Host {
-	return Host{"localhost:8765", "localhost:8766", "https://api.openai.com/v1", "", 115200, false, 30, 120, 120, 4}
+	return Host{
+		APIListen: "localhost:8765", AdminListen: "localhost:8766", UpstreamURL: "https://api.openai.com/v1",
+		OpenAIUnified: true, OpenAIKeySource: OpenAIKeySourceOpenAI,
+		AnthropicKeySource: "shared", SerialPort: "", Baud: 115200,
+		FlowControl: false, ConnectTimeout: 30, HeaderTimeout: 120, IdleTimeout: 120, MaxConcurrent: 4,
+	}
 }
 func (h Host) Validate() error {
+	var providers []Provider
+	var mappings []ModelMapping
+	if h.Providers != nil {
+		providers = *h.Providers
+	}
+	if h.ModelMappings != nil {
+		mappings = *h.ModelMappings
+	}
+	if err := ValidateProvidersAndMappings(providers, mappings); err != nil {
+		return err
+	}
 	for _, a := range []string{h.APIListen, h.AdminListen} {
 		host, port, err := net.SplitHostPort(a)
 		if err != nil || port == "0" || port == "" {
@@ -47,12 +80,32 @@ func (h Host) Validate() error {
 	if h.APIListen == h.AdminListen {
 		return errors.New("API and admin listeners must differ")
 	}
-	u, err := url.Parse(h.UpstreamURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("upstream_url must be HTTPS without credentials, query or fragment")
+	if err := validateURL("upstream_url", h.UpstreamURL, true); err != nil {
+		return err
 	}
-	if strings.Contains(u.Path, "..") {
-		return errors.New("upstream path cannot contain dot segments")
+	if h.OpenAIKeySource != OpenAIKeySourceOpenAI && h.OpenAIKeySource != OpenAIKeySourceResponses {
+		return errors.New("openai_key_source must be openai or responses")
+	}
+	if !h.OpenAIUnified && (!h.ResponsesEnabled || h.ResponsesURL == "") {
+		return errors.New("legacy OpenAI mode requires an enabled Responses configuration")
+	}
+	protocols := []struct {
+		name, raw, keySource string
+		enabled              bool
+	}{{"anthropic_url", h.AnthropicURL, h.AnthropicKeySource, h.AnthropicEnabled}}
+	if !h.OpenAIUnified || h.ResponsesEnabled || h.ResponsesURL != "" || h.ResponsesKeySource != "" {
+		protocols = append(protocols, struct {
+			name, raw, keySource string
+			enabled              bool
+		}{"responses_url", h.ResponsesURL, h.ResponsesKeySource, h.ResponsesEnabled})
+	}
+	for _, p := range protocols {
+		if p.keySource != "shared" && p.keySource != "dedicated" {
+			return fmt.Errorf("%s_key_source must be shared or dedicated", strings.TrimSuffix(p.name, "_url"))
+		}
+		if err := validateURL(p.name, p.raw, p.enabled); err != nil {
+			return err
+		}
 	}
 	if h.Baud < 9600 || h.Baud > 3000000 {
 		return errors.New("baud must be 9600..3000000")
@@ -62,6 +115,20 @@ func (h Host) Validate() error {
 	}
 	if h.MaxConcurrent < 1 || h.MaxConcurrent > 4 {
 		return errors.New("max_concurrent must be 1..4")
+	}
+	return nil
+}
+
+func validateURL(name, raw string, required bool) error {
+	if raw == "" && !required {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s must be HTTPS without credentials, query or fragment", name)
+	}
+	if strings.Contains(u.Path, "..") {
+		return fmt.Errorf("%s path cannot contain dot segments", name)
 	}
 	return nil
 }
@@ -83,22 +150,103 @@ func Open(dir string) (*Store, error) {
 		if err = json.Unmarshal(b, &s.value); err != nil {
 			return nil, err
 		}
+		var raw map[string]json.RawMessage
+		if err = json.Unmarshal(b, &raw); err != nil {
+			return nil, err
+		}
+		if _, explicit := raw["openai_unified"]; !explicit {
+			// Old installations with a real split retain it. Disabled Responses,
+			// or the exact same base using the shared key, are unambiguous.
+			conflict := s.value.ResponsesEnabled && (s.value.ResponsesURL != s.value.UpstreamURL || s.value.ResponsesKeySource != "shared")
+			s.value.OpenAIUnified = !conflict
+			s.value.OpenAIKeySource = OpenAIKeySourceOpenAI
+			if s.value.OpenAIUnified {
+				s.value.ResponsesEnabled = false
+				s.value.ResponsesURL = ""
+				s.value.ResponsesKeySource = ""
+			}
+		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
 	return s, s.value.Validate()
 }
-func (s *Store) Get() Host        { s.mu.RLock(); defer s.mu.RUnlock(); return s.value }
+func (s *Store) Get() Host        { s.mu.RLock(); defer s.mu.RUnlock(); return cloneHost(s.value) }
 func (s *Store) Revision() uint64 { s.mu.RLock(); defer s.mu.RUnlock(); return s.revision }
-func (s *Store) Update(values map[string]json.RawMessage) (Host, error) {
+func (s *Store) Snapshot() (Host, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneHost(s.value), s.revision
+}
+func (s *Store) Touch() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := s.value
+	s.revision++
+	return s.revision
+}
+func (s *Store) Update(values map[string]json.RawMessage) (Host, error) {
+	return s.UpdateAtRevision(values, nil)
+}
+
+// UpdateAtRevision validates and persists a patch while holding the same lock
+// used to compare the optional revision. This is the CAS primitive for all
+// management APIs; callers must not implement compare-then-Update themselves.
+func (s *Store) UpdateAtRevision(values map[string]json.RawMessage, expected *uint64) (Host, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if expected != nil && *expected != s.revision {
+		return cloneHost(s.value), errors.New("configuration revision conflict")
+	}
+	if !s.value.OpenAIUnified {
+		if _, changesBase := values["upstream_url"]; changesBase {
+			return cloneHost(s.value), errors.New("legacy OpenAI settings must be resolved through openai migration")
+		}
+	}
+	for key := range values {
+		switch key {
+		case "openai_unified", "openai_key_source", "responses_enabled", "responses_url", "responses_key_source":
+			return cloneHost(s.value), fmt.Errorf("%s is managed by openai migration", key)
+		}
+	}
+	return s.updateLocked(values)
+}
+
+func cloneHost(h Host) Host {
+	clone := h
+	if h.Providers != nil {
+		providers := append([]Provider(nil), (*h.Providers)...)
+		for i := range providers {
+			if providers[i].Headers != nil {
+				headers := make(map[string]string, len(providers[i].Headers))
+				for name, value := range providers[i].Headers {
+					headers[name] = value
+				}
+				providers[i].Headers = headers
+			}
+		}
+		clone.Providers = &providers
+	}
+	if h.ModelMappings != nil {
+		mappings := append([]ModelMapping(nil), (*h.ModelMappings)...)
+		for i := range mappings {
+			mappings[i].Capabilities = append([]string(nil), mappings[i].Capabilities...)
+		}
+		clone.ModelMappings = &mappings
+	}
+	return clone
+}
+
+func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
+	v := cloneHost(s.value)
 	b, _ := json.Marshal(v)
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(b, &m)
 	for k, x := range values {
 		if _, ok := m[k]; !ok {
+			if k == "providers" || k == "model_mappings" {
+				m[k] = x
+				continue
+			}
 			return v, fmt.Errorf("unknown host configuration %q", k)
 		}
 		if string(x) == "null" {
@@ -108,15 +256,24 @@ func (s *Store) Update(values map[string]json.RawMessage) (Host, error) {
 	}
 	b, _ = json.Marshal(m)
 	if err := json.Unmarshal(b, &v); err != nil {
-		return s.value, err
+		return cloneHost(s.value), err
+	}
+	if v.Providers != nil {
+		providers := NormalizeProviders(*v.Providers)
+		v.Providers = &providers
+		if _, changed := values["providers"]; changed {
+			if err := ValidateProviderCredentialRefs(providers); err != nil {
+				return cloneHost(s.value), err
+			}
+		}
 	}
 	if err := v.Validate(); err != nil {
-		return s.value, err
+		return cloneHost(s.value), err
 	}
 	b, _ = json.MarshalIndent(v, "", "  ")
 	f, err := os.CreateTemp(filepath.Dir(s.path), ".config-*")
 	if err != nil {
-		return s.value, err
+		return cloneHost(s.value), err
 	}
 	name := f.Name()
 	defer os.Remove(name)
@@ -132,11 +289,101 @@ func (s *Store) Update(values map[string]json.RawMessage) (Host, error) {
 		err = os.Rename(name, s.path)
 	}
 	if err != nil {
-		return s.value, err
+		return cloneHost(s.value), err
 	}
 	s.value = v
 	s.revision++
+	return cloneHost(v), nil
+}
+
+// AddProviderModelsAtRevision merges a fetched catalog only if the complete
+// configuration is still the snapshot that authorized the network fetch.
+func (s *Store) AddProviderModelsAtRevision(providerID string, models []string, expected uint64) (Host, uint64, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revision != expected {
+		return cloneHost(s.value), s.revision, 0, errors.New("configuration revision conflict")
+	}
+	providers := []Provider{}
+	mappings := []ModelMapping{}
+	if s.value.Providers != nil {
+		providers = append(providers, (*s.value.Providers)...)
+	}
+	if s.value.ModelMappings != nil {
+		mappings = append(mappings, (*s.value.ModelMappings)...)
+	}
+	merged, added, err := MergeProviderModels(providers, mappings, providerID, models)
+	if err != nil {
+		return cloneHost(s.value), s.revision, 0, err
+	}
+	if added == 0 {
+		return cloneHost(s.value), s.revision, 0, nil
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return cloneHost(s.value), s.revision, 0, err
+	}
+	host, err := s.updateLocked(map[string]json.RawMessage{"model_mappings": raw})
+	return host, s.revision, added, err
+}
+
+// MigrateOpenAI selects one existing base and credential slot as the unified
+// OpenAI configuration. Secret validation happens in the admin layer; this
+// method is the single atomic persistence point for the non-secret selection.
+func (s *Store) MigrateOpenAI(source string) (Host, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.value.OpenAIUnified {
+		return s.value, errors.New("OpenAI configuration is already unified")
+	}
+	v, err := s.value.ResolveOpenAIMigration(source)
+	if err != nil {
+		return s.value, err
+	}
+	b, _ := json.Marshal(v)
+	var values map[string]json.RawMessage
+	_ = json.Unmarshal(b, &values)
+	values["responses_enabled"] = json.RawMessage("false")
+	values["responses_url"] = json.RawMessage(`""`)
+	values["responses_key_source"] = json.RawMessage(`""`)
+	return s.updateLocked(values)
+}
+
+// ResolveOpenAIMigration derives the base and effective existing credential
+// together so callers cannot accidentally select a dedicated key for a legacy
+// Responses configuration that actually shared the Chat credential.
+func (h Host) ResolveOpenAIMigration(source string) (Host, error) {
+	v := h
+	switch source {
+	case OpenAIKeySourceOpenAI:
+		v.OpenAIKeySource = OpenAIKeySourceOpenAI
+	case OpenAIKeySourceResponses:
+		if !v.ResponsesEnabled || v.ResponsesURL == "" {
+			return h, errors.New("legacy Responses settings are unavailable")
+		}
+		v.UpstreamURL = v.ResponsesURL
+		v.OpenAIKeySource = OpenAIKeySourceOpenAI
+		if v.ResponsesKeySource == "dedicated" {
+			v.OpenAIKeySource = OpenAIKeySourceResponses
+		}
+	default:
+		return h, errors.New("source must be openai or responses")
+	}
+	v.OpenAIUnified = true
+	v.ResponsesEnabled = false
+	v.ResponsesURL = ""
+	v.ResponsesKeySource = ""
+	if err := v.Validate(); err != nil {
+		return h, err
+	}
 	return v, nil
+}
+
+func (h Host) OpenAICredentialSlot() string {
+	if h.OpenAIUnified && h.OpenAIKeySource == OpenAIKeySourceResponses {
+		return "responses-key"
+	}
+	return "upstream-key"
 }
 func DefaultDir() string {
 	if d := os.Getenv("UART2LLM_DATA_DIR"); d != "" {
@@ -153,13 +400,24 @@ func Schema() []map[string]any {
 		n, t, apply string
 		min, max    int
 	}{
-		{"api_listen", "string", "restart", 0, 0}, {"admin_listen", "string", "restart", 0, 0}, {"upstream_url", "string", "next_request", 0, 0}, {"serial_port", "string", "reconnect", 0, 0}, {"baud", "integer", "reconnect", 9600, 3000000}, {"flow_control", "boolean", "reconnect", 0, 0}, {"connect_timeout_seconds", "integer", "next_request", 1, 600}, {"header_timeout_seconds", "integer", "next_request", 1, 3600}, {"idle_timeout_seconds", "integer", "next_request", 1, 86400}, {"max_concurrent", "integer", "next_request", 1, 4}}
+		{"api_listen", "string", "restart", 0, 0}, {"admin_listen", "string", "restart", 0, 0}, {"upstream_url", "string", "next_request", 0, 0},
+		{"anthropic_enabled", "boolean", "next_request", 0, 0}, {"anthropic_url", "string", "next_request", 0, 0}, {"anthropic_key_source", "string", "next_request", 0, 0},
+		{"serial_port", "string", "reconnect", 0, 0}, {"baud", "integer", "reconnect", 9600, 3000000}, {"flow_control", "boolean", "reconnect", 0, 0}, {"connect_timeout_seconds", "integer", "next_request", 1, 600}, {"header_timeout_seconds", "integer", "next_request", 1, 3600}, {"idle_timeout_seconds", "integer", "next_request", 1, 86400}, {"max_concurrent", "integer", "next_request", 1, 4}}
 	b, _ := json.Marshal(Default())
 	var defaults map[string]any
 	_ = json.Unmarshal(b, &defaults)
 	out := make([]map[string]any, 0, len(defs))
 	for _, d := range defs {
 		m := map[string]any{"name": d.n, "type": d.t, "default": defaults[d.n], "apply": d.apply, "owner": "host", "persistent": true, "persistence": "config.json", "dependencies": []string{}, "scope": "host_runtime", "secret": false}
+		switch d.n {
+		case "anthropic_enabled":
+			m["dependencies"] = []string{"anthropic_url"}
+		case "anthropic_url", "anthropic_key_source":
+			m["dependencies"] = []string{"anthropic_enabled"}
+		}
+		if d.n == "anthropic_key_source" {
+			m["enum"] = []string{"shared", "dedicated"}
+		}
 		if d.max > 0 {
 			m["minimum"] = d.min
 			m["maximum"] = d.max

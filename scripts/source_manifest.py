@@ -8,7 +8,8 @@ ROOT_FILES = {'README.md', 'LICENSE', 'THIRD_PARTY.md', 'CHANGELOG.md',
 GROUPS = {'cmd', 'internal', 'firmware', 'web', 'native', 'integrations', 'scripts', 'packaging', 'docs', '.github'}
 SUFFIXES = {'.go','.py','.ps1','.mjs','.json','.ts','.tsx','.css','.html','.h','.cpp','.c',
             '.cmake','.yml','.yaml','.md','.txt','.nsi','.csv','.lock','.svg'}
-NAMES = {'CMakeLists.txt','Kconfig.projbuild','sdkconfig.defaults','sdkconfig.usb-validation','.clang-format'}
+NAMES = {'CMakeLists.txt','Kconfig.projbuild','sdkconfig.defaults','sdkconfig.usb-validation',
+         'sdkconfig.cellular-ppp-native-usb','sdkconfig.cellular-rndis-uart','.clang-format'}
 EXCLUDE_DIRS = {'node_modules','dist','build','build-usb','managed_components','evidence',
                 '__pycache__','.pytest_cache','.local','.tools','.git','test-reports'}
 

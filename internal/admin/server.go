@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -62,10 +64,123 @@ type Server struct {
 	eventID     uint64
 }
 
+const (
+	deviceSchemaPageLimit = 8
+	deviceSchemaMaxPages  = 16
+	deviceSchemaMaxItems  = 128
+	connectionPageLimit   = 2
+	connectionMaxPages    = 4
+	connectionMaxItems    = 8
+)
+
+type deviceStateIdentity struct {
+	Session      uint64
+	Revision     uint64
+	NetworkEpoch uint64
+}
+
+type stateDetailEnvelope struct {
+	Session      uint64          `json:"session"`
+	Revision     uint64          `json:"revision"`
+	NetworkEpoch uint64          `json:"network_epoch"`
+	Section      string          `json:"section"`
+	Data         json.RawMessage `json:"data"`
+}
+
 func New(c *config.Store, s credentials.Store, d Device, g *gateway.Gateway, token string) *Server {
+	if g.ConfigSnapshot == nil {
+		g.ConfigSnapshot = c.Snapshot
+	}
+	if g.ConfigRevision == nil {
+		g.ConfigRevision = c.Revision
+	}
+	if g.ProviderKey == nil {
+		g.ProviderKey = s.Get
+	}
 	x := &Server{Config: c, Secrets: s, Device: d, Gateway: g, Token: token, started: time.Now(), snapshot: map[string]any{}, ActualAdmin: c.Get().AdminListen, ActualAPI: c.Get().APIListen}
 	x.Reconnect.Store(c.Get().SerialPort != "")
 	return x
+}
+
+type providerView struct {
+	config.Provider
+	CredentialSet   bool   `json:"credential_set"`
+	Ready           bool   `json:"ready"`
+	Configured      bool   `json:"configured"`
+	ConfigSource    string `json:"config_source"`
+	Source          string `json:"source"`
+	EnabledMappings int    `json:"enabled_mapping_count"`
+}
+
+func (s *Server) providerSnapshot(h config.Host, revision uint64) map[string]any {
+	providers := []providerView{}
+	mappings := []config.ModelMapping{}
+	if h.ModelMappings != nil {
+		mappings = config.SortMappings(*h.ModelMappings)
+	}
+	if h.Providers != nil {
+		providers = make([]providerView, 0, len(*h.Providers))
+		for _, provider := range *h.Providers {
+			key, err := s.Secrets.Get(provider.CredentialRef)
+			credentialSet := err == nil && strings.TrimSpace(key) != ""
+			provider.Protocol = provider.NativeProtocol()
+			count := 0
+			for _, mapping := range mappings {
+				if mapping.Enabled && mapping.SourceProvider == provider.ID {
+					count++
+				}
+			}
+			ready := provider.Enabled && credentialSet && strings.HasPrefix(provider.BaseURL, "https://")
+			configured := credentialSet && strings.HasPrefix(provider.BaseURL, "https://")
+			if h.ModelMappings != nil {
+				ready = ready && count > 0
+			}
+			providers = append(providers, providerView{Provider: provider, CredentialSet: credentialSet, Ready: ready, Configured: configured, ConfigSource: "named", Source: "named", EnabledMappings: count})
+		}
+	}
+	legacy := s.legacyProviders(h)
+	mode := "legacy"
+	if h.ModelMappings != nil {
+		mode = "mapped"
+	}
+	return map[string]any{"providers": providers, "model_mappings": mappings, "revision": revision, "mode": mode, "legacy_providers": legacy}
+}
+
+func (s *Server) legacyProviders(h config.Host) []map[string]any {
+	openKey, openErr := s.Secrets.Get(h.OpenAICredentialSlot())
+	anthKey, anthErr := s.Secrets.Get("anthropic-key")
+	openEnabled := strings.TrimSpace(h.UpstreamURL) != ""
+	openCredential := openErr == nil && strings.TrimSpace(openKey) != ""
+	// A legacy split Responses service remains visible as a read-only
+	// compatibility resource; it is never folded into the named-provider list.
+	responsesKey, responsesErr := s.Secrets.Get("responses-key")
+	responsesCredential := responsesErr == nil && strings.TrimSpace(responsesKey) != ""
+	if h.ResponsesKeySource != "dedicated" {
+		responsesCredential = openCredential
+	}
+	providers := []map[string]any{
+		{"id": "legacy-openai", "display_name": "默认 OpenAI 服务", "base_url": h.UpstreamURL, "protocol": "openai", "enabled": openEnabled, "credential_set": openCredential, "configured": openCredential && strings.HasPrefix(h.UpstreamURL, "https://"), "ready": openEnabled && openCredential && strings.HasPrefix(h.UpstreamURL, "https://"), "config_source": "legacy", "source": "legacy", "resource_default": true},
+		{"id": "legacy-anthropic", "display_name": "默认 Anthropic 服务", "base_url": h.AnthropicURL, "protocol": "anthropic", "enabled": h.AnthropicEnabled, "credential_set": func() bool {
+			if h.AnthropicKeySource == "dedicated" {
+				return anthErr == nil && strings.TrimSpace(anthKey) != ""
+			}
+			return openCredential
+		}(), "configured": (func() bool {
+			if h.AnthropicKeySource == "dedicated" {
+				return anthErr == nil && strings.TrimSpace(anthKey) != ""
+			}
+			return openCredential
+		}()) && strings.HasPrefix(h.AnthropicURL, "https://"), "ready": h.AnthropicEnabled && (func() bool {
+			if h.AnthropicKeySource == "dedicated" {
+				return anthErr == nil && strings.TrimSpace(anthKey) != ""
+			}
+			return openCredential
+		}()) && strings.HasPrefix(h.AnthropicURL, "https://"), "config_source": "legacy", "source": "legacy", "resource_default": true},
+	}
+	if h.ResponsesEnabled || h.ResponsesURL != "" {
+		providers = append(providers, map[string]any{"id": "legacy-responses", "display_name": "兼容 Responses 服务", "base_url": h.ResponsesURL, "protocol": "openai", "enabled": h.ResponsesEnabled, "credential_set": responsesCredential, "configured": responsesCredential && strings.HasPrefix(h.ResponsesURL, "https://"), "ready": h.ResponsesEnabled && responsesCredential && strings.HasPrefix(h.ResponsesURL, "https://"), "config_source": "legacy", "source": "legacy", "resource_default": true})
+	}
+	return providers
 }
 func (s *Server) Log(level, message string) {
 	s.mu.Lock()
@@ -156,8 +271,223 @@ func (s *Server) firmwareRPC(ctx context.Context, method string, params any) (js
 	defer cancel()
 	return s.Device.RPC(c, method, params)
 }
+
+func (s *Server) deviceConfigSchema(ctx context.Context) ([]any, error) {
+	items := make([]any, 0)
+	offset := 0
+	total := -1
+	for page := 0; page < deviceSchemaMaxPages; page++ {
+		raw, err := s.Device.RPC(ctx, "config.schema", map[string]any{"offset": offset, "limit": deviceSchemaPageLimit})
+		if err != nil {
+			return nil, err
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 {
+			return nil, errors.New("empty device configuration schema")
+		}
+		if trimmed[0] == '[' {
+			if page != 0 {
+				return nil, errors.New("device configuration schema changed pagination format")
+			}
+			if err = json.Unmarshal(trimmed, &items); err != nil {
+				return nil, err
+			}
+			if len(items) > deviceSchemaMaxItems {
+				return nil, errors.New("device configuration schema exceeds item limit")
+			}
+			return items, nil
+		}
+		var response struct {
+			Items []any `json:"items"`
+			Total *int  `json:"total"`
+			Next  *int  `json:"next_offset"`
+		}
+		if err = json.Unmarshal(trimmed, &response); err != nil {
+			return nil, err
+		}
+		if response.Total == nil || *response.Total < 0 || *response.Total > deviceSchemaMaxItems {
+			return nil, errors.New("invalid device configuration schema total")
+		}
+		if total < 0 {
+			total = *response.Total
+		} else if total != *response.Total {
+			return nil, errors.New("device configuration schema total changed during pagination")
+		}
+		if len(response.Items) > deviceSchemaPageLimit || len(items)+len(response.Items) > total {
+			return nil, errors.New("invalid device configuration schema page size")
+		}
+		items = append(items, response.Items...)
+		if response.Next == nil {
+			if len(items) != total {
+				return nil, errors.New("device configuration schema ended before total")
+			}
+			return items, nil
+		}
+		expected := offset + len(response.Items)
+		if *response.Next != expected || *response.Next <= offset || *response.Next > total {
+			return nil, errors.New("invalid device configuration schema next offset")
+		}
+		offset = *response.Next
+	}
+	return nil, errors.New("device configuration schema exceeds page limit")
+}
+
+func parseDeviceStateIdentity(raw json.RawMessage) (deviceStateIdentity, error) {
+	var state struct {
+		Session  *uint64 `json:"session"`
+		Revision *uint64 `json:"revision"`
+		Network  struct {
+			NetworkEpoch *uint64 `json:"network_epoch"`
+		} `json:"network"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return deviceStateIdentity{}, err
+	}
+	if state.Session == nil || state.Revision == nil || state.Network.NetworkEpoch == nil {
+		return deviceStateIdentity{}, errors.New("state detail identity is incomplete")
+	}
+	return deviceStateIdentity{Session: *state.Session, Revision: *state.Revision, NetworkEpoch: *state.Network.NetworkEpoch}, nil
+}
+
+func (s *Server) stateDetail(ctx context.Context, section string, params map[string]any, identity deviceStateIdentity) (stateDetailEnvelope, error) {
+	params["section"] = section
+	raw, err := s.Device.RPC(ctx, "state.detail", params)
+	if err != nil {
+		return stateDetailEnvelope{}, err
+	}
+	var response struct {
+		Session      *uint64         `json:"session"`
+		Revision     *uint64         `json:"revision"`
+		NetworkEpoch *uint64         `json:"network_epoch"`
+		Section      string          `json:"section"`
+		Data         json.RawMessage `json:"data"`
+	}
+	if err = json.Unmarshal(raw, &response); err != nil {
+		return stateDetailEnvelope{}, err
+	}
+	if response.Session == nil || response.Revision == nil || response.NetworkEpoch == nil {
+		return stateDetailEnvelope{}, errors.New("state detail identity is incomplete")
+	}
+	detail := stateDetailEnvelope{Session: *response.Session, Revision: *response.Revision, NetworkEpoch: *response.NetworkEpoch, Section: response.Section, Data: response.Data}
+	if detail.Section != section || detail.Session != identity.Session || detail.Revision != identity.Revision || detail.NetworkEpoch != identity.NetworkEpoch {
+		return stateDetailEnvelope{}, errors.New("state detail changed during sampling")
+	}
+	if len(detail.Data) == 0 || bytes.Equal(bytes.TrimSpace(detail.Data), []byte("null")) {
+		return stateDetailEnvelope{}, errors.New("state detail data is unavailable")
+	}
+	return detail, nil
+}
+
+func (s *Server) cellularDetail(ctx context.Context, identity deviceStateIdentity) (map[string]any, error) {
+	detail, err := s.stateDetail(ctx, "cellular", map[string]any{}, identity)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]any
+	if err = json.Unmarshal(detail.Data, &data); err != nil || data == nil {
+		if err == nil {
+			err = errors.New("cellular state detail must be an object")
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
+func (s *Server) connectionsDetail(ctx context.Context, identity deviceStateIdentity) ([]any, error) {
+	items := make([]any, 0)
+	offset := 0
+	total := -1
+	for page := 0; page < connectionMaxPages; page++ {
+		detail, err := s.stateDetail(ctx, "connections", map[string]any{"offset": offset, "limit": connectionPageLimit}, identity)
+		if err != nil {
+			return nil, err
+		}
+		var data struct {
+			Items []any `json:"items"`
+			Total *int  `json:"total"`
+			Next  *int  `json:"next_offset"`
+		}
+		if err = json.Unmarshal(detail.Data, &data); err != nil {
+			return nil, err
+		}
+		if data.Total == nil || *data.Total < 0 || *data.Total > connectionMaxItems {
+			return nil, errors.New("invalid connection detail total")
+		}
+		if total < 0 {
+			total = *data.Total
+		} else if total != *data.Total {
+			return nil, errors.New("connection detail total changed during pagination")
+		}
+		if len(data.Items) > connectionPageLimit || len(items)+len(data.Items) > total {
+			return nil, errors.New("invalid connection detail page size")
+		}
+		items = append(items, data.Items...)
+		if data.Next == nil {
+			if len(items) != total {
+				return nil, errors.New("connection detail ended before total")
+			}
+			return items, nil
+		}
+		expected := offset + len(data.Items)
+		if *data.Next != expected || *data.Next <= offset || *data.Next > total {
+			return nil, errors.New("invalid connection detail next offset")
+		}
+		offset = *data.Next
+	}
+	return nil, errors.New("connection detail exceeds page limit")
+}
+
+func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, state map[string]any) {
+	network, ok := state["network"].(map[string]any)
+	if !ok {
+		return
+	}
+	_, hasNetworkEpoch := network["network_epoch"]
+	_, hasCellular := network["cellular"]
+	_, hasConnections := network["connections"]
+	if !hasNetworkEpoch || !hasCellular {
+		return
+	}
+	identity, err := parseDeviceStateIdentity(raw)
+	errorsBySection := map[string]string{}
+	if err != nil {
+		errorsBySection["identity"] = err.Error()
+	} else {
+		if hasCellular {
+			if detail, detailErr := s.cellularDetail(ctx, identity); detailErr != nil {
+				errorsBySection["cellular"] = detailErr.Error()
+			} else {
+				compact, _ := network["cellular"].(map[string]any)
+				if compact == nil {
+					compact = map[string]any{}
+				}
+				for key, value := range detail {
+					compact[key] = value
+				}
+				network["cellular"] = compact
+			}
+		}
+		if hasConnections {
+			if detail, detailErr := s.connectionsDetail(ctx, identity); detailErr != nil {
+				errorsBySection["connections"] = detailErr.Error()
+			} else {
+				network["connections"] = detail
+			}
+		}
+	}
+	if len(errorsBySection) > 0 {
+		state["detail_errors"] = errorsBySection
+	}
+}
 func (s *Server) refresh(ctx context.Context) {
 	status := s.Device.Status()
+	receivedAt := time.Now().UTC()
+	var previousDevice map[string]any
+	s.mu.RLock()
+	if previous, ok := s.snapshot["device"].(map[string]any); ok {
+		previousDevice = previous
+	}
+	s.mu.RUnlock()
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	d := any(nil)
@@ -171,12 +501,21 @@ func (s *Server) refresh(ctx context.Context) {
 		}
 		call, cancel := context.WithTimeout(ctx, budget)
 		r, e := s.Device.RPC(call, "state.get", map[string]any{})
-		cancel()
 		if e == nil {
-			_ = json.Unmarshal(r, &d)
+			receivedAt = time.Now().UTC()
+			var deviceState map[string]any
+			if decodeErr := json.Unmarshal(r, &deviceState); decodeErr == nil {
+				s.enrichDeviceState(call, r, deviceState)
+				normalizeTelemetry(deviceState, receivedAt)
+				preserveTelemetrySampleTime(previousDevice, deviceState)
+				d = deviceState
+			} else {
+				status["telemetry_error"] = decodeErr.Error()
+			}
 		} else {
 			status["telemetry_error"] = e.Error()
 		}
+		cancel()
 	}
 	snap := map[string]any{"host": map[string]any{"uptime_seconds": int(time.Since(s.started).Seconds()), "active_requests": s.Gateway.Active(), "requests": s.Gateway.Requests.Load(), "failures": s.Gateway.Failures.Load(), "config_revision": s.Config.Revision(), "firmware_upload": s.upload.Load(), "heap_bytes": mem.HeapAlloc, "heap_system_bytes": mem.HeapSys, "goroutines": runtime.NumGoroutine()}, "device": d, "connected": status["connected"], "paired": status["paired"], "link": status, "sampled_at": time.Now().UTC()}
 	s.mu.Lock()
@@ -184,7 +523,24 @@ func (s *Server) refresh(ctx context.Context) {
 	if device, ok := d.(map[string]any); ok {
 		facts["device_config_revision"] = device["revision"]
 		if network, ok := device["network"].(map[string]any); ok {
-			facts["wifi_connected"] = network["connected"]
+			if wifiConnected, explicit := network["wifi_connected"].(bool); explicit {
+				facts["wifi_connected"] = wifiConnected
+			} else if connected, legacy := network["connected"]; legacy {
+				facts["wifi_connected"] = connected
+			}
+			if connected, exists := network["connected"]; exists {
+				facts["uplink_connected"] = connected
+			}
+			if activeUplink, exists := network["active_uplink"]; exists {
+				facts["active_uplink"] = activeUplink
+			}
+			if cellular, ok := network["cellular"].(map[string]any); ok {
+				for fact, field := range map[string]string{"cellular_phase": "phase", "cellular_transport": "effective_transport", "cellular_downgrade_reason": "downgrade_reason"} {
+					if value, exists := cellular[field]; exists {
+						facts[fact] = value
+					}
+				}
+			}
 		}
 	}
 	if s.observed == nil {
@@ -207,6 +563,293 @@ func (s *Server) refresh(ctx context.Context) {
 	s.snapshot = snap
 	s.mu.Unlock()
 }
+
+// preserveTelemetrySampleTime keeps a device sample's own timestamp stable
+// while the management poll is refreshed. The comparison is deliberately
+// limited to the same device session and source uptime sample; a new session
+// or sample receives a new normalized anchor.
+func preserveTelemetrySampleTime(previous, current map[string]any) {
+	if previous == nil || current == nil {
+		return
+	}
+	prevSession, prevOK := telemetrySession(previous["session"])
+	curSession, curOK := telemetrySession(current["session"])
+	if !prevOK || !curOK || prevSession != curSession {
+		return
+	}
+	prevTelemetry, prevOK := previous["telemetry"].(map[string]any)
+	curTelemetry, curOK := current["telemetry"].(map[string]any)
+	if !prevOK || !curOK {
+		return
+	}
+	for field, currentRaw := range curTelemetry {
+		currentEntry, ok := currentRaw.(map[string]any)
+		if !ok {
+			continue
+		}
+		previousEntry, ok := prevTelemetry[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		currentUptime, currentHas := telemetryNumber(currentEntry["source_uptime_ms"], "source_uptime_ms")
+		previousUptime, previousHas := telemetryNumber(previousEntry["source_uptime_ms"], "source_uptime_ms")
+		if !currentHas || !previousHas || currentUptime < 0 || previousUptime < 0 || currentUptime != previousUptime {
+			continue
+		}
+		if sampled, ok := previousEntry["sampled_at"]; ok {
+			currentEntry["sampled_at"] = sampled
+		}
+	}
+}
+
+func telemetrySession(value any) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, v != ""
+	case float64:
+		return strconv.FormatUint(uint64(v), 10), v >= 0 && v == float64(uint64(v))
+	case uint64:
+		return strconv.FormatUint(v, 10), true
+	case int:
+		return strconv.Itoa(v), v >= 0
+	default:
+		return "", false
+	}
+}
+
+// normalizeTelemetry keeps hardware freshness explicit. Older firmware simply
+// produces unavailable fields; zero is never substituted for a missing sample.
+func normalizeTelemetry(state map[string]any, sampledAt time.Time) {
+	if state == nil {
+		return
+	}
+	// New firmware publishes a nested, device-sampled contract. Keep it intact
+	// for diagnostics while projecting the flat names consumed by the dashboard.
+	raw, hasRaw := state["telemetry"].(map[string]any)
+	if hasRaw {
+		state["hardware_telemetry"] = raw
+	}
+	sourceAt := sampledAt
+	var sourceUptime uint64
+	rawTimingValid := !hasRaw
+	rawTimingReason := ""
+	if hasRaw {
+		if sampleMS, ok := telemetryNumber(raw["sampled_at_ms"], "sampled_at_ms"); ok {
+			sourceUptime = uint64(sampleMS)
+			if stateMS, ok := telemetryNumber(state["sample_time_ms"], "sample_time_ms"); ok && stateMS >= sampleMS && stateMS-sampleMS < 24*60*60*1000 {
+				sourceAt = sampledAt.Add(-time.Duration(stateMS-sampleMS) * time.Millisecond)
+				rawTimingValid = true
+			} else {
+				rawTimingReason = "invalid_sample_timestamp"
+			}
+		} else {
+			rawTimingReason = "missing_sample_timestamp"
+		}
+	}
+	telemetry := map[string]any{}
+	setMetric := func(field string, value any, source string, valid bool, reason string) {
+		if hasRaw && !rawTimingValid {
+			value, valid, reason = nil, false, rawTimingReason
+		}
+		entry := map[string]any{"value": value, "sampled_at": sourceAt, "source": source, "valid": valid}
+		if sourceUptime != 0 {
+			entry["source_uptime_ms"] = sourceUptime
+		}
+		if !valid {
+			if reason == "" {
+				reason = "not_provided_by_firmware"
+			}
+			entry["unavailable_reason"] = reason
+		}
+		telemetry[field] = entry
+	}
+	if hasRaw {
+		source := "device_state.telemetry"
+		if cpu, ok := raw["cpu"].(map[string]any); ok {
+			if rawSource, ok := cpu["source"].(string); ok && rawSource != "" {
+				source = rawSource
+			}
+			valid, _ := cpu["valid"].(bool)
+			reason, _ := cpu["reason"].(string)
+			if number, ok := telemetryNumber(cpu["average_percent"], "cpu_load_percent"); ok && valid {
+				setMetric("cpu_load_percent", number, source+".cpu", true, "")
+			} else {
+				setMetric("cpu_load_percent", nil, source+".cpu", false, reason)
+			}
+			if cores, ok := cpu["per_core_percent"].([]any); ok && len(cores) > 0 && valid {
+				values := make([]any, 0, len(cores))
+				coresValid := true
+				for _, value := range cores {
+					n, good := telemetryNumber(value, "cpu_load_percent")
+					if !good {
+						coresValid = false
+						break
+					}
+					values = append(values, n)
+				}
+				if coresValid {
+					setMetric("cpu_load_percent_per_core", values, source+".cpu", true, "")
+				} else {
+					setMetric("cpu_load_percent_per_core", nil, source+".cpu", false, reason)
+				}
+			} else {
+				setMetric("cpu_load_percent_per_core", nil, source+".cpu", false, reason)
+			}
+		} else {
+			setMetric("cpu_load_percent", nil, source+".cpu", false, "missing_cpu_metric")
+			setMetric("cpu_load_percent_per_core", nil, source+".cpu", false, "missing_cpu_metric")
+		}
+		if memory, ok := raw["memory"].(map[string]any); ok {
+			valid, _ := memory["valid"].(bool)
+			internalValid, hasInternalValid := memory["internal_valid"].(bool)
+			psramValid, hasPsramValid := memory["psram_valid"].(bool)
+			if !hasInternalValid {
+				internalValid = valid
+			}
+			if !hasPsramValid {
+				psramValid = valid
+			}
+			reason, _ := memory["reason"].(string)
+			memorySource := "device_state.telemetry.memory"
+			if rawSource, ok := memory["source"].(string); ok && rawSource != "" {
+				memorySource = rawSource
+			}
+			internalTotal, internalTotalOK := telemetryNumber(memory["internal_total_bytes"], "internal_total")
+			psramTotal, psramTotalOK := telemetryNumber(memory["psram_total_bytes"], "psram_total")
+			for _, item := range []struct{ field, key string }{{"internal_free", "internal_free_bytes"}, {"psram_free", "psram_free_bytes"}, {"internal_total", "internal_total_bytes"}, {"psram_total", "psram_total_bytes"}} {
+				n, good := telemetryNumber(memory[item.key], item.field)
+				if good && strings.Contains(item.key, "_total_bytes") && n <= 0 {
+					good = false
+				}
+				if item.field == "internal_free" {
+					good = good && internalValid && internalTotalOK && n <= internalTotal
+				} else if item.field == "psram_free" {
+					good = good && psramValid && psramTotalOK && n <= psramTotal
+				} else if item.field == "internal_total" {
+					good = good && internalValid
+				} else if item.field == "psram_total" {
+					good = good && psramValid
+				}
+				if good {
+					setMetric(item.field, n, memorySource, true, "")
+				} else {
+					setMetric(item.field, nil, memorySource, false, reason)
+				}
+			}
+		} else {
+			for _, field := range []string{"internal_free", "psram_free", "internal_total", "psram_total"} {
+				setMetric(field, nil, source+".memory", false, "missing_memory_metric")
+			}
+		}
+		if temperature, ok := raw["temperature"].(map[string]any); ok {
+			temperatureSource := "device_state.telemetry.temperature"
+			if rawSource, ok := temperature["source"].(string); ok && rawSource != "" {
+				temperatureSource = rawSource
+			}
+			valid, _ := temperature["valid"].(bool)
+			reason, _ := temperature["reason"].(string)
+			if n, good := telemetryNumber(temperature["celsius"], "chip_temperature_c"); good && valid {
+				setMetric("chip_temperature_c", n, temperatureSource, true, "")
+			} else {
+				setMetric("chip_temperature_c", nil, temperatureSource, false, reason)
+			}
+		} else {
+			setMetric("chip_temperature_c", nil, source+".temperature", false, "missing_temperature_metric")
+		}
+		state["telemetry"] = telemetry
+		return
+	}
+	for _, field := range []string{"cpu_load_percent", "internal_free", "psram_free", "chip_temperature_c"} {
+		lookup := []string{field}
+		if field == "chip_temperature_c" {
+			lookup = []string{"chip_temperature_c", "chip_temp_c", "temperature_c", "temperature_celsius"}
+		}
+		found := false
+		invalidSource := ""
+		for _, name := range lookup {
+			if value, ok := state[name]; ok {
+				number, valid := telemetryNumber(value, field)
+				if valid {
+					setMetric(field, number, "device_state."+name, true, "")
+					found = true
+					break
+				}
+				if invalidSource == "" {
+					invalidSource = "device_state." + name
+				}
+			}
+		}
+		if found {
+			continue
+		}
+		if memory, ok := state["memory"].(map[string]any); ok {
+			if field == "internal_free" {
+				if value, exists := memory["internal_free"]; exists {
+					if number, valid := telemetryNumber(value, field); valid {
+						setMetric(field, number, "device_state.memory.internal_free", true, "")
+						continue
+					}
+					invalidSource = "device_state.memory.internal_free"
+				}
+			}
+			if field == "psram_free" {
+				if value, exists := memory["psram_free"]; exists {
+					if number, valid := telemetryNumber(value, field); valid {
+						setMetric(field, number, "device_state.memory.psram_free", true, "")
+						continue
+					}
+					invalidSource = "device_state.memory.psram_free"
+				}
+			}
+		}
+		reason := "not_provided_by_firmware"
+		source := "device_state"
+		if invalidSource != "" {
+			reason, source = "invalid_firmware_value", invalidSource
+		}
+		setMetric(field, nil, source, false, reason)
+	}
+	state["telemetry"] = telemetry
+}
+
+func telemetryNumber(value any, field string) (float64, bool) {
+	var number float64
+	switch v := value.(type) {
+	case float64:
+		number = v
+	case float32:
+		number = float64(v)
+	case int:
+		number = float64(v)
+	case int32:
+		number = float64(v)
+	case int64:
+		number = float64(v)
+	case uint:
+		number = float64(v)
+	case uint32:
+		number = float64(v)
+	case uint64:
+		number = float64(v)
+	default:
+		return 0, false
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+	switch field {
+	case "cpu_load_percent":
+		return number, number >= 0 && number <= 100
+	case "sampled_at_ms", "sample_time_ms":
+		// Monotonic uptime is unsigned and must be representable in a Go
+		// duration before converting the device interval to wall time.
+		return number, number >= 0 && number <= 9e15
+	case "internal_free", "psram_free":
+		return number, number >= 0
+	default:
+		return number, true
+	}
+}
 func (s *Server) Snapshot() map[string]any {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -214,6 +857,13 @@ func (s *Server) Snapshot() map[string]any {
 	for k, v := range s.snapshot {
 		out[k] = v
 	}
+	return out
+}
+
+func (s *Server) liveSnapshot() map[string]any {
+	out := s.Snapshot()
+	out["llm"] = s.Gateway.Statistics()
+	out["llm_sampled_at"] = time.Now().UTC()
 	return out
 }
 func send(w http.ResponseWriter, status int, v any) {
@@ -226,7 +876,10 @@ func errReply(w http.ResponseWriter, status int, e error) {
 	gateway.WriteError(w, status, "management_error", e.Error())
 }
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	return decodeLimit(w, r, v, 64*1024)
+}
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if e := d.Decode(v); e != nil {
@@ -331,7 +984,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.streamEvents(w, r)
 		return
 	}
-	if r.Method != "GET" {
+	refreshesDiscovery := r.Method == "POST" && path == "/openai/discovery"
+	if r.Method != "GET" && !refreshesDiscovery {
 		if !s.changes.TryLock() {
 			errReply(w, 409, errors.New("another management operation is in progress"))
 			return
@@ -354,23 +1008,194 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /openapi.json":
 		result = json.RawMessage(openAPIDocument)
 	case "GET /state":
-		result = s.Snapshot()
+		result = s.liveSnapshot()
 		result.(map[string]any)["connection"] = s.Device.Status()
-		result.(map[string]any)["llm"] = s.Gateway.Statistics()
 	case "GET /metrics":
-		result = s.Gateway.Statistics()
+		stats := s.Gateway.Statistics()
+		if r.URL.Query().Get("period") == "" && r.URL.Query().Get("bucket") == "" {
+			result = stats
+		} else {
+			q, qe := gateway.ParseUsageQueryWithLocation(r.URL.Query(), time.Now().UTC(), time.Local)
+			if qe != nil {
+				errReply(w, 400, qe)
+				return
+			}
+			result = map[string]any{"statistics": stats, "usage": s.Gateway.Usage(q)}
+		}
+	case "GET /providers":
+		h, revision := s.Config.Snapshot()
+		result = s.providerSnapshot(h, revision)
+	case "PUT /providers":
+		var in struct {
+			Providers []config.Provider      `json:"providers"`
+			Mappings  *[]config.ModelMapping `json:"model_mappings"`
+			Revision  *uint64                `json:"revision"`
+		}
+		// Provider writes may carry the complete model catalog. Keep the same
+		// bounded payload allowance as PUT /model-mappings (plus provider
+		// metadata), otherwise a valid catalog over 64 KiB cannot be saved.
+		if e = decodeLimit(w, r, &in, config.MaxModelMappingsBytes+64*1024); e == nil {
+			providers := config.NormalizeProviders(in.Providers)
+			var raw json.RawMessage
+			raw, _ = json.Marshal(providers)
+			values := map[string]json.RawMessage{"providers": raw}
+			if in.Mappings != nil {
+				values["model_mappings"], e = json.Marshal(*in.Mappings)
+				if e != nil {
+					break
+				}
+			}
+			var updated config.Host
+			updated, e = s.Config.UpdateAtRevision(values, in.Revision)
+			if e == nil {
+				// Start bounded named-provider capability discovery after the new
+				// revision is committed; request-time lazy discovery remains the
+				// fallback for providers without a configured credential yet.
+				if updated.Providers != nil {
+					for _, provider := range *updated.Providers {
+						if key, keyErr := s.Secrets.Get(provider.CredentialRef); keyErr == nil {
+							s.Gateway.ScheduleProviderDiscovery(context.Background(), updated, provider, key, s.Config.Revision())
+						}
+					}
+				}
+				result = s.providerSnapshot(updated, s.Config.Revision())
+			}
+		}
+	case "GET /model-mappings":
+		h, revision := s.Config.Snapshot()
+		mappings := []config.ModelMapping{}
+		if h.ModelMappings != nil {
+			mappings = *h.ModelMappings
+		}
+		result = map[string]any{"model_mappings": config.SortMappings(mappings), "revision": revision}
+	case "PUT /model-mappings":
+		var in struct {
+			Mappings []config.ModelMapping `json:"model_mappings"`
+			Revision *uint64               `json:"revision"`
+		}
+		if e = decodeLimit(w, r, &in, config.MaxModelMappingsBytes+64*1024); e == nil {
+			var raw json.RawMessage
+			raw, _ = json.Marshal(in.Mappings)
+			var updated config.Host
+			updated, e = s.Config.UpdateAtRevision(map[string]json.RawMessage{"model_mappings": raw}, in.Revision)
+			if e == nil {
+				mappings := []config.ModelMapping{}
+				if updated.ModelMappings != nil {
+					mappings = config.SortMappings(*updated.ModelMappings)
+				}
+				result = map[string]any{"model_mappings": mappings, "revision": s.Config.Revision()}
+			}
+		}
+	case "POST /provider-models":
+		var in struct {
+			ProviderID string  `json:"provider_id"`
+			Revision   *uint64 `json:"revision"`
+		}
+		if e = decode(w, r, &in); e != nil {
+			break
+		}
+		if strings.TrimSpace(in.ProviderID) == "" {
+			e = errors.New("provider_id is required")
+			break
+		}
+		h, revision := s.Config.Snapshot()
+		if in.Revision != nil && *in.Revision != revision {
+			e = errors.New("configuration revision conflict")
+			break
+		}
+		var provider config.Provider
+		if h.Providers != nil {
+			for _, candidate := range *h.Providers {
+				if candidate.ID == in.ProviderID {
+					provider = candidate
+					break
+				}
+			}
+		}
+		if provider.ID == "" {
+			e = errors.New("provider is not configured")
+			break
+		}
+		var models []string
+		var catalogPath string
+		models, catalogPath, e = s.Gateway.FetchProviderModels(ctx, h, provider)
+		if e != nil {
+			break
+		}
+		var updated config.Host
+		var updatedRevision uint64
+		var added int
+		updated, updatedRevision, added, e = s.Config.AddProviderModelsAtRevision(provider.ID, models, revision)
+		if e == nil {
+			if key, keyErr := s.Secrets.Get(provider.CredentialRef); keyErr == nil {
+				s.Gateway.ScheduleProviderDiscovery(context.Background(), updated, provider, key, updatedRevision)
+			}
+			result = s.providerSnapshot(updated, updatedRevision)
+			result.(map[string]any)["discovered_models"] = models
+			result.(map[string]any)["added"] = added
+			result.(map[string]any)["catalog_path"] = catalogPath
+		}
 	case "GET /models":
 		// Reuse the complete authenticated gateway path: capacity, TLS and the
 		// device dialer. Never use a desktop HTTP client as a network fallback.
+		selector := r.URL.Query().Get("protocol")
+		if selector == "openai" {
+			selector = "chat"
+		}
+		protocol := gateway.Protocol(selector)
+		if protocol == "" {
+			protocol = gateway.ProtocolChat
+		}
+		if protocol != gateway.ProtocolChat && protocol != gateway.ProtocolResponses && protocol != gateway.ProtocolAnthropic {
+			errReply(w, 400, errors.New("protocol must be openai, chat, responses or anthropic"))
+			return
+		}
 		upstream := r.Clone(r.Context())
 		endpoint := *r.URL
-		endpoint.Path, endpoint.RawPath, endpoint.RawQuery = "/v1/models", "", ""
+		endpoint.Path, endpoint.RawPath, endpoint.RawQuery = "/models", "", ""
 		upstream.URL = &endpoint
-		upstream.RequestURI = "/v1/models"
+		upstream.RequestURI = "/models"
 		upstream.Header = make(http.Header)
 		upstream.Header.Set("Authorization", "Bearer "+s.Gateway.Token)
-		s.Gateway.ServeHTTP(w, upstream)
+		if protocol == gateway.ProtocolAnthropic {
+			upstream.Header.Set("anthropic-version", "2023-06-01")
+		}
+		s.Gateway.ServeModels(w, upstream, protocol)
 		return
+	case "GET /openai/discovery":
+		result = s.Gateway.OpenAIDiscovery()
+	case "POST /openai/discovery":
+		result = s.Gateway.RefreshOpenAIDiscovery(ctx)
+	case "POST /openai/migrate":
+		var in struct {
+			Source string `json:"source"`
+		}
+		if e = decode(w, r, &in); e != nil {
+			break
+		}
+		h := s.Config.Get()
+		if h.OpenAIUnified {
+			e = errors.New("OpenAI configuration is already unified")
+			break
+		}
+		var candidate config.Host
+		candidate, e = h.ResolveOpenAIMigration(in.Source)
+		if e != nil {
+			break
+		}
+		credentialName := candidate.OpenAICredentialSlot()
+		var credential string
+		credential, e = s.Secrets.Get(credentialName)
+		if e != nil || strings.TrimSpace(credential) == "" {
+			e = errors.New("selected OpenAI credential is not configured")
+			break
+		}
+		var migrated config.Host
+		migrated, e = s.Config.MigrateOpenAI(in.Source)
+		if e == nil {
+			s.Gateway.InvalidateOpenAIDiscovery()
+			result = map[string]any{"migrated": true, "source": in.Source, "host": migrated, "affects_anthropic_shared": migrated.AnthropicEnabled && migrated.AnthropicKeySource == "shared"}
+		}
 	case "POST /proxy/pause":
 		var p struct {
 			Paused *bool `json:"paused"`
@@ -387,14 +1212,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /ports":
 		result, e = serialport.List()
 	case "GET /capabilities":
-		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": 4, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4}, "telemetry": 5, "logs": 6, "ota": 7}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models"}}, "device": nil, "connection": s.Device.Status()}
+		h := s.Config.Get()
+		discovery := s.Gateway.OpenAIDiscovery()
+		responsesOperations := []map[string]string{
+			{"method": "POST", "path": "/v1/responses"}, {"method": "POST", "path": "/v1/responses/compact"}, {"method": "POST", "path": "/v1/responses/input_tokens"},
+			{"method": "GET", "path": "/v1/responses/{id}"}, {"method": "DELETE", "path": "/v1/responses/{id}"}, {"method": "POST", "path": "/v1/responses/{id}/cancel"}, {"method": "GET", "path": "/v1/responses/{id}/input_items"},
+		}
+		anthropicOperations := []map[string]string{
+			{"method": "POST", "path": "/anthropic/v1/messages"}, {"method": "POST", "path": "/anthropic/v1/messages/count_tokens"},
+			{"method": "GET", "path": "/anthropic/v1/models"}, {"method": "GET", "path": "/anthropic/v1/models/{id}"},
+			{"method": "GET", "path": "/anthropic/v1/files"}, {"method": "POST", "path": "/anthropic/v1/files"}, {"method": "GET", "path": "/anthropic/v1/files/{id}"}, {"method": "DELETE", "path": "/anthropic/v1/files/{id}"}, {"method": "GET", "path": "/anthropic/v1/files/{id}/content"},
+			{"method": "POST", "path": "/v1/messages"}, {"method": "POST", "path": "/v1/messages/count_tokens"},
+		}
+		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": 4, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4}, "telemetry": 5, "logs": 6, "ota": 7}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
+			"chat":      map[string]any{"enabled": true, "implemented_routes": []string{"/v1/chat/completions", "/v1/fine_tuning/jobs", "/v1/files", "/v1/models"}, "upstream_support_verified": discovery.Chat.Verified},
+			"responses": map[string]any{"enabled": h.OpenAIUnified || h.ResponsesEnabled, "implemented_routes": []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/responses/{id}", "/v1/responses/{id}/cancel", "/v1/responses/{id}/input_items"}, "implemented_operations": responsesOperations, "upstream_support_verified": discovery.Responses.Verified},
+			"anthropic": map[string]any{"enabled": h.AnthropicEnabled, "implemented_routes": []string{"/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens", "/anthropic/v1/models", "/anthropic/v1/models/{id}", "/anthropic/v1/files", "/anthropic/v1/files/{id}", "/anthropic/v1/files/{id}/content", "/v1/messages", "/v1/messages/count_tokens"}, "implemented_operations": anthropicOperations, "upstream_support_verified": false},
+		}}, "device": nil, "connection": s.Device.Status()}
 		if s.Device.Status()["paired"] == true {
 			result.(map[string]any)["device"], e = s.Device.RPC(ctx, "capabilities", map[string]any{})
 		}
 	case "GET /config/schema":
 		result = map[string]any{"host": config.Schema(), "device": []any{}}
 		if s.Device.Status()["paired"] == true {
-			result.(map[string]any)["device"], e = s.Device.RPC(ctx, "config.schema", map[string]any{})
+			result.(map[string]any)["device"], e = s.deviceConfigSchema(ctx)
 		}
 	case "GET /state/schema":
 		items := []any{}
@@ -481,7 +1322,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{"device": items}
 	case "GET /config":
 		key, ke := s.Secrets.Get("upstream-key")
-		result = map[string]any{"host": s.Config.Get(), "device": nil, "secrets": map[string]bool{"upstream_key_set": ke == nil && key != "", "api_token_set": true}, "revision": s.Config.Revision(), "effective_listeners": map[string]string{"api_listen": s.ActualAPI, "admin_listen": s.ActualAdmin}, "restart_required": s.Config.Get().APIListen != s.ActualAPI || s.Config.Get().AdminListen != s.ActualAdmin}
+		responsesKey, rke := s.Secrets.Get("responses-key")
+		anthropicKey, ake := s.Secrets.Get("anthropic-key")
+		h, revision := s.Config.Snapshot()
+		openAIKeySet := ke == nil && key != ""
+		if h.OpenAICredentialSlot() == "responses-key" {
+			openAIKeySet = rke == nil && responsesKey != ""
+		}
+		result = map[string]any{"host": h, "device": nil, "secrets": map[string]bool{"openai_key_set": openAIKeySet, "upstream_key_set": ke == nil && key != "", "responses_key_set": rke == nil && responsesKey != "", "anthropic_key_set": ake == nil && anthropicKey != "", "api_token_set": true}, "revision": revision, "effective_listeners": map[string]string{"api_listen": s.ActualAPI, "admin_listen": s.ActualAdmin}, "restart_required": h.APIListen != s.ActualAPI || h.AdminListen != s.ActualAdmin, "provider_catalog": s.providerSnapshot(h, revision)}
 		if s.Device.Status()["paired"] == true {
 			result.(map[string]any)["device"], e = s.Device.RPC(ctx, "config.get", map[string]any{})
 		}
@@ -499,6 +1347,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(in.Host) > 0 {
 			result, e = s.Config.Update(in.Host)
+			if e == nil {
+				if _, changed := in.Host["upstream_url"]; changed {
+					s.Gateway.InvalidateOpenAIDiscovery()
+				}
+			}
 		} else if len(in.Device) > 0 {
 			if !s.Gateway.Pause() {
 				errReply(w, 409, errors.New("finish active API requests or pending configuration before changing device settings"))
@@ -584,15 +1437,72 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /credentials":
 		var in struct {
 			UpstreamKey string `json:"upstream_key"`
+			Protocol    string `json:"protocol"`
 		}
 		if e = decode(w, r, &in); e == nil {
 			if strings.TrimSpace(in.UpstreamKey) == "" {
 				e = errors.New("upstream key is empty")
 			} else {
-				e = s.Secrets.Set("upstream-key", in.UpstreamKey)
+				h := s.Config.Get()
+				name := "upstream-key"
+				switch in.Protocol {
+				case "", "openai", "chat":
+					if h.OpenAIUnified {
+						name = h.OpenAICredentialSlot()
+					}
+				case "responses":
+					if h.OpenAIUnified {
+						name = h.OpenAICredentialSlot()
+					} else {
+						name = "responses-key"
+					}
+				case "anthropic":
+					name = "anthropic-key"
+				default:
+					e = errors.New("protocol must be openai, chat, responses or anthropic")
+				}
+				if e == nil {
+					e = s.Secrets.Set(name, in.UpstreamKey)
+					if e == nil && in.Protocol != "anthropic" {
+						s.Config.Touch()
+						s.Gateway.InvalidateOpenAIDiscovery()
+					}
+				}
 			}
 		}
 		result = map[string]bool{"saved": e == nil}
+	case "POST /provider-credentials":
+		var in struct {
+			ProviderID string `json:"provider_id"`
+			Key        string `json:"key"`
+		}
+		if e = decode(w, r, &in); e == nil {
+			if strings.TrimSpace(in.ProviderID) == "" || strings.TrimSpace(in.Key) == "" {
+				e = errors.New("provider_id and key are required")
+				break
+			}
+			h := s.Config.Get()
+			var providers []config.Provider
+			if h.Providers != nil {
+				providers = *h.Providers
+			}
+			var ref string
+			for _, p := range providers {
+				if p.ID == in.ProviderID {
+					ref = p.CredentialRef
+					break
+				}
+			}
+			if ref == "" {
+				e = errors.New("provider is not configured")
+				break
+			}
+			e = s.Secrets.Set(ref, in.Key)
+			if e == nil {
+				revision := s.Config.Touch()
+				result = map[string]any{"saved": true, "provider_id": in.ProviderID, "revision": revision}
+			}
+		}
 	case "GET /api-token":
 		var token string
 		token, e = s.Secrets.Get("api-token")
@@ -654,7 +1564,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e != nil {
-		errReply(w, 400, e)
+		status := 400
+		var catalogError *gateway.CatalogError
+		if errors.As(e, &catalogError) {
+			status = catalogError.Status
+		}
+		if strings.Contains(e.Error(), "revision conflict") {
+			status = http.StatusConflict
+		}
+		errReply(w, status, e)
 		return
 	}
 	send(w, 200, result)
@@ -688,7 +1606,9 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		b, _ := json.Marshal(s.Snapshot())
+		// Device polling may be blocked by a slow RPC; statistics are sampled
+		// directly so every SSE tick carries a fresh llm snapshot.
+		b, _ := json.Marshal(s.liveSnapshot())
 		if _, e := fmt.Fprintf(w, "event: state\ndata: %s\n\n", b); e != nil {
 			return
 		}
@@ -810,6 +1730,7 @@ func hostStateSchema() []map[string]any {
 	defs := []struct{ Name, Unit, Valid string }{
 		{"host.uptime_seconds", "s", "daemon_running"}, {"host.active_requests", "requests", "daemon_running"}, {"host.requests", "requests", "daemon_running"}, {"host.failures", "requests", "daemon_running"}, {"host.config_revision", "revision", "daemon_running"}, {"host.firmware_upload", "boolean", "daemon_running"}, {"host.heap_bytes", "bytes", "daemon_running"}, {"host.heap_system_bytes", "bytes", "daemon_running"}, {"host.goroutines", "tasks", "daemon_running"},
 		{"connected", "boolean", "daemon_running"}, {"paired", "boolean", "daemon_running"}, {"sampled_at", "UTC", "daemon_running"},
+		{"device.telemetry.cpu_load_percent", "%", "device_snapshot"}, {"device.telemetry.internal_free", "bytes", "device_snapshot"}, {"device.telemetry.psram_free", "bytes", "device_snapshot"}, {"device.telemetry.chip_temperature_c", "C", "device_snapshot"},
 		{"link.connected", "boolean", "daemon_running"}, {"link.paired", "boolean", "daemon_running"}, {"link.port", "COM name", "last_connection_or_empty"}, {"link.baud", "baud", "last_connection_or_zero"}, {"link.flow_control", "boolean", "last_connection_or_default"}, {"link.last_error", "text", "empty_when_no_error"}, {"link.telemetry_error", "text", "present_when_sample_failed"},
 		{"link.link.session", "id", "link_object_exists"}, {"link.link.connected", "boolean", "link_object_exists"}, {"link.link.received_frames", "frames", "link_object_exists"}, {"link.link.sent_frames", "frames", "link_object_exists"}, {"link.link.invalid_frames", "frames", "link_object_exists"}, {"link.link.retries", "frames", "link_object_exists"}, {"link.link.duplicate_frames", "frames", "link_object_exists"}, {"link.link.active_connections", "connections", "link_object_exists"},
 		{"recent_changes[].id", "id", "retained_change"}, {"recent_changes[].time", "UTC", "retained_change"}, {"recent_changes[].field", "path", "retained_change"}, {"recent_changes[].value", "value", "retained_change"},

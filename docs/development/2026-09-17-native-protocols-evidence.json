@@ -1,0 +1,255 @@
+{
+  "schema_version": 1,
+  "date": "2026-09-17",
+  "scope": "Native HTTP/SSE passthrough feature; required client matrix only, not whole-project acceptance",
+  "required_client_matrix_passed": true,
+  "final_go_regression_complete": false,
+  "candidate": {
+    "version": "0.3.0-dev.1",
+    "sha256": "b1587b643a77427b6e03b4790752274691515448b4a22ecf45800039559e1252",
+    "bytes": 8561152
+  },
+  "codex": {
+    "version": "0.155.0-alpha.2.6",
+    "model": "deepseek-v4-pro",
+    "report_sha256": "de157007a7515d32a4a526f7d6bd01b677b543951cf068dff6838c08b680e8ca",
+    "passed": true,
+    "full_feature_acceptance": true,
+    "checks": {
+      "smoke_passed": true,
+      "reasoning_passed": true,
+      "workflow_passed": true,
+      "subagent_passed": true,
+      "multiturn_passed": true,
+      "cancel_passed": true,
+      "plan_passed": true,
+      "responses_requests_observed": true,
+      "responses_generations_observed": true,
+      "latest_gateway_model_matches": true,
+      "gateway_idle_after_run": true,
+      "no_rejected_responses": true,
+      "only_intentional_response_failure": true
+    },
+    "phases": {
+      "smoke": {
+        "passed": true,
+        "checks": {
+          "process_succeeded": true,
+          "turn_completed": true,
+          "exact_message_received": true,
+          "no_tools_used": true
+        }
+      },
+      "reasoning": {
+        "passed": true,
+        "checks": {
+          "process_succeeded": true,
+          "turn_completed": true,
+          "native_reasoning_observed": true,
+          "exact_result_received": true
+        }
+      },
+      "workflow": {
+        "passed": true,
+        "checks": {
+          "skill_process_succeeded": true,
+          "turn_completed": true,
+          "native_reasoning_observed": true,
+          "file_change_observed": true,
+          "command_execution_observed": true,
+          "skill_marker_written": true,
+          "independent_fixture_passed": true,
+          "implementation_changed": true,
+          "completion_marker_received": true,
+          "protected_fixtures_unchanged": true
+        }
+      },
+      "subagent": {
+        "passed": true,
+        "checks": {
+          "process_succeeded": true,
+          "turn_completed": true,
+          "child_nonce_written": true,
+          "parent_no_file_or_command_items": true,
+          "protected_fixtures_unchanged": true,
+          "observer_spawn_succeeded_exactly_once": true,
+          "observer_v1_schema_only": true,
+          "observer_normal_wait_result_observed": true
+        }
+      },
+      "multiturn": {
+        "passed": true,
+        "checks": {
+          "first_turn_succeeded": true,
+          "thread_id_observed": true,
+          "resume_process_succeeded": true,
+          "resumed_turn_completed": true,
+          "same_thread_resumed": true,
+          "prior_nonce_recalled": true,
+          "completion_marker_received": true
+        }
+      },
+      "cancel": {
+        "passed": true,
+        "checks": {
+          "client_was_cancelled_while_running": true,
+          "responses_request_was_active": true,
+          "gateway_recorded_cancellation": true,
+          "gateway_drained_after_cancel": true,
+          "followup_turn_succeeded": true,
+          "gateway_idle_after_followup": true
+        }
+      },
+      "plan": {
+        "passed": true,
+        "checks": {
+          "app_server_process_succeeded": true,
+          "plan_collaboration_mode_requested": true,
+          "plan_turn_completed": true,
+          "exactly_one_completed_plan_item_observed": true,
+          "plan_completion_marker_received": true,
+          "no_execution_or_file_change_items": true,
+          "workspace_unchanged": true,
+          "no_rpc_errors": true,
+          "no_phase_error": true
+        }
+      }
+    },
+    "responses_delta": {
+      "requests": 19,
+      "completed": 19,
+      "succeeded": 18,
+      "failed": 1,
+      "outcome_unknown": 0,
+      "cancelled": 1,
+      "rejected": 0,
+      "generations": 19,
+      "usage_reported": 18,
+      "stream_errors": 0,
+      "stream_incomplete": 0,
+      "terminal_unobserved": 0
+    }
+  },
+  "harness_final_v4": [
+    {
+      "phase": "advanced",
+      "report_sha256": "45108b80c3664a639513e96d9d562498d36459109c3337ce5e452cc3c4f19433",
+      "passed": true,
+      "checks": {
+        "advanced_turn_completed": true,
+        "advanced_required_tools_completed": true,
+        "advanced_marker_received": true,
+        "exact_fixture_question_answered": true,
+        "independent_fixture_verification": true,
+        "model_executed_verification": true,
+        "protected_files_unchanged": true,
+        "no_unexpected_files": true,
+        "todo_final_complete": true,
+        "goal_created_with_one_round": true,
+        "goal_terminal_complete": true,
+        "single_background_job_started": true,
+        "only_own_jobs_targeted": true,
+        "worker_actually_started": true,
+        "job_output_marker_observed": true,
+        "job_cancellation_requested": true,
+        "job_killed_terminal_observed": true,
+        "proxy_capacity_held": true,
+        "management_responsive": true,
+        "proxy_idle_after_run": true,
+        "gateway_requests_observed": true,
+        "no_proxy_failures": true,
+        "no_sequence_errors": true,
+        "all_model_routes_local": true,
+        "cleanup_completed": true,
+        "provider_route_verified": true,
+        "provider_route_restored": true
+      },
+      "cleanup_error_count": 0
+    },
+    {
+      "phase": "search",
+      "report_sha256": "96b28ac5634baf7dee3bac3a635f51ff9c777a3b54189e6b6f9365c1d4115faa",
+      "passed": true,
+      "checks": {
+        "search_route_verified": true,
+        "model_turn_completed": true,
+        "native_search_tool_called": true,
+        "native_search_tool_succeeded": true,
+        "structured_sources_observed": true,
+        "model_cited_returned_source": true,
+        "completion_marker_received": true,
+        "no_fetch_or_shell_fallback": true,
+        "proxy_capacity_held": true,
+        "management_responsive": true,
+        "proxy_idle_after_run": true,
+        "gateway_requests_observed": true,
+        "no_proxy_failures": true,
+        "all_model_routes_local": true,
+        "cleanup_completed": true,
+        "configuration_restored": true,
+        "provider_route_verified": true,
+        "provider_route_restored": true
+      },
+      "cleanup_error_count": 0
+    },
+    {
+      "phase": "smoke",
+      "report_sha256": "a7204a70fc05bc350da575070c45515efa63ba02d04235da3df1c7e89ad6534e",
+      "passed": true,
+      "checks": {
+        "turn_completed": true,
+        "exact_test_marker_received": true,
+        "live_stream_observed": true,
+        "no_tools_requested": true,
+        "proxy_capacity_held": true,
+        "management_responsive": true,
+        "proxy_idle_after_run": true,
+        "gateway_requests_observed": true,
+        "no_proxy_failures": true,
+        "no_sequence_errors": true,
+        "all_model_routes_local": true,
+        "cleanup_completed": true,
+        "provider_route_verified": true,
+        "provider_route_restored": true
+      },
+      "cleanup_error_count": 0
+    },
+    {
+      "phase": "workflow",
+      "report_sha256": "801c4456802ee6dc085d64992142ddccdcd20fe5cf52fa4b19669d42a9a9c417",
+      "passed": true,
+      "checks": {
+        "plan_review_approved": true,
+        "plan_mode_event_observed": true,
+        "plan_fixture_unchanged": true,
+        "exit_plan_mode_tool_completed": true,
+        "skill_tool_completed": true,
+        "file_search_completed": true,
+        "file_read_completed": true,
+        "skill_marker_received": true,
+        "subagent_tool_completed": true,
+        "subagent_result_marker": true,
+        "subagent_real_model_evidence": true,
+        "build_turn_completed": true,
+        "build_model_marker": true,
+        "file_write_completed": true,
+        "shell_tool_completed": true,
+        "client_executed_fixture_tests": true,
+        "independent_fixture_tests_pass": true,
+        "protected_files_unchanged": true,
+        "plan_mode_exited": true,
+        "proxy_capacity_held": true,
+        "management_responsive": true,
+        "proxy_idle_after_run": true,
+        "gateway_requests_observed": true,
+        "no_proxy_failures": true,
+        "no_sequence_errors": true,
+        "all_model_routes_local": true,
+        "cleanup_completed": true,
+        "provider_route_verified": true,
+        "provider_route_restored": true
+      },
+      "cleanup_error_count": 0
+    }
+  ]
+}

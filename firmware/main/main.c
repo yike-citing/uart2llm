@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_flash.h"
 #include "esp_heap_caps.h"
+#include "telemetry.h"
 
 void *u2_buffer_alloc(size_t length) {
     return heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -27,6 +28,7 @@ void app_main(void) {
         return;
     }
     u2_network_init();
+    u2_telemetry_init();
     u2_management_init();
     u2_link_init();
     configASSERT(xTaskCreate(u2_management_task, "management", 16384, NULL, 6, NULL) == pdPASS);

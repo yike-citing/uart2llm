@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.parse
 import uuid
 
 import websocket
@@ -35,7 +36,7 @@ MARKERS = ('UART2LLM_HARNESS_SMOKE_OK', 'MONEY-SKILL-LOADED', 'SUBAGENT-AUDIT-DO
            'HARNESS-ADVANCED-DONE', 'HARNESS-OWN-JOB-READY', 'HARNESS-ADVANCED-VERIFIED',
            'HARNESS-CHILD-READY', 'HARNESS-CHILD-RECOVERED', 'HARNESS-FORK-VERIFIED',
            'HARNESS-JS-VERIFIED', 'HARNESS-RALPH-VERIFIED', 'HARNESS-COORDINATION-DONE',
-           'HARNESS-REASONING-VERIFIED: 7321')
+           'HARNESS-REASONING-VERIFIED: 7321', 'HARNESS-NATIVE-SEARCH-OK')
 
 COORDINATION_SCRIPT = ("const values = [2,3,5,7]; const sum = values.reduce((a,b)=>a+b,0); "
     "const squares = values.reduce((a,b)=>a+b*b,0); "
@@ -63,6 +64,77 @@ def safe_error(error):
     return result
 
 
+def nested_value(value, path):
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            return False, None
+        value = value[key]
+    return True, value
+
+
+class ProviderRouteOverride:
+    """Change one provider URL under a revision guard, then restore that leaf."""
+    def __init__(self, harness, provider, gateway_base):
+        self.harness, self.provider = harness, provider
+        self.target = gateway_base.rstrip('/') + '/v1'
+        self.attempted = False
+        self.preexisting_target = False
+        self.verified = False
+
+    def apply(self):
+        if not re.fullmatch(r'http://(?:127\.0\.0\.1|localhost):\d+', self.target[:-3]):
+            raise ValueError('gateway base must be loopback HTTP with an explicit port')
+        namespaces = {n['ns']: n for n in self.harness.rpc('settings/describe')['namespaces']}
+        section = namespaces['llm-pi-ai']
+        path = ['providers', self.provider, 'baseURL']
+        exists, current = nested_value(section.get('value', {}), path)
+        if not exists:
+            raise RuntimeError('configured Harness provider is missing')
+        self.user_exists, self.user_value = nested_value(section.get('user', {}), path)
+        if current == self.target:
+            self.preexisting_target = True
+            self.verified = True
+            return
+        if any(s['running'] for s in self.harness.rpc('session/list', _request={})['items']):
+            raise RuntimeError('wait for existing Harness tasks before temporary provider routing')
+        # Record intent before the RPC. If the server commits and the response is
+        # lost, finally must still inspect and restore the exact probe value.
+        self.attempted = True
+        self.harness.rpc('settings/mutate', ns=section['ns'], expectedRevision=section['revision'],
+                         ops=[{'op': 'set', 'path': path, 'value': self.target}])
+        current_section = next(n for n in self.harness.rpc('settings/describe')['namespaces']
+                               if n['ns'] == 'llm-pi-ai')
+        exists, current = nested_value(current_section.get('value', {}), path)
+        self.verified = exists and current == self.target
+        if not self.verified:
+            raise RuntimeError('provider route mutation was not observed')
+
+    def restore(self):
+        if not self.attempted:
+            return True
+        section = next(n for n in self.harness.rpc('settings/describe')['namespaces']
+                       if n['ns'] == 'llm-pi-ai')
+        path = ['providers', self.provider, 'baseURL']
+        exists, current = nested_value(section.get('value', {}), path)
+        if not exists or current != self.target:
+            return False
+        op = ({'op': 'set', 'path': path, 'value': self.user_value} if self.user_exists
+              else {'op': 'unset', 'path': path})
+        mutation_error = None
+        try:
+            self.harness.rpc('settings/mutate', ns=section['ns'], expectedRevision=section['revision'],
+                             ops=[op])
+        except Exception as error:
+            mutation_error = error
+        restored = next(n for n in self.harness.rpc('settings/describe')['namespaces']
+                        if n['ns'] == 'llm-pi-ai')
+        actual_exists, actual = nested_value(restored.get('user', {}), path)
+        matched = actual_exists == self.user_exists and actual == self.user_value
+        if mutation_error and not matched:
+            raise mutation_error
+        return matched
+
+
 def text_blocks(content):
     for block in content if isinstance(content, list) else []:
         if not isinstance(block, dict):
@@ -80,6 +152,7 @@ class Follow:
         self.stream_id = str(uuid.uuid4())
         self.events, self.tools, self.attempts = [], {}, {}
         self.counts, self.usage, self.markers = Counter(), Counter(), set()
+        self.exact_messages = Counter()
         self.cursor = -1
         self.turn_ends = []
         self.children = []
@@ -233,7 +306,11 @@ class Follow:
         elif kind == 'assistant/message':
             self.counts['reasoning_blocks'] += sum(b.get('type') == 'reasoning'
                 for b in data.get('message', {}).get('content', []) if isinstance(b, dict))
-            for text in text_blocks(data.get('message', {}).get('content')):
+            message_texts = list(text_blocks(data.get('message', {}).get('content')))
+            exact_text = '\n'.join(message_texts).strip()
+            if exact_text in MARKERS:
+                self.exact_messages[exact_text] += 1
+            for text in message_texts:
                 self.text_bytes += len(text.encode())
                 self.markers.update(m for m in MARKERS if m in text)
             for k, v in (data.get('usage') or {}).items():
@@ -356,6 +433,7 @@ class Follow:
         return {'session_id': self.session_id, 'cursor': self.cursor, 'event_counts': dict(self.counts),
                 'events': self.events, 'tools': list(self.tools.values()), 'attempts': self.attempts,
                 'usage': dict(self.usage), 'markers': sorted(self.markers), 'text_bytes': self.text_bytes,
+                'exact_marker_messages': dict(self.exact_messages),
                 'sequence_errors': self.gaps, 'websocket_frames': self.frame_count,
                 'websocket_bytes': self.received_bytes, 'turn_ends': self.turn_ends,
                 'children': self.children, 'available_tools': sorted(self.available_tools),
@@ -376,7 +454,8 @@ class Runner:
     def __init__(self, h, workspace, deadline):
         self.h, self.workspace, self.deadline = h, workspace, deadline
         self.sessions, self.follows = [], []
-        self.stop_files = []
+        self.worker_guards = []
+        self.worker_cleanup_timeout = 10.0
         self.cleanup_children = False
 
     def create(self):
@@ -417,11 +496,23 @@ class Runner:
 
     def cleanup(self):
         errors = []
-        for stop in self.stop_files:
+        for guard in self.worker_guards:
+            stop, ready, exited, follow = (guard[k] for k in ('stop', 'ready', 'exited', 'follow'))
             try:
                 stop.write_text('stop', encoding='ascii')
             except Exception as error:
                 errors.append({'fixture_worker_stop': safe_error(error)})
+                continue
+            terminal = any(t.get('name') == 'job_output' and t.get('targets_own_job')
+                           and t.get('job_status_killed') for t in follow.tools.values())
+            possible_start = ready.exists() or bool(follow.owned_jobs) or any(
+                t.get('name') == 'pwsh' and t.get('background') for t in follow.tools.values())
+            if possible_start and not terminal:
+                deadline = time.monotonic() + self.worker_cleanup_timeout
+                while time.monotonic() < deadline and not exited.exists():
+                    time.sleep(0.05)
+                if not exited.exists():
+                    errors.append({'fixture_worker_exit': {'class': 'TimeoutError'}})
         for sid in self.sessions:
             try:
                 self.h.rpc('session/cancel', request={'sessionId': sid})
@@ -442,6 +533,9 @@ class Runner:
 
 
 def fixture(workspace):
+    # The skill provider locates project skills from the nearest .git root.
+    # Keep this synthetic workspace from inheriting the enclosing repository.
+    (workspace / '.git').mkdir()
     source = ROOT / 'scripts/opencode-check.py'
     spec = importlib.util.spec_from_file_location('fixture_source', source)
     module = importlib.util.module_from_spec(spec)
@@ -463,6 +557,59 @@ def successful_tools(f):
     return {t.get('name') for t in f.tools.values() if t.get('result_received') and not t.get('is_error')}
 
 
+def child_audit_verified(child):
+    """Require one child's own durable evidence; parent text is irrelevant."""
+    return ('SUBAGENT-AUDIT-DONE' in child.markers
+            and child.counts['request/header'] > 0
+            and 'read' in successful_tools(child)
+            and bool(child.turn_ends)
+            and child.turn_ends[-1]['reason'] == 'completed')
+
+
+def observed_model_routes(follows):
+    return [event['route'] for follow in follows for event in follow.events if 'route' in event]
+
+
+def routes_match(follows, provider, model):
+    routes = observed_model_routes(follows)
+    return bool(routes) and all(route.get('provider') == provider and route.get('model') == model
+                                for route in routes)
+
+
+PROTOCOL_COUNTERS = ('requests','completed','succeeded','failed','outcome_unknown','cancelled',
+    'rejected','stream_errors','stream_incomplete','terminal_unobserved')
+
+
+def protocol_deltas(before, after):
+    return {name: {key: values.get(key, 0)
+        - before.get('protocols', {}).get(name, {}).get(key, 0) for key in PROTOCOL_COUNTERS}
+        for name, values in after.get('protocols', {}).items()}
+
+
+def gateway_traffic_observed(proxy, protocols=('chat',), allow_cancelled=False):
+    """Require completed, terminally accounted requests on each protocol route."""
+    deltas = proxy.get('protocol_delta', {})
+    for name in protocols:
+        delta = deltas.get(name, {})
+        requests = delta.get('requests', 0)
+        clean = (requests > 0 and delta.get('completed') == requests
+                 and delta.get('rejected', 0) == 0
+                 and delta.get('outcome_unknown', 0) == 0
+                 and delta.get('stream_errors', 0) == 0
+                 and delta.get('stream_incomplete', 0) == 0
+                 and delta.get('terminal_unobserved', 0) == 0)
+        if allow_cancelled:
+            clean = (clean and delta.get('failed', 0) == delta.get('cancelled', 0)
+                     and delta.get('cancelled', 0) <= 1
+                     and delta.get('succeeded', 0) + delta.get('cancelled', 0) == requests)
+        else:
+            clean = (clean and delta.get('succeeded', 0) == requests
+                     and delta.get('failed', 0) == 0 and delta.get('cancelled', 0) == 0)
+        if not clean:
+            return False
+    return True
+
+
 def advanced_fixture(workspace):
     files = {
         'deliverable.md': '# Synthetic result\nColor: UNSET\nCount: 0\n',
@@ -471,9 +618,12 @@ def advanced_fixture(workspace):
             "root = Path(__file__).resolve().parent\n"
             "(root / 'worker.ready').write_text('ready', encoding='ascii')\n"
             "print('HARNESS-OWN-JOB-READY', flush=True)\n"
-            'deadline = time.monotonic() + 180\n'
-            "while time.monotonic() < deadline and not (root / 'worker.stop').exists():\n"
-            '    time.sleep(0.1)\n'),
+            'try:\n'
+            '    deadline = time.monotonic() + 180\n'
+            "    while time.monotonic() < deadline and not (root / 'worker.stop').exists():\n"
+            '        time.sleep(0.1)\n'
+            'finally:\n'
+            "    (root / 'worker.exited').write_text('exited', encoding='ascii')\n"),
         'verify_advanced.py': (
             'from pathlib import Path\n'
             "root = Path(__file__).resolve().parent\n"
@@ -602,8 +752,9 @@ def advanced(runner, report):
     workspace = runner.workspace
     protected = {p.name: sha(p.read_bytes()) for p in workspace.iterdir()
                  if p.is_file() and p.name != 'deliverable.md'}
-    runner.stop_files.append(workspace/'worker.stop')
     f = runner.create()
+    runner.worker_guards.append({'stop': workspace/'worker.stop', 'ready': workspace/'worker.ready',
+                                 'exited': workspace/'worker.exited', 'follow': f})
     question_id = 'fixture-color-' + uuid.uuid4().hex[:12]
     f.fixture_question = {'id': question_id, 'question': 'Which synthetic fixture color should be used?'}
     f.subscribe_reviews(None, runner.deadline)
@@ -701,12 +852,12 @@ def workflow(runner, report):
         'exit_plan_mode_tool_completed': 'exit_plan_mode' in tools,
         'skill_tool_completed': 'skill' in tools, 'file_search_completed': 'grep' in tools,
         'file_read_completed': 'read' in tools, 'skill_marker_received': 'MONEY-SKILL-LOADED' in f.markers,
-        'subagent_tool_completed': bool({'subagent', 'subagent_fork'} & tools),
-        'subagent_result_marker': 'SUBAGENT-AUDIT-DONE' in f.markers})
+        'subagent_tool_completed': bool({'subagent', 'subagent_fork'} & tools)})
     children = runner.inspect_children(f)
-    report['checks']['subagent_real_model_evidence'] = bool(children) and all(
-        c.counts['assistant/message'] > 0 and c.counts['request/header'] > 0 and 'read' in successful_tools(c)
-        and c.turn_ends and c.turn_ends[-1]['reason'] == 'completed' for c in children)
+    report['checks']['subagent_result_marker'] = (len(children) == 1
+        and 'SUBAGENT-AUDIT-DONE' in children[0].markers)
+    report['checks']['subagent_real_model_evidence'] = (len(children) == 1
+        and child_audit_verified(children[0]))
     local = subprocess.run([sys.executable, 'verify.py'], cwd=workspace, capture_output=True, timeout=15)
     tools = successful_tools(f)
     report['verification'] = {'exit_code': local.returncode, 'stdout_sha256': sha(local.stdout),
@@ -722,8 +873,14 @@ def workflow(runner, report):
 
 
 class ProxyMonitor:
-    def __init__(self):
-        self.token = subprocess.check_output([str(ROOT/'dist/uart2llm.exe'), 'token', 'admin'], text=True).strip()
+    def __init__(self, base='http://127.0.0.1:8766', runtime=None, data_dir=None):
+        self.base = base.rstrip('/')
+        env = os.environ.copy()
+        if data_dir:
+            env['UART2LLM_DATA_DIR'] = str(data_dir)
+        runtime = runtime or ROOT/'dist/uart2llm.exe'
+        self.token = subprocess.check_output([str(runtime), 'token', 'admin'], text=True,
+                                             env=env).strip()
         self.samples, self.errors = [], []
         self.stop = threading.Event()
         self.before = self.get('metrics')
@@ -731,9 +888,13 @@ class ProxyMonitor:
         self.thread.start()
 
     def get(self, path):
-        c = http.client.HTTPConnection('127.0.0.1', 8766, timeout=5)
+        target = urllib.parse.urlsplit(self.base)
+        if target.scheme != 'http' or target.hostname not in ('127.0.0.1', 'localhost'):
+            raise RuntimeError('management endpoint must be loopback HTTP')
+        c = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=5)
         try:
-            c.request('GET', '/admin/v1/'+path, headers={'Authorization': 'Bearer '+self.token})
+            prefix = target.path.rstrip('/')
+            c.request('GET', prefix+'/admin/v1/'+path, headers={'Authorization': 'Bearer '+self.token})
             r = c.getresponse()
             if r.status != 200:
                 raise RuntimeError('local_management_failed')
@@ -766,6 +927,7 @@ class ProxyMonitor:
                     'prompt_tokens','completion_tokens','total_tokens','request_bytes','response_bytes')
         return {'before': self.before, 'after': after,
             'delta': {k: after[k]-self.before[k] for k in counters},
+            'protocol_delta': protocol_deltas(self.before, after),
             'samples': self.samples, 'errors': self.errors,
             'peak_active': max((s['active'] for s in self.samples), default=0),
             'management_max_ms': max((s['management_ms'] for s in self.samples), default=0)}
@@ -878,6 +1040,13 @@ def main():
     parser.add_argument('--seconds', type=int, default=600)
     parser.add_argument('--model', choices=['deepseek-flash','deepseek-v4-pro'], default=MODEL)
     parser.add_argument('--reasoning', choices=['off','high','max'], default=REASONING)
+    parser.add_argument('--harness-base', default='http://127.0.0.1:3080')
+    parser.add_argument('--cookie-file', type=Path)
+    parser.add_argument('--admin-base', default='http://127.0.0.1:8766')
+    parser.add_argument('--runtime', type=Path)
+    parser.add_argument('--data-dir', type=Path)
+    parser.add_argument('--gateway-base', default='http://127.0.0.1:8765',
+                        help='verified loopback gateway used for this acceptance run')
     args = parser.parse_args()
     MODEL, REASONING = args.model, args.reasoning
     if args.report.exists():
@@ -891,21 +1060,25 @@ def main():
     report = {'started_utc': datetime.now(timezone.utc).isoformat(), 'phase': args.phase,
               'client': 'installed DeepSeek Harness Web', 'model': MODEL, 'provider': PROVIDER, 'reasoning': REASONING,
               'transport': 'authenticated HTTP Web RPC + /api/remote.mux WebSocket',
+              'gateway_base': args.gateway_base.rstrip('/'),
               'workspace': str(workspace), 'scope': 'This phase only; not full-feature acceptance',
               'full_feature_acceptance': False,
               'limits': {'seconds': args.seconds, 'max_model_steps_per_session': 48,
                   'max_observed_bytes_per_session': 32*1024*1024}, 'checks': {}, 'passed': False}
     runner = None
     monitor = None
+    provider_route = None
     try:
-        h = Harness()
-        monitor = ProxyMonitor()
+        h = Harness(args.harness_base, args.cookie_file)
+        provider_route = ProviderRouteOverride(h, PROVIDER, args.gateway_base)
+        provider_route.apply()
+        monitor = ProxyMonitor(args.admin_base, args.runtime, args.data_dir)
         runner = Runner(h, workspace, time.monotonic()+args.seconds)
         if args.phase == 'smoke':
             f = runner.create()
             reason = runner.prompt(f, 'Reply with exactly UART2LLM_HARNESS_SMOKE_OK. Do not use tools, files, agents or reasoning text.')
             report['checks'] = {'turn_completed': reason == 'completed',
-                                'exact_test_marker_received': 'UART2LLM_HARNESS_SMOKE_OK' in f.markers,
+                                'exact_test_marker_received': f.exact_messages['UART2LLM_HARNESS_SMOKE_OK'] == 1,
                                 'live_stream_observed': f.counts['live_assistant_chunks'] > 0,
                                 'no_tools_requested': not f.tools}
             if REASONING != 'off':
@@ -935,6 +1108,8 @@ def main():
                 report['checks']['proxy_capacity_held'] = report['proxy']['peak_active'] <= 4
                 report['checks']['management_responsive'] = not report['proxy']['errors']
                 report['checks']['proxy_idle_after_run'] = report['proxy']['after']['active'] == 0
+                report['checks']['gateway_requests_observed'] = gateway_traffic_observed(
+                    report['proxy'], allow_cancelled=args.phase in ('cancel', 'coordination'))
                 if args.phase in ('cancel','coordination'):
                     delta = report['proxy']['delta']
                     report['checks']['only_expected_proxy_cancellation'] = (delta['failed'] == delta['cancelled']
@@ -951,10 +1126,15 @@ def main():
                                   'not_exercised_tools': sorted(available-completed),
                                   'other_required_phases': [p for p in ['smoke','workflow','parallel','cancel','search','advanced','coordination','image','reasoning'] if p != args.phase]}
             report['checks']['no_sequence_errors'] = all(not f.gaps for f in runner.follows)
-            report['checks']['all_model_routes_local'] = bool(runner.follows) and all(
-                e['route'].get('provider') == PROVIDER and e['route'].get('model') == MODEL
-                for f in runner.follows for e in f.events if 'route' in e)
+            report['checks']['all_model_routes_local'] = routes_match(runner.follows, PROVIDER, MODEL)
             report['checks']['cleanup_completed'] = not report['cleanup_errors']
+        if provider_route:
+            report['checks']['provider_route_verified'] = provider_route.verified
+            try:
+                report['checks']['provider_route_restored'] = provider_route.restore()
+            except Exception as error:
+                report['checks']['provider_route_restored'] = False
+                report['provider_restore_error'] = safe_error(error)
         report['finished_utc'] = datetime.now(timezone.utc).isoformat()
         report['passed'] = bool(report['checks']) and all(report['checks'].values()) and 'error' not in report and 'monitor_error' not in report
         args.report.parent.mkdir(parents=True, exist_ok=True)

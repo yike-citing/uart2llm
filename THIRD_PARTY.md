@@ -8,6 +8,7 @@
 | React / React DOM 与 Web 构建依赖 | `web/package.json`、`web/package-lock.json` |
 | wxWidgets / C++ 工具链 | `native/CMakeLists.txt`、`native/THIRD_PARTY.md` |
 | ESP-IDF、FreeRTOS、TLS 与 Wi-Fi 组件 | `firmware/main/idf_component.yml`、`firmware/dependencies.lock`、ESP-IDF 分发通知 |
+| 可选蜂窝与 USB Host 组件 | `esp_modem 2.1.0`、`iot_usbh_rndis 0.5.0` 及其传递依赖，具体版本和来源见 `firmware/dependencies.lock`；许可随 Espressif 组件分发 |
 | Python 和离线工具依赖 | `packaging/offline-tools-requirements.txt`、`packaging/licenses` |
 | esptool 5.4.0 | 对应源码 `packaging/sources/esptool-5.4.0.tar.gz`，独立入口 `packaging/esptool_entry.py` |
 

@@ -317,11 +317,19 @@ func newTunnelFixture(t *testing.T, handler http.HandlerFunc) *tunnelFixture {
 	roots.AddCert(up.Certificate())
 	tlsConfig := &tls.Config{RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}
 	cfg := config.Default()
+	cfg.OpenAIUnified = false
 	cfg.UpstreamURL = "https://device-resolved.invalid/v1"
+	cfg.ResponsesEnabled, cfg.ResponsesURL, cfg.ResponsesKeySource = true, "https://device-resolved.invalid/v1", "dedicated"
+	cfg.AnthropicEnabled, cfg.AnthropicURL, cfg.AnthropicKeySource = true, "https://device-resolved.invalid/anthropic/v1", "dedicated"
 	cfg.ConnectTimeout = 3
 	cfg.HeaderTimeout = 5
 	cfg.IdleTimeout = 5
-	g := &Gateway{Config: func() config.Host { return cfg }, Dialer: l, Key: func() (string, error) { return "test-upstream-token", nil }, Token: "test-local-token", TLSConfig: tlsConfig}
+	g := &Gateway{
+		Config: func() config.Host { return cfg }, Dialer: l, Token: "test-local-token", TLSConfig: tlsConfig,
+		Key:          func() (string, error) { return "test-upstream-token", nil },
+		ResponsesKey: func() (string, error) { return "test-responses-token", nil },
+		AnthropicKey: func() (string, error) { return "test-anthropic-token", nil },
+	}
 	local := httptest.NewServer(g)
 	f := &tunnelFixture{g, l, peer, local, up, tlsConfig, &http.Client{Timeout: 10 * time.Second}}
 	t.Cleanup(func() { local.CloseClientConnections(); l.Close(); peer.stop(); local.Close(); up.Close() })
@@ -392,6 +400,119 @@ func TestTunnelSSEFlushesBeforeCompletion(t *testing.T) {
 	}
 	if f.peer.opens.Load() != 1 {
 		t.Fatal("request bypassed UART")
+	}
+}
+
+func TestTunnelNativeResponsesAndAnthropicPreserveWireSemantics(t *testing.T) {
+	responsesWire := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"reasoner\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n"
+	anthropicWire := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude\",\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":4}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	f := newTunnelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch r.URL.Path {
+		case "/v1/responses":
+			if r.Header.Get("Authorization") != "Bearer test-responses-token" || r.Header.Get("x-api-key") != "" {
+				t.Error("responses credential mismatch")
+			}
+			io.WriteString(w, responsesWire)
+		case "/anthropic/v1/messages":
+			if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "test-anthropic-token" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				t.Error("anthropic credential or version mismatch")
+			}
+			io.WriteString(w, anthropicWire)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	responses, err := f.client.Do(f.request(t, http.MethodPost, "/v1/responses?preserve=yes", strings.NewReader(`{"model":"reasoner","stream":true}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(responses.Body)
+	responses.Body.Close()
+	if err != nil || string(got) != responsesWire {
+		t.Fatalf("responses wire changed: %v %q", err, got)
+	}
+	anthropicRequest := f.request(t, http.MethodPost, "/anthropic/v1/messages", strings.NewReader(`{"model":"claude","stream":true}`))
+	anthropicRequest.Header.Set("x-api-key", "test-local-token")
+	anthropicRequest.Header.Set("anthropic-version", "2023-06-01")
+	anthropic, err := f.client.Do(anthropicRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(anthropic.Body)
+	anthropic.Body.Close()
+	if err != nil || string(got) != anthropicWire {
+		t.Fatalf("anthropic wire changed: %v %q", err, got)
+	}
+	if f.peer.opens.Load() != 2 {
+		t.Fatalf("native requests bypassed UART: opens=%d", f.peer.opens.Load())
+	}
+	deadline := time.Now().Add(time.Second)
+	var stats map[string]ProtocolStatistics
+	for {
+		stats = f.gateway.Statistics().Protocols
+		if stats["responses"].Completed == 1 && stats["anthropic"].Completed == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("native tunnel completions did not settle: %+v", stats)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if stats["responses"].Succeeded != 1 || stats["anthropic"].Succeeded != 1 || stats["responses"].TotalTokens != 5 || stats["anthropic"].TotalTokens != 7 {
+		t.Fatalf("native tunnel metrics mismatch: %+v", stats)
+	}
+}
+
+func TestTunnelMixedProtocolsShareFourSlots(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	f := newTunnelFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: waiting\ndata: {}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	paths := []string{"/v1/chat/completions", "/v1/responses", "/anthropic/v1/messages", "/v1/chat/completions"}
+	responses := make(chan *http.Response, len(paths))
+	for _, path := range paths {
+		r := f.request(t, http.MethodPost, path, strings.NewReader(`{}`))
+		if strings.Contains(path, "messages") {
+			r.Header.Set("x-api-key", "test-local-token")
+		}
+		go func() {
+			response, _ := f.client.Do(r)
+			responses <- response
+		}()
+	}
+	var live []*http.Response
+	for range paths {
+		select {
+		case response := <-responses:
+			if response == nil || response.StatusCode != 200 {
+				t.Fatal("mixed request did not occupy slot")
+			}
+			live = append(live, response)
+		case <-time.After(4 * time.Second):
+			t.Fatal("mixed protocol slots did not become active")
+		}
+	}
+	defer func() {
+		for _, response := range live {
+			response.Body.Close()
+		}
+	}()
+	fifth, err := f.client.Do(f.request(t, http.MethodGet, "/v1/models", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fifth.Body.Close()
+	if fifth.StatusCode != 503 || f.peer.opens.Load() != 4 {
+		t.Fatalf("mixed capacity isolation failed: status=%d opens=%d", fifth.StatusCode, f.peer.opens.Load())
 	}
 }
 
@@ -538,6 +659,14 @@ func TestTunnelInterruptedSSEIsNotSuccessfulCompletion(t *testing.T) {
 	}
 	if strings.Contains(string(b), "[DONE]") {
 		t.Fatal("proxy invented successful completion")
+	}
+	deadline := time.Now().Add(time.Second)
+	for f.gateway.Statistics().Protocols["chat"].Completed == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	p := f.gateway.Statistics().Protocols["chat"]
+	if p.Failed != 1 || p.StreamErrors != 1 || p.Cancelled != 0 || p.Succeeded != 0 {
+		t.Fatalf("truncated upstream stream misclassified: %+v", p)
 	}
 }
 

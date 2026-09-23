@@ -125,7 +125,15 @@ func run(args []string) error {
 		return e
 	case "credentials":
 		if len(args) < 2 || args[1] != "set-upstream" {
-			return errors.New("usage: credentials set-upstream < key.txt (reads stdin; never put keys on command line)")
+			return errors.New("usage: credentials set-upstream [--protocol openai|chat|responses|anthropic] < key.txt (reads stdin; never put keys on command line)")
+		}
+		f := flag.NewFlagSet("credentials set-upstream", flag.ContinueOnError)
+		protocol := f.String("protocol", "openai", "credential: openai or anthropic; chat/responses are compatibility aliases")
+		if e = f.Parse(args[2:]); e != nil {
+			return e
+		}
+		if f.NArg() != 0 || (*protocol != "openai" && *protocol != "chat" && *protocol != "responses" && *protocol != "anthropic") {
+			return errors.New("usage: credentials set-upstream [--protocol openai|chat|responses|anthropic] < key.txt")
 		}
 		b, e := io.ReadAll(io.LimitReader(os.Stdin, 2561))
 		if e != nil {
@@ -135,7 +143,15 @@ func run(args []string) error {
 		if v == "" || len(v) > 2560 {
 			return errors.New("invalid credential length")
 		}
-		return secrets.Set("upstream-key", v)
+		name := "upstream-key"
+		if *protocol == "anthropic" {
+			name = "anthropic-key"
+		} else if cfg.Get().OpenAIUnified {
+			name = cfg.Get().OpenAICredentialSlot()
+		} else if *protocol == "responses" {
+			name = "responses-key"
+		}
+		return setUpstreamCredential(cfg, secrets, *protocol, name, v)
 	case "ports":
 		p, e := serialport.List()
 		if e == nil {
@@ -231,6 +247,25 @@ func run(args []string) error {
 		return errors.New("unknown command; run uart2llm help")
 	}
 }
+
+func setUpstreamCredential(c *config.Store, s credentials.Store, protocol, name, value string) error {
+	status, err := adminRequest(c, s, http.MethodGet, "/state", nil, 0)
+	if err != nil {
+		return s.Set(name, value)
+	}
+	status.Body.Close()
+	payload, err := json.Marshal(map[string]string{"protocol": protocol, "upstream_key": value})
+	if err != nil {
+		return err
+	}
+	response, err := adminRequest(c, s, http.MethodPost, "/credentials", bytes.NewReader(payload), int64(len(payload)))
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	return nil
+}
+
 func usage() {
 	fmt.Println(`uart2llm - UART OpenAI gateway
 Commands:
@@ -238,7 +273,7 @@ Commands:
   connect --port COM3 --baud 115200 [--rtscts]
   pair pairing.json
   token api|admin
-  credentials set-upstream < key.txt
+  credentials set-upstream [--protocol openai|chat|responses|anthropic] < key.txt
   config get|schema|confirm|rollback|set patch.json
   firmware firmware.bin
   admin METHOD /path [json-file|-]
@@ -365,7 +400,15 @@ func serve(c *config.Store, s credentials.Store) error {
 	defer cancel()
 	d := device.New(s)
 	defer d.Disconnect()
-	g := &gateway.Gateway{Config: c.Get, Dialer: d, Key: func() (string, error) { return s.Get("upstream-key") }, Token: kt}
+	g := &gateway.Gateway{
+		Config: c.Get, ConfigRevision: c.Revision, ConfigSnapshot: c.Snapshot, Dialer: d, Token: kt,
+		Key:          func() (string, error) { return s.Get("upstream-key") },
+		ResponsesKey: func() (string, error) { return s.Get("responses-key") },
+		AnthropicKey: func() (string, error) { return s.Get("anthropic-key") },
+		ProviderKey:  func(reference string) (string, error) { return s.Get(reference) },
+	}
+	_ = g.ConfigureStatistics(filepath.Join(config.DefaultDir(), "statistics.json"))
+	defer g.CloseStatistics()
 	a := admin.New(c, s, d, g, at)
 	a.Shutdown = cancel
 	g.LogFailure = func(message string) { a.Log("error", message) }

@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
 	"uart2llm/internal/config"
 	"uart2llm/internal/credentials"
 	"uart2llm/internal/device"
@@ -16,6 +22,22 @@ import (
 )
 
 type fakeDevice struct{}
+
+type blockingDiscoveryDialer struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (d *blockingDiscoveryDialer) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	d.once.Do(func() { close(d.started) })
+	select {
+	case <-d.release:
+		return nil, errors.New("released")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 func (fakeDevice) Status() map[string]any                           { return map[string]any{"connected": false, "paired": false} }
 func (fakeDevice) Connect(context.Context, string, int, bool) error { return nil }
@@ -33,7 +55,9 @@ func testAdmin(t *testing.T) *Server {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s := New(c, &credentials.Memory{}, fakeDevice{}, &gateway.Gateway{}, "admin-secret")
+	secrets := &credentials.Memory{}
+	g := &gateway.Gateway{Config: c.Get, Key: func() (string, error) { return secrets.Get("upstream-key") }, ResponsesKey: func() (string, error) { return secrets.Get("responses-key") }, AnthropicKey: func() (string, error) { return secrets.Get("anthropic-key") }}
+	s := New(c, secrets, fakeDevice{}, g, "admin-secret")
 	s.refresh(context.Background())
 	return s
 }
@@ -106,6 +130,40 @@ func TestSecretsNeverReturnedByConfig(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"upstream_key_set":true`) {
 		t.Fatal("presence not reported")
 	}
+	for _, protocol := range []string{"responses", "anthropic"} {
+		w = callAdmin(s, "POST", "/credentials", `{"protocol":"`+protocol+`","upstream_key":"dedicated-sensitive"}`, "admin-secret", "")
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	w = callAdmin(s, "GET", "/config", "", "admin-secret", "")
+	if strings.Contains(w.Body.String(), "dedicated-sensitive") || !strings.Contains(w.Body.String(), `"openai_key_set":true`) || !strings.Contains(w.Body.String(), `"responses_key_set":false`) || !strings.Contains(w.Body.String(), `"anthropic_key_set":true`) {
+		t.Fatal("unified credential aliases were not safely reported")
+	}
+	if w = callAdmin(s, "POST", "/credentials", `{"protocol":"unknown","upstream_key":"secret"}`, "admin-secret", ""); w.Code != 400 {
+		t.Fatal("unknown credential protocol accepted")
+	}
+}
+
+func TestOpenAICredentialReplacementAdvancesPublicRevision(t *testing.T) {
+	s := testAdmin(t)
+	before := s.Config.Revision()
+	first := callAdmin(s, http.MethodPost, "/credentials", `{"protocol":"openai","upstream_key":"first"}`, "admin-secret", "")
+	if first.Code != http.StatusOK {
+		t.Fatal(first.Code, first.Body.String())
+	}
+	firstRevision := s.Config.Revision()
+	firstDiscovery := s.Gateway.OpenAIDiscovery()
+	second := callAdmin(s, http.MethodPost, "/credentials", `{"protocol":"responses","upstream_key":"second"}`, "admin-secret", "")
+	secondRevision := s.Config.Revision()
+	secondDiscovery := s.Gateway.OpenAIDiscovery()
+	if second.Code != http.StatusOK || firstRevision != before+1 || secondRevision != firstRevision+1 || firstDiscovery.ConfigRevision != firstRevision || secondDiscovery.ConfigRevision != secondRevision || secondDiscovery.CheckedAt != nil {
+		t.Fatalf("credential revisions did not invalidate public discovery: before=%d first=%d second=%d first_state=%+v second_state=%+v", before, firstRevision, secondRevision, firstDiscovery, secondDiscovery)
+	}
+	callAdmin(s, http.MethodPost, "/credentials", `{"protocol":"anthropic","upstream_key":"third"}`, "admin-secret", "")
+	if s.Config.Revision() != secondRevision {
+		t.Fatal("unrelated Anthropic credential advanced OpenAI discovery revision")
+	}
 }
 func TestAdminRejectsOversizeAndUnknownFields(t *testing.T) {
 	s := testAdmin(t)
@@ -113,6 +171,129 @@ func TestAdminRejectsOversizeAndUnknownFields(t *testing.T) {
 		w := callAdmin(s, "PATCH", "/config", b, "admin-secret", "")
 		if w.Code != 400 {
 			t.Fatalf("accepted invalid request %d", w.Code)
+		}
+	}
+}
+
+func TestCapabilitiesSeparateImplementedRoutesFromEnabledConfiguration(t *testing.T) {
+	s := testAdmin(t)
+	w := callAdmin(s, "GET", "/capabilities", "", "admin-secret", "")
+	var result struct {
+		Host struct {
+			Protocols map[string]struct {
+				Enabled               bool     `json:"enabled"`
+				ImplementedRoutes     []string `json:"implemented_routes"`
+				ImplementedOperations []struct {
+					Method string `json:"method"`
+					Path   string `json:"path"`
+				} `json:"implemented_operations"`
+				UpstreamSupportVerified bool `json:"upstream_support_verified"`
+			} `json:"protocols"`
+		} `json:"host"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Host.Protocols["responses"].Enabled || result.Host.Protocols["anthropic"].Enabled || len(result.Host.Protocols["responses"].ImplementedRoutes) != 6 || len(result.Host.Protocols["responses"].ImplementedOperations) != 7 || len(result.Host.Protocols["anthropic"].ImplementedRoutes) != 9 || len(result.Host.Protocols["anthropic"].ImplementedOperations) != 11 || result.Host.Protocols["responses"].UpstreamSupportVerified {
+		t.Fatalf("capability contract mismatch: %+v", result.Host.Protocols)
+	}
+}
+
+func TestOpenAIMigrationUsesLegacyEffectiveCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name, keySource, presentSlot, missingSlot string
+	}{{"shared", "shared", "upstream-key", "responses-key"}, {"dedicated", "dedicated", "responses-key", "upstream-key"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			raw := `{"api_listen":"localhost:8765","admin_listen":"localhost:8766","upstream_url":"https://chat.example/v1","responses_enabled":true,"responses_url":"https://responses.example","responses_key_source":"` + tc.keySource + `","serial_port":"","baud":115200,"flow_control":false,"connect_timeout_seconds":30,"header_timeout_seconds":120,"idle_timeout_seconds":120,"max_concurrent":4}`
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := config.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			secrets := &credentials.Memory{Values: map[string]string{tc.presentSlot: "existing-secret"}}
+			s := New(store, secrets, fakeDevice{}, &gateway.Gateway{Config: store.Get, Key: func() (string, error) { return secrets.Get("upstream-key") }, ResponsesKey: func() (string, error) { return secrets.Get("responses-key") }}, "admin-secret")
+			w := callAdmin(s, "POST", "/openai/migrate", `{"source":"responses"}`, "admin-secret", "")
+			if w.Code != 200 || !store.Get().OpenAIUnified || store.Get().UpstreamURL != "https://responses.example" || store.Get().OpenAICredentialSlot() != tc.presentSlot {
+				t.Fatalf("migration failed: %d %s %+v", w.Code, w.Body.String(), store.Get())
+			}
+			if _, err := secrets.Get(tc.missingSlot); !errors.Is(err, credentials.ErrNotFound) {
+				t.Fatal("migration copied or created a credential")
+			}
+		})
+	}
+}
+
+func TestOpenAIMigrationDoesNotCommitWithoutCredential(t *testing.T) {
+	dir := t.TempDir()
+	raw := `{"api_listen":"localhost:8765","admin_listen":"localhost:8766","upstream_url":"https://chat.example/v1","responses_enabled":true,"responses_url":"https://responses.example","responses_key_source":"dedicated","serial_port":"","baud":115200,"flow_control":false,"connect_timeout_seconds":30,"header_timeout_seconds":120,"idle_timeout_seconds":120,"max_concurrent":4}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(store, &credentials.Memory{}, fakeDevice{}, &gateway.Gateway{Config: store.Get}, "admin-secret")
+	w := callAdmin(s, "POST", "/openai/migrate", `{"source":"responses"}`, "admin-secret", "")
+	if w.Code != 400 || store.Get().OpenAIUnified {
+		t.Fatalf("missing credential migration committed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestConcurrentDiscoveryPOSTReturnsProbingWithoutWaiting(t *testing.T) {
+	store, err := config.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := &credentials.Memory{Values: map[string]string{"upstream-key": "existing-secret"}}
+	dialer := &blockingDiscoveryDialer{started: make(chan struct{}), release: make(chan struct{})}
+	g := &gateway.Gateway{Config: store.Get, ConfigRevision: store.Revision, ConfigSnapshot: store.Snapshot, Dialer: dialer, Key: func() (string, error) { return secrets.Get("upstream-key") }}
+	s := New(store, secrets, fakeDevice{}, g, "admin-secret")
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- callAdmin(s, http.MethodPost, "/openai/discovery", "", "admin-secret", "") }()
+	select {
+	case <-dialer.started:
+	case <-time.After(time.Second):
+		t.Fatal("first discovery request did not start")
+	}
+	begin := time.Now()
+	second := callAdmin(s, http.MethodPost, "/openai/discovery", "", "admin-secret", "")
+	if elapsed := time.Since(begin); second.Code != http.StatusOK || elapsed > 200*time.Millisecond || !strings.Contains(second.Body.String(), `"status":"probing"`) {
+		t.Fatalf("concurrent discovery waited or was rejected: code=%d elapsed=%s body=%s", second.Code, elapsed, second.Body.String())
+	}
+	close(dialer.release)
+	select {
+	case response := <-first:
+		if response.Code != http.StatusOK {
+			t.Fatalf("first discovery failed: %d %s", response.Code, response.Body.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first discovery did not finish")
+	}
+}
+
+func TestEmbeddedOpenAPIIncludesNativeProtocolContracts(t *testing.T) {
+	var document map[string]any
+	if err := json.Unmarshal(openAPIDocument, &document); err != nil {
+		t.Fatal(err)
+	}
+	text := string(openAPIDocument)
+	for _, expected := range []string{`"protocol"`, `"openai"`, `"responses"`, `"anthropic"`, `"/admin/v1/openai/discovery"`, `"/admin/v1/openai/migrate"`, `"terminal_unobserved"`, `"outcome_unknown"`} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("OpenAPI missing %s", expected)
+		}
+	}
+	components := document["components"].(map[string]any)
+	schemas := components["schemas"].(map[string]any)
+	for name, count := range map[string]int{"Statistics": 25, "ProtocolStatistics": 24} {
+		schema := schemas[name].(map[string]any)
+		properties := schema["properties"].(map[string]any)
+		required := schema["required"].([]any)
+		if len(properties) != count || len(required) != count {
+			t.Fatalf("OpenAPI %s incomplete: properties=%d required=%d", name, len(properties), len(required))
 		}
 	}
 }

@@ -6,9 +6,9 @@
 
 让没有公网出口的内网开发机，用上先进的云端大模型。
 
-一根串口线接上 ESP32-S3，电脑上用标准 OpenAI 接口继续原来的开发流程。
+一根串口线接上 ESP32-S3，电脑上用原生模型接口继续原来的开发流程。
 
-Windows 10/11 · 单文件 Agent · 不创建虚拟网卡 · OpenAI 兼容接口 · MIT
+Windows 10/11 · 单文件 Agent · 不创建虚拟网卡 · OpenAI / Anthropic 原生接口 · MIT
 
 [使用方式](#使用方式) · [核心亮点](#核心亮点) · [下载单 EXE Agent](https://github.com/yike-citing/uart2llm/releases) · [项目介绍页](docs/site/index.html) · [构建指南](docs/BUILDING.md) · [文档中心](docs/README.md)
 
@@ -25,16 +25,16 @@ Windows 10/11 · 单文件 Agent · 不创建虚拟网卡 · OpenAI 兼容接口
 uart2llm 的做法是：**不碰电脑的网络，把出口搬到一根串口线另一端的 ESP32-S3 上。**
 
 - 电脑侧只多出一个**串口设备**：不装虚拟网卡、不改路由表、不注册网络驱动、不创建系统服务、不添加防火墙规则。
-- **联网由设备完成**：ESP32-S3 用 Wi-Fi 连接上游 OpenAI 兼容服务，只做 DNS 解析和 TCP 转发。
+- **联网由设备完成**：ESP32-S3 用 Wi-Fi 连接已配置的上游模型服务，只做 DNS 解析和 TCP 转发。
 - **明文和密钥留在电脑上**：TLS 在电脑进程内建立并终结，串口里流动的只有密文。
-- **工具侧零改造**：对外提供标准 OpenAI 兼容接口，IDE、聊天客户端和自动化脚本只需要改一个 Base URL。
+- **保留原生协议**：一个本地 OpenAI Base URL 接收 Chat Completions 与 Responses，另提供 Anthropic 原生接口；支持自定义 Base URL 的客户端可以直接接入。
 
 ```text
 你的工具（IDE / 聊天客户端 / 脚本）
         │   http://localhost:8765/v1        OpenAI 兼容
         ▼
 uart2llm Agent（单个 EXE，Go）
-        │   · 四类模型 API 白名单转发
+        │   · Chat / Responses / Anthropic 白名单转发
         │   · 在电脑上完成 TLS —— 明文只存在于本机进程内
         │   · 串口多路复用 / 流控 / 取消
         ▼
@@ -44,7 +44,7 @@ ESP32-S3（配套硬件）
         │   · 只做 DNS + TCP，转发密文
         │   · Wi-Fi 连接上游
         ▼
-   上游 OpenAI 兼容服务（api.openai.com 或自建/供应商地址）
+   已配置的上游模型服务（官方或兼容供应商）
 ```
 
 ## 为什么需要它
@@ -113,9 +113,11 @@ uart2llm 的通道选择不是随意的，而是针对内网开发机的一个�
 
 > 首次源码构建需要拉取依赖，但**使用**不需要——两者的区别见[发行说明](docs/RELEASE.md)。
 
-### 4. 标准 OpenAI 接口，现有工作流不用改
+### 4. 统一 OpenAI 与原生 Anthropic 协议
 
-提供四类 OpenAI 兼容 API：`/v1/chat/completions`、`/v1/models`、`/v1/files`、`/v1/fine_tuning/jobs`，支持 SSE 流式与非流式。任何支持自定义服务地址的工具都能接入，**无需迁移到专用客户端，也无需改变使用习惯**。白名单之外的路径返回明确的 `unsupported_endpoint`，不会静默失败。
+一个 OpenAI 地址和当前密钥同时服务 Chat Completions、Responses、模型、文件与微调任务接口；Agent 按请求资源路径自动选择原生上游路径。Anthropic Messages、模型与文件白名单路由保持独立配置，可共享当前 OpenAI 密钥或使用专用密钥。
+
+Agent 按原协议透传请求、原生错误与 SSE 事件，不在协议间转换，也不虚构上游能力。能力发现只使用不生成内容的 `OPTIONS`，并结合真实客户端请求的结果；“已通告”不等于生成接口“已验证”。某项路由已实现不等于每个供应商都支持该资源；模型列表、文件、compact、token count 或搜索等能力仍以上游实际响应为准。当前设计见[统一 OpenAI 规格](docs/implementation/spec-unified-openai.md)。
 
 ### 5. 密钥分层：配对凭据、上游 key、本地 token 各归其位
 
@@ -124,7 +126,7 @@ uart2llm 的通道选择不是随意的，而是针对内网开发机的一个�
 | 设备配对 | Protocomm Security 2 握手，**每台设备单独生成**配对凭据 |
 | 配对文件 | 保存在仓库之外，不提交 Git、不随安装包分发 |
 | 上游 API key | 存放在 **Windows 凭据管理器**，不写入配置文件 |
-| key 输入方式 | 仅通过 stdin（`credentials set-upstream`），不接受命令行明文 |
+| key 输入方式 | 管理页面密码框，或 CLI stdin（`credentials set-upstream`）；不接受命令行明文值 |
 | 本地访问控制 | 管理页面仅回环监听、面向本机用户；模型 API 使用**独立**的本地 token |
 | 日志 | 默认不记录请求正文与秘密 |
 
@@ -159,8 +161,8 @@ uart2llm 的通道选择不是随意的，而是针对内网开发机的一个�
 | 1 | 准备硬件与文件：ESP32-S3（16 MiB Flash、8 MiB Octal PSRAM）、3.3 V USB-UART 转换器、Agent EXE | [第 1 步](#第-1-步准备) |
 | 2 | 烧录固件，并生成本机专属配对凭据 | [第 2 步](#第-2-步烧录固件并生成配对凭据) |
 | 3 | 启动 Agent，连接串口并导入 `pairing.json` | [第 3 步](#第-3-步启动-agent-并连接串口) |
-| 4 | 在管理页面填写 Wi-Fi 与上游（Base URL + 上游 key） | [第 4 步](#第-4-步配置-wi-fi-与上游) |
-| 5 | 在 IDE 里填 `http://localhost:8765/v1` 和本地 token | [第 5 步](#第-5-步接入-ide-或客户端) |
+| 4 | 在管理页面填写 Wi-Fi，并配置要使用的上游协议与密钥 | [第 4 步](#第-4-步配置-wi-fi-与上游) |
+| 5 | 在客户端填写对应协议的本地 Base URL 和本地 token | [第 5 步](#第-5-步接入-ide-或客户端) |
 
 ### 第 1 步：准备
 
@@ -214,14 +216,15 @@ RTS/CTS 硬件流控可加 `--rtscts`。**GPIO UART 每次启动回到 115200/8N
 
 > 后台会独占串口，**烧录前先断开后台的串口连接**，否则烧录会失败。
 
-### 第 4 步：配置 Wi-Fi 与上游
+### 第 4 步：配置网络与上游
 
 打开管理页面 **`http://localhost:8766`**，在分组表单中填写：
 
 | 分组 | 填写内容 |
 |---|---|
-| 网络 | Wi-Fi SSID、密码（可先扫描可用网络） |
-| 上游 | Base URL（如 `https://api.openai.com/v1`）与上游 API key |
+| 网络 | Wi-Fi SSID、密码（可先扫描可用网络）；固件支持时可启用 4G 并选择 Wi-Fi / 4G 优先级 |
+| OpenAI | Chat Completions 与 Responses 共用的地址（如 `https://api.deepseek.com` 或 `https://api.openai.com/v1`）和当前 API key |
+| Anthropic（默认关闭） | 精确命名空间：`https://api.deepseek.com/anthropic/v1` 或 `https://api.anthropic.com/v1`；可共享当前 OpenAI key 或使用专用 key |
 
 上游 key 也可以在命令行写入 **Windows 凭据管理器**：
 
@@ -229,15 +232,17 @@ RTS/CTS 硬件流控可加 `--rtscts`。**GPIO UART 每次启动回到 115200/8N
 .\dist\uart2llm.exe credentials set-upstream < key.txt
 ```
 
-应用 Wi-Fi 后**检查是否已取得 IP，并在 30 秒内确认**；超时自动回滚。ESP32 所连 Wi-Fi 必须能直连上游，电脑时间与根证书需支持 TLS 验证。
+应用网络设置后**检查 Wi-Fi 或 4G 任一上行是否已取得 IP，并在 30 秒内确认**；超时自动回滚。所选上行必须能直连上游，电脑时间与根证书需支持 TLS 验证。4G 模块、接线、APN 与 USB/UART 限制见[蜂窝网络指南](docs/CELLULAR.md)。
 
 ### 第 5 步：接入 IDE 或客户端
 
-| 客户端配置 | 填写内容 |
+| 客户端用途 | 本地 Base URL |
 |---|---|
-| Base URL | `http://localhost:8765/v1` |
-| API key | 下面命令输出的本地 token |
-| 模型 | 获取模型列表后，选择上游实际可用的模型 |
+| OpenAI（Chat Completions / Responses / Codex） | `http://localhost:8765/v1` |
+| Anthropic SDK | `http://localhost:8765/anthropic`（SDK 自行追加 `/v1`） |
+| Anthropic 直接 HTTP / Harness 原生搜索 | `http://localhost:8765/anthropic/v1` |
+
+API key 使用下面命令输出的本地 token；模型应从对应协议的上游列表中选择。
 
 ```powershell
 .\dist\uart2llm.exe token api
@@ -245,7 +250,7 @@ RTS/CTS 硬件流控可加 `--rtscts`。**GPIO UART 每次启动回到 115200/8N
 
 > - **不要**把设备配对密码当作 API key。
 > - 部分客户端要求地址不带 `/v1`，请按该客户端的拼接方式配置，避免出现 `/v1/v1`。
-> - 工具调用在**客户端**执行。这个端点只转发上述四类模型 API，不代理除此之外的任何接口。
+> - 工具调用在**客户端**执行。Agent 只转发已列入白名单的模型协议路由，不是通用网络代理；客户端自己的插件下载与任意网页请求不会自动经过 ESP32。
 
 ## 命令行参考
 
@@ -256,7 +261,7 @@ Commands:
   connect --port COM3 --baud 115200 [--rtscts]
   pair pairing.json
   token api|admin
-  credentials set-upstream < key.txt
+  credentials set-upstream [--protocol openai|anthropic] < key.txt
   config get|schema|confirm|rollback|set patch.json
   firmware firmware.bin
   admin METHOD /path [json-file|-]
@@ -265,6 +270,8 @@ API defaults to http://localhost:8765/v1; management to http://localhost:8766.
 ```
 
 还可以用 `uart2llm help` 查看同一份说明。模型 API 默认 `http://localhost:8765/v1`，管理页面默认 `http://localhost:8766`；配置目录默认为 `%APPDATA%\uart2llm`，可用环境变量 `UART2LLM_DATA_DIR` 覆盖。
+
+`credentials set-upstream` 的当前名称使用 `openai` 或 `anthropic`；`chat` 与 `responses` 仍作为兼容别名接受，统一模式下都指向当前 OpenAI 凭据槽。
 
 ## 运行状态、恢复与升级
 
@@ -282,9 +289,9 @@ API defaults to http://localhost:8765/v1; management to http://localhost:8766.
 | 烧录失败 / 找不到端口 | 后台正独占串口，先 `\dist\uart2llm.exe stop` 或断开连接 |
 | 应用 Wi-Fi 后设备失联 | 30 秒内没有确认，配置已自动回滚；重新连接后检查 SSID、密码与信道 |
 | 上游连接失败 | ESP32 所连 Wi-Fi 必须能直连上游；同时检查电脑时间与根证书是否支持 TLS 验证 |
-| 某些接口返回 404 | 上游不保证实现全部四类 API（已观测到部分供应商的文件与微调接口返回 404），见[验证状态](docs/VALIDATION.md) |
-| 模型列表为空或与预期不符 | 模型列表来自上游。先在一台能上网的机器上请求该上游的 `/v1/models`，确认账号实际可见的模型清单 |
-| Harness 的搜索 / 网页读取不可用 | 这两项不在四类模型 API 内，需要走额外接口，当前本地路由未提供 |
+| 某些接口返回 404 | 本地路由不会虚构上游能力；已观测到部分供应商不实现某些文件、微调或扩展资源，见[验证状态](docs/VALIDATION.md) |
+| 模型目录为空或与预期不符 | 模型目录来自所选服务的上游。先用管理页面的“查看模型目录”确认通过 ESP32 可见的清单；目录成功不代表生成资源已经验证 |
+| Harness `web_search` 与 `web_fetch` 表现不同 | 原生 Anthropic 搜索已经由 `/anthropic/v1` 路由验证；通用 `web_fetch` 仍由客户端插件自行联网，不在模型协议转发范围内 |
 
 ## 当前状态
 
@@ -298,17 +305,17 @@ API defaults to http://localhost:8765/v1; management to http://localhost:8766.
 - Windows 原生 USB Serial/JTAG 链路已通过 ESP32 实板测试，含双向大块校验、背压、配置回滚与 Wi-Fi 恢复。**该结论不替代外接 GPIO UART 的接线、波特率与 RTS/CTS 验收。**
 - 已通过本地网关调用**真实模型**，覆盖 SSE、文件传输及客户端代理任务。
 - 已在 DeepSeek Harness Web 中运行真实会话：standard 27 个工具中 25 个成功执行，子代理另执行了 `structured_output`。
+- Harness 原生 Anthropic `web_search` 已通过 ESP32 实测：上游返回 8 个搜索来源，最终回答引用其中 2 个。该结果只证明本次上游、模型与客户端组合可用，不代表任意搜索请求都成功。
 - 容量冲突实验：四个主会话加四个标题请求超过四路上限，加入客户端有界调度后，最终 8/8 请求成功、活动峰值 4，中途取消后可继续请求。这是该次实验的结论，不是持续保证。
 
 **尚未通过：**
 
 | 项目 | 状态 |
 |---|---|
-| Harness `web_search` | 原生搜索走额外 Messages 接口，当前本地路由返回 404 |
 | Harness `web_fetch` | 现有插件使用电脑 HTTP，ESP32 通道未提供 |
 | Harness 页面交互与其他预设 | 后台认证接口已验证；浏览器完整交互及 PTC/minimal/cordis 预设尚未验收 |
 | 全部上游 API 语义 | 上游各异；已观测到 DeepSeek 部分文件与微调操作返回 404 |
-| Responses API | 仍属后续计划 |
+| Responses / Anthropic 完整客户端矩阵 | 原生路由已实现，实际 Codex、Harness 与上游能力验收仍按[实现规格](docs/implementation/spec-native-protocols.md)进行，未完成项不报告为通过 |
 | 电脑物理无其他网络出口 | 独立物理隔离验收未完成 |
 | 24 小时四路混合负载 | 未完成 |
 | 拔线、物理掉电、升级掉电恢复 | 完整矩阵未完成 |

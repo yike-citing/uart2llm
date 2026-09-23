@@ -12,6 +12,9 @@ cookies*.txt
 *.log
 docs/test-reports/
 
+# Private local research (never publish)
+research/
+
 # Reproducible build output
 dist/
 node_modules/
@@ -29,6 +32,8 @@ build*/
 *.dll
 *.bin
 *.elf
+*.obj
+*.o
 *.map
 *.test
 *.pyc

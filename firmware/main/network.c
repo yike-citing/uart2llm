@@ -14,9 +14,11 @@
 #include "esp_timer.h"
 #include "esp_check.h"
 #include "freertos/semphr.h"
+#include "cellular.h"
+#include "lwip/dns.h"
 
 typedef struct {
-    uint32_t session, generation;
+    uint32_t session, generation, network_epoch;
     char target[260];
 } dial_job;
 typedef struct {
@@ -34,17 +36,52 @@ typedef struct {
 } connection;
 static connection slots[4];
 static esp_netif_t *sta;
-static volatile bool connected;
-static volatile int disconnect_reason;
-static volatile unsigned reconnects;
+static atomic_bool connected;
+static atomic_bool wifi_associated;
+static atomic_bool wifi_ip_ready;
+static atomic_int disconnect_reason;
+static atomic_uint reconnects;
 static atomic_uint network_epoch;
 static esp_err_t power_save_error;
-static bool wifi_enabled;
+static atomic_bool wifi_enabled;
+static QueueHandle_t uplink_events;
+static atomic_int active_uplink;
+static atomic_int uplink_preference = U2_UPLINK_WIFI_FIRST;
+static u2_uplink_policy_state_t uplink_policy = {.active = U2_UPLINK_NONE,
+                                                 .preferred_ready_since_ms = -1};
+typedef struct {
+    esp_netif_ip_info_t ip;
+    esp_netif_dns_info_t dns;
+    bool valid;
+} route_fingerprint_t;
+typedef struct {
+    bool connected;
+    uint32_t epoch;
+    u2_uplink_t active;
+    route_fingerprint_t route;
+} network_state_snapshot_t;
+static route_fingerprint_t active_route;
+static portMUX_TYPE route_guard = portMUX_INITIALIZER_UNLOCKED;
+
+enum {
+    UPLINK_EVENT_SOURCE,
+    UPLINK_EVENT_CONFIG_BEGIN,
+    UPLINK_EVENT_CONFIG_DONE,
+    UPLINK_EVENT_CELLULAR_DETACH
+};
+typedef struct {
+    int kind;
+    TaskHandle_t notify;
+} uplink_event_t;
+
 bool u2_network_ready(void) {
-    return connected;
+    return atomic_load(&connected);
+}
+uint32_t u2_network_epoch(void) {
+    return atomic_load(&network_epoch);
 }
 esp_err_t u2_network_reconnect(void) {
-    if (!wifi_enabled)
+    if (!atomic_load(&wifi_enabled))
         return ESP_ERR_INVALID_STATE;
     // An actual disconnect event invalidates old sockets and starts reconnect.
     // No configuration transaction or credential changes are involved.
@@ -73,7 +110,8 @@ bool u2_network_stream_valid(uint8_t channel, uint32_t session) {
     if (channel < 1 || channel > 4)
         return false;
     connection *s = &slots[channel - 1];
-    return s->session == session && !is_cancelled(s, session) &&
+    return atomic_load(&connected) && atomic_load(&active_uplink) != U2_UPLINK_NONE &&
+           s->session == session && !is_cancelled(s, session) &&
            atomic_load(&s->network_epoch) == atomic_load(&network_epoch);
 }
 static char allowed_target[260];
@@ -140,44 +178,223 @@ void u2_network_reset(void) {
 }
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (wifi_enabled)
+        if (atomic_load(&wifi_enabled))
             esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        atomic_store(&wifi_associated, true);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        connected = false;
-        disconnect_reason = ((wifi_event_sta_disconnected_t *)data)->reason;
-        // Event callbacks must not wait for serial backpressure or socket locks.
-        // A generation change cancels every old TCP stream even if Wi-Fi
-        // reconnects before its worker next runs; each channel closes itself.
-        atomic_fetch_add(&network_epoch, 1);
+        atomic_store(&wifi_associated, false);
+        atomic_store(&wifi_ip_ready, false);
+        atomic_store(&disconnect_reason, ((wifi_event_sta_disconnected_t *)data)->reason);
         u2_log("wifi.disconnected", "Connection lost");
-        if (wifi_enabled) {
-            reconnects++;
+        if (atomic_load(&wifi_enabled)) {
+            atomic_fetch_add(&reconnects, 1);
             esp_wifi_connect();
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        connected = true;
-        disconnect_reason = 0;
+        atomic_store(&wifi_associated, true);
+        atomic_store(&wifi_ip_ready, true);
+        atomic_store(&disconnect_reason, 0);
         u2_log("wifi.connected", "IPv4 address acquired");
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        atomic_store(&wifi_ip_ready, false);
     }
+    uplink_event_t event = {.kind = UPLINK_EVENT_SOURCE};
+    if (uplink_events)
+        xQueueSend(uplink_events, &event, 0);
+}
+void u2_network_cellular_changed(void) {
+    uplink_event_t event = {.kind = UPLINK_EVENT_SOURCE};
+    if (uplink_events)
+        xQueueSend(uplink_events, &event, 0);
+}
+void u2_network_cellular_detaching(void) {
+    if (!uplink_events)
+        return;
+    uplink_event_t event = {.kind = UPLINK_EVENT_CELLULAR_DETACH,
+                            .notify = xTaskGetCurrentTaskHandle()};
+    if (xQueueSend(uplink_events, &event, portMAX_DELAY) == pdTRUE)
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 static const char *strval(cJSON *cfg, const char *key) {
     cJSON *v = cJSON_GetObjectItemCaseSensitive(cfg, key);
     return cJSON_IsString(v) ? v->valuestring : "";
 }
+static bool netif_snapshot(esp_netif_t *netif, route_fingerprint_t *snapshot) {
+    *snapshot = (route_fingerprint_t){0};
+    if (!netif)
+        return false;
+    snapshot->valid = esp_netif_get_ip_info(netif, &snapshot->ip) == ESP_OK &&
+                      snapshot->ip.ip.addr != 0 &&
+                      esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &snapshot->dns) == ESP_OK &&
+                      snapshot->dns.ip.type == ESP_IPADDR_TYPE_V4 &&
+                      snapshot->dns.ip.u_addr.ip4.addr != 0;
+    return snapshot->valid;
+}
+static bool netif_usable(esp_netif_t *netif) {
+    route_fingerprint_t snapshot;
+    return netif_snapshot(netif, &snapshot);
+}
+static bool route_equal(const route_fingerprint_t *a, const route_fingerprint_t *b) {
+    return a->valid == b->valid && !memcmp(&a->ip, &b->ip, sizeof(a->ip)) &&
+           !memcmp(&a->dns, &b->dns, sizeof(a->dns));
+}
+static route_fingerprint_t active_route_snapshot(void) {
+    taskENTER_CRITICAL(&route_guard);
+    route_fingerprint_t snapshot = active_route;
+    taskEXIT_CRITICAL(&route_guard);
+    return snapshot;
+}
+static network_state_snapshot_t network_state_snapshot(void) {
+    taskENTER_CRITICAL(&route_guard);
+    network_state_snapshot_t snapshot = {
+        .connected = atomic_load(&connected),
+        .epoch = atomic_load(&network_epoch),
+        .active = atomic_load(&active_uplink),
+        .route = active_route,
+    };
+    taskEXIT_CRITICAL(&route_guard);
+    return snapshot;
+}
+static void publish_network_state(bool ready, u2_uplink_t uplink,
+                                  const route_fingerprint_t *route, bool bump_epoch) {
+    taskENTER_CRITICAL(&route_guard);
+    if (!ready)
+        atomic_store(&connected, false);
+    if (bump_epoch)
+        atomic_fetch_add(&network_epoch, 1);
+    active_route = route ? *route : (route_fingerprint_t){0};
+    atomic_store(&active_uplink, ready ? uplink : U2_UPLINK_NONE);
+    if (ready)
+        atomic_store(&connected, true);
+    taskEXIT_CRITICAL(&route_guard);
+}
+static void publish_connected(bool ready) {
+    taskENTER_CRITICAL(&route_guard);
+    atomic_store(&connected, ready);
+    taskEXIT_CRITICAL(&route_guard);
+}
+static esp_err_t clear_dns_cache(void *unused) {
+    dns_clear_cache();
+    return ESP_OK;
+}
+static esp_netif_t *uplink_netif(u2_uplink_t uplink) {
+    return uplink == U2_UPLINK_WIFI      ? sta
+           : uplink == U2_UPLINK_CELLULAR ? u2_cellular_netif()
+                                          : NULL;
+}
+static void uplink_task(void *unused) {
+    uplink_event_t event;
+    bool configuration_pending = false;
+    for (;;) {
+        event = (uplink_event_t){0};
+        xQueueReceive(uplink_events, &event, pdMS_TO_TICKS(500));
+        bool force_reset = event.kind == UPLINK_EVENT_CONFIG_BEGIN;
+        if (force_reset) {
+            configuration_pending = true;
+            uplink_policy.active = U2_UPLINK_NONE;
+            uplink_policy.preferred_ready_since_ms = -1;
+        } else if (event.kind == UPLINK_EVENT_CONFIG_DONE) {
+            configuration_pending = false;
+        }
+        bool wifi_ready = atomic_load(&wifi_ip_ready) && netif_usable(sta);
+        esp_netif_t *cell_netif = u2_cellular_netif();
+        bool cellular_ready = u2_cellular_ip_ready() && netif_usable(cell_netif);
+        u2_uplink_t selected = configuration_pending
+                                   ? U2_UPLINK_NONE
+                                   : u2_uplink_select(&uplink_policy,
+                                                      atomic_load(&uplink_preference), wifi_ready,
+                                                      cellular_ready, esp_timer_get_time() / 1000,
+                                                      15000);
+        u2_uplink_t active = atomic_load(&active_uplink);
+        route_fingerprint_t selected_route = {0};
+        bool selected_usable = selected != U2_UPLINK_NONE &&
+                               netif_snapshot(uplink_netif(selected), &selected_route);
+        route_fingerprint_t previous_route = active_route_snapshot();
+        bool address_changed = selected == active && selected_usable &&
+                               !route_equal(&selected_route, &previous_route);
+        if (!u2_uplink_requires_epoch(active, selected, address_changed, force_reset)) {
+            publish_connected(selected != U2_UPLINK_NONE && selected_usable);
+            if (event.notify)
+                xTaskNotifyGive(event.notify);
+            continue;
+        }
+
+        // Make every stream observe the route loss before selecting new DNS.
+        publish_network_state(false, U2_UPLINK_NONE, NULL, true);
+        u2_network_reset();
+        esp_netif_t *selected_netif = uplink_netif(selected);
+        if (selected != U2_UPLINK_NONE && selected_netif &&
+            esp_netif_set_default_netif(selected_netif) == ESP_OK &&
+            esp_netif_tcpip_exec(clear_dns_cache, NULL) == ESP_OK &&
+            netif_snapshot(selected_netif, &selected_route)) {
+            publish_network_state(true, selected, &selected_route, false);
+            u2_log("network.uplink", selected == U2_UPLINK_WIFI ? "Wi-Fi selected"
+                                                                  : "Cellular selected");
+        } else if (selected == U2_UPLINK_NONE) {
+            esp_netif_tcpip_exec(clear_dns_cache, NULL);
+            u2_log("network.uplink", "No usable uplink");
+        }
+        if (event.notify)
+            xTaskNotifyGive(event.notify);
+    }
+}
+static u2_uplink_preference_t parse_preference(const char *value) {
+    if (!strcmp(value, "wifi_only"))
+        return U2_UPLINK_WIFI_ONLY;
+    if (!strcmp(value, "cellular_first"))
+        return U2_UPLINK_CELLULAR_FIRST;
+    if (!strcmp(value, "cellular_only"))
+        return U2_UPLINK_CELLULAR_ONLY;
+    return U2_UPLINK_WIFI_FIRST;
+}
+static u2_cell_transport_t parse_transport(const char *value) {
+    if (!strcmp(value, "uart_ppp"))
+        return U2_CELL_TRANSPORT_UART_PPP;
+    if (!strcmp(value, "usb_rndis"))
+        return U2_CELL_TRANSPORT_USB_RNDIS;
+    return U2_CELL_TRANSPORT_AUTO;
+}
+static bool uplink_config_event(int kind, bool wait_for_ack) {
+    if (!uplink_events)
+        return false;
+    uplink_event_t event = {
+        .kind = kind,
+        .notify = wait_for_ack ? xTaskGetCurrentTaskHandle() : NULL,
+    };
+    if (xQueueSend(uplink_events, &event, portMAX_DELAY) != pdTRUE)
+        return false;
+    if (wait_for_ack)
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return true;
+}
 esp_err_t u2_network_config(cJSON *cfg) {
-    wifi_enabled = false;
+    if (!uplink_config_event(UPLINK_EVENT_CONFIG_BEGIN, true))
+        return ESP_FAIL;
+    esp_err_t result = ESP_OK;
+    atomic_store(&wifi_enabled, false);
     esp_wifi_disconnect();
-    connected = false;
-    atomic_fetch_add(&network_epoch, 1);
-    u2_network_reset();
+    atomic_store(&uplink_preference, parse_preference(strval(cfg, "uplink.preference")));
+    u2_cellular_config_t cellular_config = {
+        .enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cfg, "cellular.enabled")),
+        .desired_transport = parse_transport(strval(cfg, "cellular.transport")),
+    };
+    strlcpy(cellular_config.apn, strval(cfg, "cellular.apn"), sizeof(cellular_config.apn));
+    result = u2_cellular_configure(&cellular_config);
+    if (result != ESP_OK)
+        goto done;
     wifi_config_t wifi = {0};
     memcpy(wifi.sta.ssid, strval(cfg, "wifi.ssid"), strlen(strval(cfg, "wifi.ssid")));
     memcpy(wifi.sta.password, strval(cfg, "wifi.password"), strlen(strval(cfg, "wifi.password")));
     wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi.sta.pmf_cfg.capable = true;
-    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wifi), "network", "wifi config");
+    result = esp_wifi_set_config(WIFI_IF_STA, &wifi);
+    if (result != ESP_OK)
+        goto done;
     const char *hostname = strval(cfg, "wifi.hostname");
-    ESP_RETURN_ON_ERROR(esp_netif_set_hostname(sta, hostname), "network", "hostname");
+    result = esp_netif_set_hostname(sta, hostname);
+    if (result != ESP_OK)
+        goto done;
     esp_netif_dhcpc_stop(sta);
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cfg, "ip.dhcp"))) {
         esp_netif_dhcpc_start(sta);
@@ -186,18 +403,25 @@ esp_err_t u2_network_config(cJSON *cfg) {
         if (!esp_netif_str_to_ip4(strval(cfg, "ip.address"), &ip.ip) &&
             !esp_netif_str_to_ip4(strval(cfg, "ip.gateway"), &ip.gw) &&
             !esp_netif_str_to_ip4(strval(cfg, "ip.netmask"), &ip.netmask))
-            ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(sta, &ip), "network", "static IP");
+            result = esp_netif_set_ip_info(sta, &ip);
         else
-            return ESP_ERR_INVALID_ARG;
+            result = ESP_ERR_INVALID_ARG;
+        if (result != ESP_OK)
+            goto done;
         esp_netif_dns_info_t dns = {.ip.type = ESP_IPADDR_TYPE_V4};
-        if (esp_netif_str_to_ip4(strval(cfg, "ip.dns"), &dns.ip.u_addr.ip4) != ESP_OK)
-            return ESP_ERR_INVALID_ARG;
-        esp_netif_set_dns_info(sta, ESP_NETIF_DNS_MAIN, &dns);
+        if (esp_netif_str_to_ip4(strval(cfg, "ip.dns"), &dns.ip.u_addr.ip4) != ESP_OK) {
+            result = ESP_ERR_INVALID_ARG;
+            goto done;
+        }
+        result = esp_netif_set_dns_info(sta, ESP_NETIF_DNS_MAIN, &dns);
+        if (result != ESP_OK)
+            goto done;
     }
-    wifi_enabled = wifi.sta.ssid[0] != 0;
-    if (wifi_enabled)
-        return esp_wifi_connect();
-    return ESP_OK;
+    atomic_store(&wifi_enabled, wifi.sta.ssid[0] != 0);
+    result = atomic_load(&wifi_enabled) ? esp_wifi_connect() : ESP_OK;
+done:
+    uplink_config_event(UPLINK_EVENT_CONFIG_DONE, false);
+    return result;
 }
 static int dial_target(char *target, int timeout_ms, int *last_error) {
     *last_error = EINVAL;
@@ -277,7 +501,14 @@ static void dial_task(void *arg) {
     for (;;) {
         xQueueReceive(s->dial_queue, &job, portMAX_DELAY);
         int dial_error;
-        int fd = dial_target(job.target, u2_config_int("tcp.connect_timeout_ms"), &dial_error);
+        bool route_current = u2_network_snapshot_current(atomic_load(&connected),
+                                                         job.network_epoch,
+                                                         atomic_load(&network_epoch));
+        int fd = route_current
+                     ? dial_target(job.target, u2_config_int("tcp.connect_timeout_ms"), &dial_error)
+                     : -1;
+        if (!route_current)
+            dial_error = ENETDOWN;
         xSemaphoreTake(s->tx_guard, portMAX_DELAY);
         xSemaphoreTake(s->guard, portMAX_DELAY);
         bool current = job.session == u2_session && s->session == job.session &&
@@ -314,7 +545,8 @@ static void incoming_task(void *arg) {
         if (m->session != u2_session)
             continue;
         if (m->kind == U2_OPEN) {
-            if (!u2_authenticated || !connected || !m->len || m->len > 255 ||
+            uint32_t open_epoch = atomic_load(&network_epoch);
+            if (!u2_authenticated || !atomic_load(&connected) || !m->len || m->len > 255 ||
                 memchr(m->data, 0, m->len)) {
                 const char *error = "Device unpaired, Wi-Fi unavailable, or invalid target";
                 u2_send(i + 1, U2_ERROR, error, strlen(error), m->session);
@@ -336,19 +568,24 @@ static void incoming_task(void *arg) {
                 u2_send(i + 1, U2_ERROR, error, strlen(error), m->session);
                 continue;
             }
-            strlcpy(s->target, target, sizeof(s->target));
             xSemaphoreTake(s->guard, portMAX_DELAY);
-            if (m->session != u2_session) {
+            if (m->session != u2_session ||
+                !u2_network_snapshot_current(atomic_load(&connected), open_epoch,
+                                             atomic_load(&network_epoch))) {
                 xSemaphoreGive(s->guard);
+                const char *error = "Network changed while opening channel; retry";
+                u2_send(i + 1, U2_ERROR, error, strlen(error), m->session);
                 continue;
             }
+            strlcpy(s->target, target, sizeof(s->target));
             s->session = m->session;
             s->network_epoch = atomic_load(&network_epoch);
             s->open_seq = m->seq;
             s->closing = false;
             s->activity = esp_timer_get_time();
             s->generation++;
-            dial_job job = {.session = m->session, .generation = s->generation};
+            dial_job job = {.session = m->session, .generation = s->generation,
+                            .network_epoch = open_epoch};
             strlcpy(job.target, target, sizeof(job.target));
             bool queued = xQueueSend(s->dial_queue, &job, 0) == pdTRUE;
             xSemaphoreGive(s->guard);
@@ -376,7 +613,9 @@ static void incoming_task(void *arg) {
                 if (sent <= 0) {
                     if (fd < 0 || (err != EAGAIN && err != EWOULDBLOCK) ||
                         esp_timer_get_time() > deadline) {
+                        xSemaphoreTake(s->guard, portMAX_DELAY);
                         s->last_error = esp_timer_get_time() > deadline ? ETIMEDOUT : err;
+                        xSemaphoreGive(s->guard);
                         failed = true;
                         break;
                     }
@@ -437,16 +676,30 @@ static void outgoing_task(void *arg) {
 }
 cJSON *u2_network_state(void) {
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddBoolToObject(o, "connected", connected);
-    cJSON_AddNumberToObject(o, "disconnect_reason", disconnect_reason);
-    cJSON_AddNumberToObject(o, "reconnects", reconnects);
+    network_state_snapshot_t network = network_state_snapshot();
+    cJSON_AddBoolToObject(o, "connected", network.connected);
+    cJSON_AddNumberToObject(o, "network_epoch", network.epoch);
+    cJSON_AddStringToObject(o, "active_uplink", u2_uplink_name(network.active));
+    u2_uplink_preference_t preference_value = atomic_load(&uplink_preference);
+    const char *preference = preference_value == U2_UPLINK_WIFI_ONLY      ? "wifi_only"
+                             : preference_value == U2_UPLINK_CELLULAR_FIRST ? "cellular_first"
+                             : preference_value == U2_UPLINK_CELLULAR_ONLY  ? "cellular_only"
+                                                                            : "wifi_first";
+    cJSON_AddStringToObject(o, "preference", preference);
+    cJSON_AddBoolToObject(o, "wifi_connected", atomic_load(&wifi_associated));
+    cJSON_AddBoolToObject(o, "wifi_ip_ready", atomic_load(&wifi_ip_ready));
+    cJSON_AddNumberToObject(o, "disconnect_reason", atomic_load(&disconnect_reason));
+    cJSON_AddNumberToObject(o, "reconnects", atomic_load(&reconnects));
     wifi_ap_record_t ap;
-    if (connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    if (atomic_load(&wifi_associated) && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         cJSON_AddNumberToObject(o, "rssi_dbm", ap.rssi);
         cJSON_AddNumberToObject(o, "channel", ap.primary);
         cJSON_AddStringToObject(o, "ssid", (char *)ap.ssid);
-    } else
+    } else {
         cJSON_AddNullToObject(o, "rssi_dbm");
+        cJSON_AddNullToObject(o, "channel");
+        cJSON_AddNullToObject(o, "ssid");
+    }
     int8_t tx_power;
     if (esp_wifi_get_max_tx_power(&tx_power) == ESP_OK)
         cJSON_AddNumberToObject(o, "max_tx_power_dbm", tx_power * 0.25);
@@ -454,23 +707,53 @@ cJSON *u2_network_state(void) {
     if (esp_wifi_get_ps(&ps) == ESP_OK)
         cJSON_AddNumberToObject(o, "power_save", ps);
     cJSON_AddNumberToObject(o, "power_save_error", power_save_error);
-    esp_netif_ip_info_t ip;
     char str[32];
-    if (esp_netif_get_ip_info(sta, &ip) == ESP_OK) {
-        snprintf(str, sizeof(str), IPSTR, IP2STR(&ip.ip));
+    route_fingerprint_t route = network.route;
+    if (route.valid) {
+        snprintf(str, sizeof(str), IPSTR, IP2STR(&route.ip.ip));
         cJSON_AddStringToObject(o, "address", str);
-        snprintf(str, sizeof(str), IPSTR, IP2STR(&ip.gw));
+        snprintf(str, sizeof(str), IPSTR, IP2STR(&route.ip.gw));
         cJSON_AddStringToObject(o, "gateway", str);
-        snprintf(str, sizeof(str), IPSTR, IP2STR(&ip.netmask));
+        snprintf(str, sizeof(str), IPSTR, IP2STR(&route.ip.netmask));
         cJSON_AddStringToObject(o, "netmask", str);
-    }
-    esp_netif_dns_info_t dns;
-    if (esp_netif_get_dns_info(sta, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
-        snprintf(str, sizeof(str), IPSTR, IP2STR(&dns.ip.u_addr.ip4));
+        snprintf(str, sizeof(str), IPSTR, IP2STR(&route.dns.ip.u_addr.ip4));
         cJSON_AddStringToObject(o, "dns", str);
     }
+    cJSON_AddItemToObject(o, "cellular", u2_cellular_state(true));
     cJSON *a = cJSON_AddArrayToObject(o, "connections");
     for (int i = 0; i < 4; i++) {
+        connection *s = &slots[i];
+        cJSON *v = cJSON_CreateObject();
+        xSemaphoreTake(s->guard, portMAX_DELAY);
+        cJSON_AddNumberToObject(v, "channel", i + 1);
+        cJSON_AddBoolToObject(v, "open", s->fd >= 0);
+        cJSON_AddStringToObject(v, "phase",
+                                s->closing   ? "closing"
+                                : s->fd >= 0 ? "connected"
+                                : s->session ? "connecting"
+                                             : "closed");
+        xSemaphoreGive(s->guard);
+        cJSON_AddItemToArray(a, v);
+    }
+    return o;
+}
+cJSON *u2_network_detail(const char *section, int offset, int limit, const char **error) {
+    if (!strcmp(section, "cellular"))
+        return u2_cellular_state(false);
+    if (strcmp(section, "connections")) {
+        *error = "Unknown state detail section";
+        return NULL;
+    }
+    if (offset < 0 || offset > 4 || limit < 1 || limit > 2) {
+        *error = "Connections detail offset/limit must be 0-4 and 1-2";
+        return NULL;
+    }
+    cJSON *o = cJSON_CreateObject(), *a = cJSON_AddArrayToObject(o, "items");
+    cJSON_AddNumberToObject(o, "total", 4);
+    int end = offset + limit;
+    if (end > 4)
+        end = 4;
+    for (int i = offset; i < end; i++) {
         connection *s = &slots[i];
         cJSON *v = cJSON_CreateObject();
         xSemaphoreTake(s->guard, portMAX_DELAY);
@@ -489,6 +772,10 @@ cJSON *u2_network_state(void) {
         xSemaphoreGive(s->guard);
         cJSON_AddItemToArray(a, v);
     }
+    if (end < 4)
+        cJSON_AddNumberToObject(o, "next_offset", end);
+    else
+        cJSON_AddNullToObject(o, "next_offset");
     return o;
 }
 void u2_network_init(void) {
@@ -505,6 +792,9 @@ void u2_network_init(void) {
         configASSERT(xTaskCreate(dial_task, "tcp-connect", 6144, (void *)(intptr_t)i, 4, NULL) ==
                      pdPASS);
     }
+    uplink_events = xQueueCreate(8, sizeof(uplink_event_t));
+    configASSERT(uplink_events);
+    u2_cellular_init();
     sta = esp_netif_create_default_wifi_sta();
     configASSERT(sta);
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -512,12 +802,14 @@ void u2_network_init(void) {
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, wifi_event, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
     // This USB-powered gateway favors interactive latency over modem sleep.
     power_save_error = esp_wifi_set_ps(WIFI_PS_NONE);
     if (power_save_error != ESP_OK)
         u2_log("wifi.power_save_error", "Unable to disable Wi-Fi modem sleep");
+    configASSERT(xTaskCreate(uplink_task, "uplink-manager", 6144, NULL, 5, NULL) == pdPASS);
 }
 cJSON *u2_wifi_scan(void) {
     wifi_scan_config_t config = {.show_hidden = true};

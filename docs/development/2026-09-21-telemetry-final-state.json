@@ -1,0 +1,57 @@
+{
+  "connected": true,
+  "paired": true,
+  "wifi_connected": true,
+  "active_requests": 0,
+  "ota": {
+    "active": false,
+    "image_state": 2,
+    "offset": 0,
+    "running_partition": "ota_1",
+    "size": 0
+  },
+  "telemetry": {
+    "chip_temperature_c": {
+      "value": 49,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "cpu_load_percent": {
+      "value": 3.439678192138672,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "cpu_load_percent_per_core": {
+      "value": [
+        6.46624755859375,
+        0.41310882568359375
+      ],
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "internal_free": {
+      "value": 72623,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "internal_total": {
+      "value": 377195,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "psram_free": {
+      "value": 8010656,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    },
+    "psram_total": {
+      "value": 8388608,
+      "valid": true,
+      "sampled_at": "2026-09-21T09:56:27.5086595Z"
+    }
+  },
+  "link": {
+    "crc_errors": 0,
+    "retries": 0
+  }
+}

@@ -1,0 +1,215 @@
+{
+  "client": "installed Codex CLI",
+  "phase": "cancel",
+  "model": "deepseek-v4-pro",
+  "transport": "OpenAI Responses HTTP/SSE",
+  "started_utc": "2026-09-21T09:43:37.428460+00:00",
+  "full_feature_acceptance": false,
+  "checks": {
+    "cancel_passed": true,
+    "responses_requests_observed": true,
+    "responses_generations_observed": true,
+    "latest_gateway_model_matches": true,
+    "gateway_idle_after_run": true,
+    "no_rejected_responses": true,
+    "only_intentional_response_failure": true
+  },
+  "phases": {
+    "cancel": {
+      "checks": {
+        "client_was_cancelled_while_running": true,
+        "responses_request_was_active": true,
+        "gateway_recorded_cancellation": true,
+        "gateway_drained_after_cancel": true,
+        "followup_turn_succeeded": true,
+        "gateway_idle_after_followup": true
+      },
+      "trace": {
+        "events": {
+          "thread.started": 2,
+          "turn.started": 2,
+          "item.completed": 1,
+          "turn.completed": 1
+        },
+        "completed_items": {
+          "agent_message": 1
+        },
+        "started_items": {},
+        "markers": [
+          "CODEX-CANCEL-FOLLOWUP-OK"
+        ],
+        "thread_count": 2,
+        "turn_completed": 1,
+        "turn_failed": 0,
+        "usage": {
+          "input_tokens": 12871,
+          "cached_input_tokens": 12800,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 12,
+          "reasoning_output_tokens": 0
+        },
+        "collaboration": {},
+        "collaboration_started": {},
+        "exact_messages": {
+          "CODEX-CANCEL-FOLLOWUP-OK": 1
+        },
+        "plan_updates": [],
+        "error_statuses": {},
+        "error_endpoints": {}
+      },
+      "process": {
+        "cancel_returncode": 1,
+        "stderr_bytes": 306,
+        "stderr_sha256": "f7b8795c1f167c77376f3f3e5afe1942baf751471f419f0fa9e84138dc6fb2b2",
+        "responses_cancelled_delta": 1,
+        "followup": {
+          "returncode": 0,
+          "timed_out": false,
+          "stderr_bytes": 306,
+          "stderr_sha256": "f7b8795c1f167c77376f3f3e5afe1942baf751471f419f0fa9e84138dc6fb2b2",
+          "stderr_categories": []
+        }
+      },
+      "passed": true
+    }
+  },
+  "passed": true,
+  "plan_coverage": {
+    "transport": "Codex app-server stdio JSON-RPC",
+    "mode_field": "turn/start collaborationMode=plan"
+  },
+  "client_version": "codex-cli 0.155.0-alpha.9.2",
+  "model_catalog": {
+    "template": "gpt-5.5",
+    "slug": "deepseek-v4-pro",
+    "shell_type": "shell_command",
+    "apply_patch_tool_type": "freeform",
+    "supports_search_tool": false,
+    "prefer_websockets": false,
+    "multi_agent_version": "v2",
+    "metadata_source": "DeepSeek official Codex catalog fields over installed instructions"
+  },
+  "responses": {
+    "delta": {
+      "requests": 2,
+      "completed": 2,
+      "succeeded": 1,
+      "failed": 1,
+      "outcome_unknown": 0,
+      "cancelled": 1,
+      "rejected": 0,
+      "generations": 2,
+      "usage_reported": 1,
+      "stream_errors": 0,
+      "stream_incomplete": 0,
+      "terminal_unobserved": 0
+    },
+    "last_status": 200,
+    "last_model": "deepseek-v4-pro"
+  },
+  "workspace": "[redacted-local-path]",
+  "responses_observer": {
+    "request_count": 2,
+    "statuses": {
+      "200": 2
+    },
+    "distinct_request_shapes": [
+      {
+        "input_types": {
+          "message": 5
+        },
+        "has_previous_response_id": false
+      }
+    ],
+    "response_errors": [],
+    "distinct_tool_shapes": [
+      [
+        {
+          "type": "function",
+          "name": "exec_command"
+        },
+        {
+          "type": "function",
+          "name": "write_stdin"
+        },
+        {
+          "type": "function",
+          "name": "request_user_input"
+        },
+        {
+          "type": "custom",
+          "name": "apply_patch"
+        },
+        {
+          "type": "function",
+          "name": "view_image"
+        },
+        {
+          "type": "namespace",
+          "name": "collaboration",
+          "members": [
+            {
+              "name": "followup_task",
+              "parameter_keys": [
+                "message",
+                "target"
+              ]
+            },
+            {
+              "name": "interrupt_agent",
+              "parameter_keys": [
+                "target"
+              ]
+            },
+            {
+              "name": "list_agents",
+              "parameter_keys": [
+                "path_prefix"
+              ]
+            },
+            {
+              "name": "send_message",
+              "parameter_keys": [
+                "message",
+                "target"
+              ]
+            },
+            {
+              "name": "spawn_agent",
+              "parameter_keys": [
+                "fork_turns",
+                "message",
+                "model",
+                "reasoning_effort",
+                "task_name"
+              ]
+            },
+            {
+              "name": "wait_agent",
+              "parameter_keys": [
+                "timeout_ms"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "function",
+          "name": "get_goal"
+        },
+        {
+          "type": "function",
+          "name": "create_goal"
+        },
+        {
+          "type": "function",
+          "name": "update_goal"
+        }
+      ]
+    ],
+    "output_calls": [],
+    "tool_result_inputs": {},
+    "tool_results": []
+  },
+  "finished_utc": "2026-09-21T09:43:51.021345+00:00",
+  "public_evidence_redaction": "Device identifiers, private LAN addresses and absolute local paths removed; test measurements and outcomes retained."
+}

@@ -22,29 +22,39 @@
 #include "freertos/semphr.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
+#include "cellular.h"
+#include "telemetry.h"
 
 typedef struct {
     const char *key, *type, *default_string;
     int min, max, default_int;
     bool secret;
     const char *apply;
+    const char *choices;
 } field;
 static const field fields[] = {
-    {"wifi.ssid", "string", "", 0, 32, 0, false, "confirm"},
-    {"wifi.password", "string", "", 0, 64, 0, true, "confirm"},
-    {"wifi.hostname", "string", "uart2llm", 1, 32, 0, false, "confirm"},
-    {"ip.dhcp", "boolean", NULL, 0, 1, 1, false, "confirm"},
-    {"ip.address", "string", "192.168.1.50", 7, 15, 0, false, "confirm"},
-    {"ip.gateway", "string", "192.168.1.1", 7, 15, 0, false, "confirm"},
-    {"ip.netmask", "string", "255.255.255.0", 7, 15, 0, false, "confirm"},
-    {"ip.dns", "string", "1.1.1.1", 7, 15, 0, false, "confirm"},
-    {"uart.baud", "integer", NULL, 9600, 3000000, 115200, false, "confirm"},
-    {"uart.flow_control", "boolean", NULL, 0, 1, 0, false, "confirm"},
-    {"tcp.connect_timeout_ms", "integer", NULL, 1000, 120000, 30000, false, "runtime"},
-    {"tcp.idle_timeout_ms", "integer", NULL, 1000, 86400000, 300000, false, "runtime"},
-    {"telemetry.interval_ms", "integer", NULL, 250, 60000, 1000, false, "runtime"},
-    {"logs.level", "integer", NULL, 0, 5, 3, false, "runtime"}};
+    {"wifi.ssid", "string", "", 0, 32, 0, false, "confirm", NULL},
+    {"wifi.password", "string", "", 0, 64, 0, true, "confirm", NULL},
+    {"wifi.hostname", "string", "uart2llm", 1, 32, 0, false, "confirm", NULL},
+    {"ip.dhcp", "boolean", NULL, 0, 1, 1, false, "confirm", NULL},
+    {"ip.address", "string", "192.168.1.50", 7, 15, 0, false, "confirm", NULL},
+    {"ip.gateway", "string", "192.168.1.1", 7, 15, 0, false, "confirm", NULL},
+    {"ip.netmask", "string", "255.255.255.0", 7, 15, 0, false, "confirm", NULL},
+    {"ip.dns", "string", "1.1.1.1", 7, 15, 0, false, "confirm", NULL},
+    {"uart.baud", "integer", NULL, 9600, 3000000, 115200, false, "confirm", NULL},
+    {"uart.flow_control", "boolean", NULL, 0, 1, 0, false, "confirm", NULL},
+    {"tcp.connect_timeout_ms", "integer", NULL, 1000, 120000, 30000, false, "runtime", NULL},
+    {"tcp.idle_timeout_ms", "integer", NULL, 1000, 86400000, 300000, false, "runtime", NULL},
+    {"telemetry.interval_ms", "integer", NULL, 250, 60000, 1000, false, "runtime", NULL},
+    {"logs.level", "integer", NULL, 0, 5, 3, false, "runtime", NULL},
+    {"uplink.preference", "string", "wifi_first", 0, 14, 0, false, "confirm",
+     "wifi_only,wifi_first,cellular_first,cellular_only"},
+    {"cellular.enabled", "boolean", NULL, 0, 1, 0, false, "confirm", NULL},
+    {"cellular.transport", "string", "auto", 0, 9, 0, false, "confirm",
+     "auto,uart_ppp,usb_rndis"},
+    {"cellular.apn", "string", "", 0, 100, 0, false, "confirm", NULL}};
 #define FIELD_COUNT (sizeof(fields) / sizeof(fields[0]))
+#define LEGACY_FIELD_COUNT 14
 static cJSON *desired, *effective, *persisted;
 static nvs_handle_t storage;
 static SemaphoreHandle_t lock;
@@ -98,6 +108,11 @@ static const char *state_keys[] = {"device_id",
                                    "link.resets",
                                    "link.rx_queue_depth",
                                    "network.connected",
+                                   "network.network_epoch",
+                                   "network.active_uplink",
+                                   "network.preference",
+                                   "network.wifi_connected",
+                                   "network.wifi_ip_ready",
                                    "network.disconnect_reason",
                                    "network.reconnects",
                                    "network.rssi_dbm",
@@ -107,6 +122,18 @@ static const char *state_keys[] = {"device_id",
                                    "network.gateway",
                                    "network.netmask",
                                    "network.dns",
+                                   "network.cellular.enabled",
+                                   "network.cellular.build_supported",
+                                   "network.cellular.phase",
+                                   "network.cellular.desired_transport",
+                                   "network.cellular.effective_transport",
+                                   "network.cellular.downgrade_reason",
+                                   "network.cellular.error_category",
+                                   "network.cellular.reconnects",
+                                   "network.cellular.registration",
+                                   "network.cellular.registration_unavailable_reason",
+                                   "network.cellular.signal_dbm",
+                                   "network.cellular.signal_unavailable_reason",
                                    "network.connections",
                                    "ota.active",
                                    "ota.size",
@@ -138,6 +165,26 @@ static const char *state_keys[] = {"device_id",
                                    "uart.rts_gpio",
                                    "uart.cts_gpio",
                                    "temperature_celsius",
+                                   "telemetry.sampled_at_ms",
+                                   "telemetry.source",
+                                   "telemetry.cpu.average_percent",
+                                   "telemetry.cpu.per_core_percent",
+                                   "telemetry.cpu.source",
+                                   "telemetry.cpu.valid",
+                                   "telemetry.cpu.reason",
+                                   "telemetry.memory.internal_total_bytes",
+                                   "telemetry.memory.internal_free_bytes",
+                                   "telemetry.memory.psram_total_bytes",
+                                   "telemetry.memory.psram_free_bytes",
+                                   "telemetry.memory.internal_valid",
+                                   "telemetry.memory.psram_valid",
+                                   "telemetry.memory.source",
+                                   "telemetry.memory.valid",
+                                   "telemetry.memory.reason",
+                                   "telemetry.temperature.celsius",
+                                   "telemetry.temperature.source",
+                                   "telemetry.temperature.valid",
+                                   "telemetry.temperature.reason",
                                    "validity.wifi.rssi_dbm",
                                    "validity.temperature",
                                    "logs.retained_events"};
@@ -167,6 +214,19 @@ static cJSON *defaults(void) {
             cJSON_AddNumberToObject(o, f->key, f->default_int);
     }
     return o;
+}
+static bool enum_contains(const char *choices, const char *value) {
+    if (!choices || !value)
+        return false;
+    size_t length = strlen(value);
+    for (const char *p = choices; *p;) {
+        const char *end = strchr(p, ',');
+        size_t item_length = end ? (size_t)(end - p) : strlen(p);
+        if (length == item_length && !memcmp(p, value, length))
+            return true;
+        p = end ? end + 1 : p + item_length;
+    }
+    return false;
 }
 int u2_config_int(const char *key) {
     if (!lock)
@@ -204,6 +264,8 @@ static const char *validate(cJSON *o) {
             if (!cJSON_IsString(v) || strlen(v->valuestring) < f->min ||
                 strlen(v->valuestring) > f->max)
                 return f->key;
+            if (f->choices && !enum_contains(f->choices, v->valuestring))
+                return f->key;
         } else if (!strcmp(f->type, "boolean")) {
             if (!cJSON_IsBool(v))
                 return f->key;
@@ -227,6 +289,21 @@ static const char *validate(cJSON *o) {
         if (!((host[i] >= 'a' && host[i] <= 'z') || (host[i] >= 'A' && host[i] <= 'Z') ||
               (host[i] >= '0' && host[i] <= '9') || host[i] == '-'))
             return "Invalid hostname";
+    const char *apn = cJSON_GetObjectItemCaseSensitive(o, "cellular.apn")->valuestring;
+    for (size_t i = 0; apn[i]; i++)
+        if (!((apn[i] >= 'a' && apn[i] <= 'z') || (apn[i] >= 'A' && apn[i] <= 'Z') ||
+              (apn[i] >= '0' && apn[i] <= '9') || apn[i] == '.' || apn[i] == '_' ||
+              apn[i] == '-'))
+            return "Cellular APN must use only ASCII letters, digits, dot, underscore, or hyphen";
+    const char *cell_transport =
+        cJSON_GetObjectItemCaseSensitive(o, "cellular.transport")->valuestring;
+    if (apn[0] && !strcmp(cell_transport, "usb_rndis"))
+        return "Cellular APN is UART PPP-only; configure a RNDIS modem profile externally";
+#if CONFIG_U2_CELLULAR_RNDIS_DRIVER && CONFIG_U2_CELLULAR_USB_HOST_WIRED && \
+    !U2_INTERNAL_USB_PHY_RESERVED
+    if (apn[0] && !strcmp(cell_transport, "auto"))
+        return "Cellular auto selects RNDIS in this build; configure its modem profile externally";
+#endif
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "uart.flow_control")) &&
         (CONFIG_U2_UART_RTS < 0 || CONFIG_U2_UART_CTS < 0))
         return "RTS/CTS GPIOs absent in this build";
@@ -255,10 +332,15 @@ static cJSON *config_get(void) {
     cJSON_AddNumberToObject(o, "session", u2_session);
     return o;
 }
-static cJSON *schema(void) {
+static cJSON *schema(int start, int count, bool paged) {
     cJSON *a = cJSON_CreateArray();
     cJSON *d = defaults();
-    for (size_t i = 0; i < FIELD_COUNT; i++) {
+    int end = start + count;
+    if (!paged)
+        end = LEGACY_FIELD_COUNT;
+    if (end > (int)FIELD_COUNT)
+        end = FIELD_COUNT;
+    for (int i = start; i < end; i++) {
         const field *f = &fields[i];
         cJSON *v = cJSON_CreateObject();
         cJSON_AddStringToObject(v, "key", f->key);
@@ -271,6 +353,27 @@ static cJSON *schema(void) {
         cJSON_AddStringToObject(v, "scope", "runtime");
         cJSON_AddItemToObject(v, "default",
                               cJSON_Duplicate(cJSON_GetObjectItemCaseSensitive(d, f->key), true));
+        if (f->choices) {
+            cJSON *options = cJSON_AddArrayToObject(v, "enum");
+            const char *p = f->choices;
+            while (*p) {
+                const char *comma = strchr(p, ',');
+                size_t length = comma ? (size_t)(comma - p) : strlen(p);
+                char option[32];
+                memcpy(option, p, length);
+                option[length] = 0;
+                cJSON_AddItemToArray(options, cJSON_CreateString(option));
+                p = comma ? comma + 1 : p + length;
+            }
+        }
+        if (!strncmp(f->key, "cellular.", 9)) {
+            bool supported = CONFIG_U2_CELLULAR_UART_PPP_DRIVER || CONFIG_U2_CELLULAR_RNDIS_DRIVER;
+            cJSON_AddBoolToObject(v, "supported", supported);
+            cJSON_AddBoolToObject(v, "readOnly", !supported);
+            if (!supported)
+                cJSON_AddStringToObject(v, "unavailable_reason",
+                                        "Cellular drivers are not compiled in this firmware");
+        }
         if (!strncmp(f->key, "ip.", 3) && strcmp(f->key, "ip.dhcp"))
             cJSON_AddStringToObject(v, "depends_on", "ip.dhcp=false");
         if (!strcmp(f->key, "uart.flow_control"))
@@ -284,10 +387,32 @@ static cJSON *schema(void) {
                 "Native USB validation transport has no UART baud/flow control");
         }
 #endif
+        if (!strcmp(f->key, "cellular.apn"))
+            cJSON_AddStringToObject(v, "depends_on",
+                                    "UART PPP only; RNDIS modem profiles must be preconfigured");
         cJSON_AddItemToArray(a, v);
     }
     cJSON_Delete(d);
-    return a;
+    if (!paged)
+        return a;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddItemToObject(o, "items", a);
+    cJSON_AddNumberToObject(o, "total", FIELD_COUNT);
+    if (end < (int)FIELD_COUNT)
+        cJSON_AddNumberToObject(o, "next_offset", end);
+    else
+        cJSON_AddNullToObject(o, "next_offset");
+    return o;
+}
+static cJSON *merge_with_defaults(cJSON *source) {
+    cJSON *merged = defaults();
+    for (size_t i = 0; i < FIELD_COUNT; i++) {
+        cJSON *value = cJSON_GetObjectItemCaseSensitive(source, fields[i].key);
+        if (value)
+            cJSON_ReplaceItemInObjectCaseSensitive(merged, fields[i].key,
+                                                    cJSON_Duplicate(value, true));
+    }
+    return merged;
 }
 static void rollback(void) {
     applied = false;
@@ -331,6 +456,10 @@ static cJSON *capabilities(void) {
     cJSON_AddNumberToObject(o, "max_rpc_payload", 3800);
     cJSON_AddNumberToObject(o, "ota_chunk_bytes", 1024);
     cJSON_AddNumberToObject(o, "ota_max_bytes", 0x600000);
+    cJSON_AddBoolToObject(o, "config_schema_paged", true);
+    cJSON *detail = cJSON_AddArrayToObject(o, "state_detail_sections");
+    cJSON_AddItemToArray(detail, cJSON_CreateString("cellular"));
+    cJSON_AddItemToArray(detail, cJSON_CreateString("connections"));
     cJSON_AddStringToObject(o, "transport", U2_TRANSPORT_NAME);
     cJSON_AddBoolToObject(o, "uart_configuration_supported", U2_UART_ACTIVE);
     cJSON_AddBoolToObject(o, "spi", false);
@@ -351,10 +480,13 @@ static cJSON *capabilities(void) {
     cJSON_AddNumberToObject(pins, "spi.miso", CONFIG_U2_SPI_MISO);
     cJSON_AddNumberToObject(pins, "spi.clk", CONFIG_U2_SPI_CLK);
     cJSON_AddNumberToObject(pins, "spi.cs", CONFIG_U2_SPI_CS);
+    u2_cellular_add_capabilities(o);
     return o;
 }
 static cJSON *state(void) {
     cJSON *o = cJSON_CreateObject();
+    u2_telemetry_sample telemetry;
+    u2_telemetry_snapshot(&telemetry);
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     char id[18];
@@ -380,15 +512,84 @@ static cJSON *state(void) {
     cJSON_AddNumberToObject(uart, "rx_gpio", CONFIG_U2_UART_RX);
     cJSON_AddNumberToObject(uart, "rts_gpio", CONFIG_U2_UART_RTS);
     cJSON_AddNumberToObject(uart, "cts_gpio", CONFIG_U2_UART_CTS);
-    cJSON_AddNullToObject(o, "temperature_celsius");
+    if (telemetry.temperature_valid)
+        cJSON_AddNumberToObject(o, "temperature_celsius", telemetry.temperature_celsius);
+    else
+        cJSON_AddNullToObject(o, "temperature_celsius");
     cJSON *mem = cJSON_AddObjectToObject(o, "memory");
-    cJSON_AddNumberToObject(mem, "internal_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    if (telemetry.internal_valid)
+        cJSON_AddNumberToObject(mem, "internal_free", telemetry.internal_free_bytes);
+    else
+        cJSON_AddNullToObject(mem, "internal_free");
     cJSON_AddNumberToObject(mem, "internal_min_free",
                             heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
-    cJSON_AddNumberToObject(mem, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    if (telemetry.psram_valid)
+        cJSON_AddNumberToObject(mem, "psram_free", telemetry.psram_free_bytes);
+    else
+        cJSON_AddNullToObject(mem, "psram_free");
     cJSON_AddNumberToObject(mem, "largest_internal_block",
                             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     cJSON_AddNumberToObject(mem, "tasks", uxTaskGetNumberOfTasks());
+
+    cJSON *hardware = cJSON_AddObjectToObject(o, "telemetry");
+    cJSON_AddNumberToObject(hardware, "sampled_at_ms", telemetry.sampled_at_ms);
+    cJSON_AddStringToObject(hardware, "source", "esp-idf");
+    cJSON *cpu = cJSON_AddObjectToObject(hardware, "cpu");
+    if (telemetry.cpu_valid)
+        cJSON_AddNumberToObject(cpu, "average_percent", telemetry.cpu_average_percent);
+    else
+        cJSON_AddNullToObject(cpu, "average_percent");
+    cJSON *cores = cJSON_AddArrayToObject(cpu, "per_core_percent");
+    for (int core = 0; core < telemetry.cpu_core_count; core++) {
+        if (telemetry.cpu_valid)
+            cJSON_AddItemToArray(cores, cJSON_CreateNumber(telemetry.cpu_percent[core]));
+        else
+            cJSON_AddItemToArray(cores, cJSON_CreateNull());
+    }
+    cJSON_AddStringToObject(cpu, "source", "freertos_idle_runtime");
+    cJSON_AddBoolToObject(cpu, "valid", telemetry.cpu_valid);
+    if (telemetry.cpu_valid)
+        cJSON_AddNullToObject(cpu, "reason");
+    else
+        cJSON_AddStringToObject(cpu, "reason", telemetry.cpu_reason);
+
+    cJSON *memory = cJSON_AddObjectToObject(hardware, "memory");
+    if (telemetry.internal_valid)
+        cJSON_AddNumberToObject(memory, "internal_total_bytes", telemetry.internal_total_bytes);
+    else
+        cJSON_AddNullToObject(memory, "internal_total_bytes");
+    if (telemetry.internal_valid)
+        cJSON_AddNumberToObject(memory, "internal_free_bytes", telemetry.internal_free_bytes);
+    else
+        cJSON_AddNullToObject(memory, "internal_free_bytes");
+    if (telemetry.psram_valid)
+        cJSON_AddNumberToObject(memory, "psram_total_bytes", telemetry.psram_total_bytes);
+    else
+        cJSON_AddNullToObject(memory, "psram_total_bytes");
+    if (telemetry.psram_valid)
+        cJSON_AddNumberToObject(memory, "psram_free_bytes", telemetry.psram_free_bytes);
+    else
+        cJSON_AddNullToObject(memory, "psram_free_bytes");
+    cJSON_AddStringToObject(memory, "source", "esp_heap_caps");
+    cJSON_AddBoolToObject(memory, "internal_valid", telemetry.internal_valid);
+    cJSON_AddBoolToObject(memory, "psram_valid", telemetry.psram_valid);
+    cJSON_AddBoolToObject(memory, "valid", telemetry.memory_valid);
+    if (telemetry.memory_valid)
+        cJSON_AddNullToObject(memory, "reason");
+    else
+        cJSON_AddStringToObject(memory, "reason", telemetry.memory_reason);
+
+    cJSON *temperature = cJSON_AddObjectToObject(hardware, "temperature");
+    if (telemetry.temperature_valid)
+        cJSON_AddNumberToObject(temperature, "celsius", telemetry.temperature_celsius);
+    else
+        cJSON_AddNullToObject(temperature, "celsius");
+    cJSON_AddStringToObject(temperature, "source", "esp_driver_tsens");
+    cJSON_AddBoolToObject(temperature, "valid", telemetry.temperature_valid);
+    if (telemetry.temperature_valid)
+        cJSON_AddNullToObject(temperature, "reason");
+    else
+        cJSON_AddStringToObject(temperature, "reason", telemetry.temperature_reason);
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
     UBaseType_t task_capacity = uxTaskGetNumberOfTasks() + 4;
     TaskStatus_t *task_status = u2_buffer_alloc(task_capacity * sizeof(*task_status));
@@ -450,8 +651,13 @@ static cJSON *state(void) {
     cJSON_AddNumberToObject(crash, "size_bytes", has_crash ? sz : 0);
     cJSON *valid = cJSON_AddObjectToObject(o, "validity");
     cJSON_AddStringToObject(valid, "wifi.rssi_dbm", "null while disconnected");
-    cJSON_AddStringToObject(valid, "temperature",
-                            "not sampled: no calibrated temperature sensor configured");
+    cJSON_AddStringToObject(valid, "temperature", telemetry.temperature_valid
+                                                       ? "sampled by esp_driver_tsens"
+                                                       : telemetry.temperature_reason);
+    cJSON_AddStringToObject(valid, "cpu", telemetry.cpu_valid ? "sampled by FreeRTOS idle runtime"
+                                                                  : telemetry.cpu_reason);
+    cJSON_AddStringToObject(valid, "memory", telemetry.memory_valid ? "sampled by esp_heap_caps"
+                                                                        : telemetry.memory_reason);
     return o;
 }
 static void abort_ota(void) {
@@ -555,8 +761,18 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
     }
     if (!strcmp(method, "capabilities"))
         return capabilities();
-    if (!strcmp(method, "config.schema"))
-        return schema();
+    if (!strcmp(method, "config.schema")) {
+        cJSON *offset = cJSON_GetObjectItemCaseSensitive(params, "offset"),
+              *limit = cJSON_GetObjectItemCaseSensitive(params, "limit");
+        bool paged = offset || limit;
+        int start = cJSON_IsNumber(offset) ? offset->valueint : 0;
+        int count = cJSON_IsNumber(limit) ? limit->valueint : FIELD_COUNT;
+        if (start < 0 || start > (int)FIELD_COUNT || count < 1 || count > (paged ? 12 : (int)FIELD_COUNT)) {
+            *error = "Invalid config schema offset or limit (1-12)";
+            return NULL;
+        }
+        return schema(start, count, paged);
+    }
     if (!strcmp(method, "state.schema")) {
         cJSON *offset = cJSON_GetObjectItemCaseSensitive(params, "offset"),
               *limit = cJSON_GetObjectItemCaseSensitive(params, "limit");
@@ -617,6 +833,14 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             *error = "values must be an object";
             return NULL;
         }
+#if !CONFIG_U2_CELLULAR_UART_PPP_DRIVER && !CONFIG_U2_CELLULAR_RNDIS_DRIVER
+        cJSON *staged_value;
+        cJSON_ArrayForEach(staged_value, values)
+            if (!strncmp(staged_value->string, "cellular.", 9)) {
+                *error = "Cellular configuration is unsupported by this firmware build";
+                return NULL;
+            }
+#endif
 #if CONFIG_U2_USB_VALIDATION
         if (cJSON_GetObjectItemCaseSensitive(values, "uart.baud") ||
             cJSON_GetObjectItemCaseSensitive(values, "uart.flow_control")) {
@@ -672,7 +896,9 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         }
         bool network_changed = false;
         for (size_t i = 0; i < FIELD_COUNT; i++)
-            if ((!strncmp(fields[i].key, "wifi.", 5) || !strncmp(fields[i].key, "ip.", 3)) &&
+            if ((!strncmp(fields[i].key, "wifi.", 5) || !strncmp(fields[i].key, "ip.", 3) ||
+                 !strncmp(fields[i].key, "cellular.", 9) ||
+                 !strcmp(fields[i].key, "uplink.preference")) &&
                 !cJSON_Compare(cJSON_GetObjectItemCaseSensitive(effective, fields[i].key),
                                cJSON_GetObjectItemCaseSensitive(desired, fields[i].key), true))
                 network_changed = true;
@@ -709,9 +935,11 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             *error = "No applied transaction or UART switch not complete";
             return NULL;
         }
-        if (cJSON_GetObjectItemCaseSensitive(desired, "wifi.ssid")->valuestring[0] &&
-            !u2_network_ready()) {
-            *error = "Wi-Fi configuration has not acquired an IP address";
+        bool uplink_configured =
+            cJSON_GetObjectItemCaseSensitive(desired, "wifi.ssid")->valuestring[0] ||
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(desired, "cellular.enabled"));
+        if (uplink_configured && !u2_network_ready()) {
+            *error = "Selected uplink has not acquired an IP address and DNS server";
             return NULL;
         }
         if (!save_active(desired)) {
@@ -737,10 +965,41 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         // status during the 30-second confirmation window. Also never serve a
         // snapshot captured before the current serial HELLO session.
         cJSON *cached_session = cJSON_GetObjectItemCaseSensitive(cached_state, "session");
+        cJSON *cached_network = cJSON_GetObjectItemCaseSensitive(cached_state, "network");
+        cJSON *cached_epoch = cJSON_GetObjectItemCaseSensitive(cached_network, "network_epoch");
         if (applied || !cJSON_IsNumber(cached_session) ||
-            (uint32_t)cached_session->valuedouble != u2_session)
+            (uint32_t)cached_session->valuedouble != u2_session ||
+            !cJSON_IsNumber(cached_epoch) ||
+            (uint32_t)cached_epoch->valuedouble != u2_network_epoch())
             return state();
         return cJSON_Duplicate(cached_state, true);
+    }
+    if (!strcmp(method, "state.detail")) {
+        cJSON *section = cJSON_GetObjectItemCaseSensitive(params, "section"),
+              *offset = cJSON_GetObjectItemCaseSensitive(params, "offset"),
+              *limit = cJSON_GetObjectItemCaseSensitive(params, "limit");
+        if (!cJSON_IsString(section)) {
+            *error = "State detail section is required";
+            return NULL;
+        }
+        int start = cJSON_IsNumber(offset) ? offset->valueint : 0;
+        int count = cJSON_IsNumber(limit) ? limit->valueint : 2;
+        uint32_t session = u2_session, epoch = u2_network_epoch();
+        cJSON *data = u2_network_detail(section->valuestring, start, count, error);
+        if (!data)
+            return NULL;
+        if (session != u2_session || epoch != u2_network_epoch()) {
+            cJSON_Delete(data);
+            *error = "State changed while detail was sampled; retry";
+            return NULL;
+        }
+        cJSON *reply = cJSON_CreateObject();
+        cJSON_AddNumberToObject(reply, "session", session);
+        cJSON_AddNumberToObject(reply, "revision", revision);
+        cJSON_AddNumberToObject(reply, "network_epoch", epoch);
+        cJSON_AddStringToObject(reply, "section", section->valuestring);
+        cJSON_AddItemToObject(reply, "data", data);
+        return reply;
     }
     if (!strcmp(method, "tasks.get"))
         return task_diagnostics(params, error);
@@ -1008,6 +1267,14 @@ static esp_err_t rpc_handler(uint32_t session, const uint8_t *input, ssize_t len
         cJSON_Delete(request);
         return ESP_ERR_INVALID_ARG;
     }
+    if (id && !cJSON_IsNumber(id) && !cJSON_IsString(id) && !cJSON_IsNull(id)) {
+        cJSON_Delete(request);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (cJSON_IsString(id) && strlen(id->valuestring) > 32) {
+        cJSON_Delete(request);
+        return ESP_ERR_INVALID_SIZE;
+    }
     u2_authenticated = true;
     const char *error = NULL;
     xSemaphoreTakeRecursive(lock, portMAX_DELAY);
@@ -1158,12 +1425,14 @@ void u2_management_init(void) {
             cJSON *doc = cJSON_Parse(buf);
             cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, "values"),
                   *r = cJSON_GetObjectItemCaseSensitive(doc, "revision");
-            if (cJSON_IsObject(v) && !validate(v)) {
+            cJSON *merged = cJSON_IsObject(v) ? merge_with_defaults(v) : NULL;
+            if (merged && !validate(merged)) {
                 cJSON_Delete(persisted);
-                persisted = cJSON_Duplicate(v, true);
+                persisted = merged;
                 if (cJSON_IsNumber(r))
                     revision = r->valueint;
-            }
+            } else
+                cJSON_Delete(merged);
             cJSON_Delete(doc);
         }
         free(buf);

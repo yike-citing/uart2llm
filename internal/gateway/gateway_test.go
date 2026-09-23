@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net"
@@ -19,6 +20,10 @@ import (
 )
 
 type testDial struct{ net.Dialer }
+
+type duplexFailureWriter struct{ *httptest.ResponseRecorder }
+
+func (*duplexFailureWriter) EnableFullDuplex() error { return errors.New("duplex setup failed") }
 
 func testGateway(t *testing.T, handler http.Handler) (*Gateway, *httptest.Server, *httptest.Server) {
 	t.Helper()
@@ -79,6 +84,22 @@ func TestStreamingPreservesEvents(t *testing.T) {
 	b, e = io.ReadAll(res.Body)
 	if e != nil || string(b) != rest {
 		t.Fatalf("remaining event mismatch: %s %v", b, e)
+	}
+}
+
+func TestLocalDuplexFailureDoesNotCountGenerationAttempt(t *testing.T) {
+	cfg := config.Default()
+	g := &Gateway{
+		Config: func() config.Host { return cfg }, Dialer: &testDial{}, Token: "local-secret",
+		Key: func() (string, error) { return "upstream-secret", nil },
+	}
+	w := &duplexFailureWriter{ResponseRecorder: httptest.NewRecorder()}
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/v1/chat/completions", strings.NewReader(`{}`))
+	r.Header.Set("Authorization", "Bearer local-secret")
+	g.ServeHTTP(w, r)
+	p := g.Statistics().Protocols["chat"]
+	if w.Code != http.StatusInternalServerError || p.Requests != 1 || p.Completed != 1 || p.Generations != 0 || p.UsageReported != 0 || p.UsageMissing != 0 {
+		t.Fatalf("local duplex failure inflated generation metrics: status=%d stats=%+v", w.Code, p)
 	}
 }
 func TestFilesMultipartAndBinary(t *testing.T) {
@@ -155,7 +176,7 @@ func TestAuthenticationAndPathBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		path, token string
 		want        int
-	}{{"/v1/models", "", 401}, {"/v1/responses", "local-secret", 404}, {"/jobs", "local-secret", 404}, {"/v1/filesevil", "local-secret", 404}, {"/v1/files/../responses", "local-secret", 404}} {
+	}{{"/v1/models", "", 401}, {"/outside", "", 401}, {"/v1/responses", "local-secret", 405}, {"/jobs", "local-secret", 404}, {"/v1/filesevil", "local-secret", 404}, {"/v1/files/../responses", "local-secret", 404}} {
 		r := request("GET", proxy.URL+tc.path, nil)
 		r.Header.Set("Authorization", "Bearer "+tc.token)
 		res, e := http.DefaultClient.Do(r)

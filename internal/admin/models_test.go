@@ -50,3 +50,52 @@ func TestModelsCheckUsesGatewayAuthenticationAndDialer(t *testing.T) {
 		t.Fatal("model check bypassed pause/admission")
 	}
 }
+
+func TestModelsCheckSelectsFixedNativeProtocolTargetAndCredential(t *testing.T) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/responses-api/models":
+			if r.Header.Get("Authorization") != "Bearer responses-test" || r.Header.Get("x-api-key") != "" {
+				t.Error("responses model credential mismatch")
+			}
+		case "/anthropic-api/models":
+			if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "anthropic-test" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				t.Error("anthropic model credential mismatch")
+			}
+		default:
+			t.Error("unexpected native model target", r.URL.Path)
+		}
+		if r.URL.RawQuery != "" {
+			t.Error("management query leaked upstream")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"object":"list","data":[{"id":"native-model"}]}`))
+	}))
+	defer up.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(up.Certificate())
+	cfg := config.Default()
+	cfg.OpenAIUnified = false
+	cfg.ResponsesEnabled, cfg.ResponsesURL, cfg.ResponsesKeySource = true, up.URL+"/responses-api", "dedicated"
+	cfg.AnthropicEnabled, cfg.AnthropicURL, cfg.AnthropicKeySource = true, up.URL+"/anthropic-api", "dedicated"
+	dial := &modelDialer{}
+	s := testAdmin(t)
+	s.Gateway = &gateway.Gateway{
+		Config: func() config.Host { return cfg }, Dialer: dial, Token: "api-test", TLSConfig: &tls.Config{RootCAs: roots},
+		Key:          func() (string, error) { return "shared-test", nil },
+		ResponsesKey: func() (string, error) { return "responses-test", nil },
+		AnthropicKey: func() (string, error) { return "anthropic-test", nil },
+	}
+	for _, protocol := range []string{"responses", "anthropic"} {
+		w := callAdmin(s, "GET", "/models?protocol="+protocol, "", "admin-secret", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "native-model") {
+			t.Fatalf("%s model check failed: %d %s", protocol, w.Code, w.Body.String())
+		}
+	}
+	if w := callAdmin(s, "GET", "/models?protocol=https://evil.invalid", "", "admin-secret", ""); w.Code != 400 {
+		t.Fatal("arbitrary model target accepted")
+	}
+	if dial.calls.Load() != 2 {
+		t.Fatal("unexpected native model dials", dial.calls.Load())
+	}
+}

@@ -43,3 +43,20 @@ func TestPauseLabelAndDisconnectedActions(t *testing.T) {
 		}
 	}
 }
+
+func TestCellularUplinkIsReadyWithoutFabricatingWiFi(t *testing.T) {
+	var s Snapshot
+	if err := json.Unmarshal([]byte(`{"connection":{"connected":true,"paired":true,"port":"COM4","link":{"session":9}},"device":{"session":9,"network":{"connected":true,"active_uplink":"cellular","wifi_connected":false,"address":"10.0.0.2","cellular":{"phase":"ip_ready","effective_transport":"uart_ppp","downgrade_reason":"usb host unavailable"}},"memory":{}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	s.SampledAt = time.Now()
+	if status := s.Status(); status != "已就绪" {
+		t.Fatalf("cellular uplink was not ready: %s", status)
+	}
+	text := s.Summary()
+	for _, expected := range []string{"上行：4G 蜂窝网络", "Wi-Fi：未连接", "4G 状态：ip_ready", "4G 降级原因：usb host unavailable", "10.0.0.2"} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("cellular telemetry missing %q: %s", expected, text)
+		}
+	}
+}

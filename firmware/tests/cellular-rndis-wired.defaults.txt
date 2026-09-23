@@ -1,0 +1,4 @@
+# Synthetic compile fixture only. GPIO 21 is not a claim about production VBUS wiring.
+CONFIG_U2_CELLULAR_USB_HOST_WIRED=y
+CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO=21
+CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_LEVEL=1
