@@ -36,6 +36,6 @@
 - TLS 和上游凭据归电脑，Wi-Fi 凭据归设备配置；日志默认不记录正文和秘密。
 - `/jobs` 没有别名，采用 `/v1/fine_tuning/jobs`。
 - 流中途失败终止连接，不伪造正常结束事件；写操作不自动重试。
-- DeepSeek Harness 的搜索和网页读取不在四类模型 API 内，目前不支持电脑离线经 ESP32 执行这两项。
+- DeepSeek Harness 通过上游原生模型协议提供的搜索能力可经 ESP32 透传；客户端插件自行发出的任意网页读取不在网关范围内。
 
 更细的字节格式见[协议](implementation/protocol.md)，配置事务与状态目录见[管理接口](implementation/management-api.md)。

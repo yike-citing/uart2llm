@@ -3,7 +3,7 @@ from pathlib import Path
 import os
 
 ROOT = Path(__file__).resolve().parent.parent
-ROOT_FILES = {'README.md', 'LICENSE', 'THIRD_PARTY.md', 'CHANGELOG.md',
+ROOT_FILES = {'README.md', 'LICENSE', 'THIRD_PARTY.md',
               'CONTRIBUTING.md', 'SECURITY.md', 'go.mod', 'go.sum', '.gitignore', '.gitattributes'}
 GROUPS = {'cmd', 'internal', 'firmware', 'web', 'native', 'integrations', 'scripts', 'packaging', 'docs', '.github'}
 SUFFIXES = {'.go','.py','.ps1','.mjs','.json','.ts','.tsx','.css','.html','.h','.cpp','.c',

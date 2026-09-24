@@ -117,7 +117,7 @@ uart2llm 的通道选择不是随意的，而是针对内网开发机的一个�
 
 一个 OpenAI 地址和当前密钥同时服务 Chat Completions、Responses、模型、文件与微调任务接口；Agent 按请求资源路径自动选择原生上游路径。Anthropic Messages、模型与文件白名单路由保持独立配置，可共享当前 OpenAI 密钥或使用专用密钥。
 
-Agent 按原协议透传请求、原生错误与 SSE 事件，不在协议间转换，也不虚构上游能力。能力发现只使用不生成内容的 `OPTIONS`，并结合真实客户端请求的结果；“已通告”不等于生成接口“已验证”。某项路由已实现不等于每个供应商都支持该资源；模型列表、文件、compact、token count 或搜索等能力仍以上游实际响应为准。当前设计见[统一 OpenAI 规格](docs/implementation/spec-unified-openai.md)。
+Agent 按原协议透传请求、原生错误与 SSE 事件，不在协议间转换，也不虚构上游能力。能力发现只使用不生成内容的 `OPTIONS`，并结合真实客户端请求的结果；“已通告”不等于生成接口“已验证”。某项路由已实现不等于每个供应商都支持该资源；模型列表、文件、compact、token count 或搜索等能力仍以上游实际响应为准。实现边界见[架构说明](docs/ARCHITECTURE.md)。
 
 ### 5. 密钥分层：配对凭据、上游 key、本地 token 各归其位
 
@@ -315,7 +315,7 @@ API defaults to http://localhost:8765/v1; management to http://localhost:8766.
 | Harness `web_fetch` | 现有插件使用电脑 HTTP，ESP32 通道未提供 |
 | Harness 页面交互与其他预设 | 后台认证接口已验证；浏览器完整交互及 PTC/minimal/cordis 预设尚未验收 |
 | 全部上游 API 语义 | 上游各异；已观测到 DeepSeek 部分文件与微调操作返回 404 |
-| Responses / Anthropic 完整客户端矩阵 | 原生路由已实现，实际 Codex、Harness 与上游能力验收仍按[实现规格](docs/implementation/spec-native-protocols.md)进行，未完成项不报告为通过 |
+| Responses / Anthropic 完整客户端矩阵 | 原生路由已实现；Codex、Harness 与上游能力的当前验收边界见[验证状态](docs/VALIDATION.md) |
 | 电脑物理无其他网络出口 | 独立物理隔离验收未完成 |
 | 24 小时四路混合负载 | 未完成 |
 | 拔线、物理掉电、升级掉电恢复 | 完整矩阵未完成 |

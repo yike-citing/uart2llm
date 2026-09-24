@@ -1,4 +1,4 @@
-# v0.2.0-preview.2 · Windows Agent + ESP32 完整离线包
+# Windows Agent + ESP32 完整离线包
 
 **首次使用推荐下载 Assets 中的 `uart2llm-windows-x64-offline.zip`。** 解压即可得到 Agent EXE、两种 ESP32-S3 固件、配对和烧录工具、本文说明与校验清单。不需要下载 Source code，不需要克隆仓库，也不需要安装开发环境。
 
@@ -90,6 +90,6 @@ C:/uart2llm-tools/tools/esptool.exe --chip esp32s3 --port COMx write-flash --fla
 
 ## 当前发布边界
 
-这是 **pre-release**，不是全功能验收完成的稳定版。当前支持四类 OpenAI 兼容 API；Responses API 仍是后续计划。Harness 独立联网搜索、网页读取和完整离线/24 小时验收尚未完成；详情见仓库验证文档。
+这是预览版，不代表全功能验收完成。Agent 提供 OpenAI Chat Completions、Responses 和 Anthropic 原生路由；每项资源能否调用仍取决于所选上游。4G 实机、GPIO UART、物理隔离和 24 小时负载验收尚未完成；详情见[验证状态](https://github.com/yike-citing/uart2llm/blob/main/docs/VALIDATION.md)。
 
 GitHub Actions 编译与自动化测试不能替代目标板接线、掉电与持续负载验证。EXE 当前未作 Authenticode 代码签名；安全软件处理取决于设备策略，不承诺免告警。

@@ -22,7 +22,7 @@
 go test ./...
 go vet ./...
 New-Item -ItemType Directory -Force dist | Out-Null
-go build -trimpath -ldflags "-s -w -X main.version=0.2.0-dev" -o dist/uart2llm.exe ./cmd/uart2llm
+go build -trimpath -o dist/uart2llm.exe ./cmd/uart2llm
 go build -trimpath -o dist/test-upstream.exe ./cmd/test-upstream
 go build -trimpath -o dist/link-bench.exe ./cmd/link-bench
 go build -trimpath -o dist/link-recovery.exe ./cmd/link-recovery
@@ -32,7 +32,7 @@ go build -trimpath -o dist/link-recovery.exe ./cmd/link-recovery
 
 ## 原生 GUI
 
-日常使用的单 EXE Agent 已内置 Web 管理与托盘，无需构建原生 GUI。构建完 Web 后，执行 `./scripts/build-agent.ps1 -Version 0.2.0-preview.1`，产物在 `dist/release`。双击自动启动并打开管理页；显式参数保留 CLI 用法。许可证通过 `licenses` 命令可从 EXE 内读取。
+日常使用的单 EXE Agent 已内置 Web 管理与托盘，无需构建原生 GUI。构建完 Web 后，执行 `./scripts/build-agent.ps1 -Version 0.2.0-dev`，产物在 `dist/release`。双击自动启动并打开管理页；显式参数保留 CLI 用法。许可证通过 `licenses` 命令可从 EXE 内读取。
 
 以下 wxWidgets 界面作为可选组件继续保留：
 
@@ -99,7 +99,7 @@ python firmware/tests/cellular_header_constraints_test.py
 
 要同时携带 USB 验证固件，先构建两种目标，再传 `-IncludeUSBValidation`。打包需要所有指定产物齐全，不包含每设备的配对文件。公开打包脚本携带公共文档，不收集本机硬件测试记录。
 
-esptool 以独立工具形式分发；对应源码、入口脚本、构建方法和许可证都要保留，见 [第三方说明](../THIRD_PARTY.md)。此仓库尚未配置代码签名或公开下载地址。
+esptool 以独立工具形式分发；对应源码、入口脚本、构建方法和许可证都要保留，见 [第三方说明](../THIRD_PARTY.md)。当前发行物未配置代码签名；下载地址见 [GitHub Releases](https://github.com/yike-citing/uart2llm/releases)。
 
 ## 不需要硬件的检查
 
@@ -113,7 +113,7 @@ python -m unittest discover -s scripts -p "*test*.py"
 python scripts/check-source.py
 ```
 
-离线 Python 单测需要 `esp-idf-nvs-partition-gen==0.3.0` 和 `websocket-client==1.9.0`。实时串口测试另需 pyserial，Harness 图片阶段另需 Pillow；以脚本帮助和 `packaging/offline-tools-requirements.txt` 为准。Harness 安装器测试需要本机安装 Harness，不能用未安装环境的跳过代替该项通过。
+离线 Python 单测需要 `esp-idf-nvs-partition-gen==0.3.0`；以 `packaging/offline-tools-requirements.txt` 为准。可选 Harness 安装器测试需要本机安装 Harness，未安装时跳过不代表集成验收通过。
 
 生成源码归档：`python scripts/source-archive.py --output ../uart2llm-source.zip`。它按源码目录和文件类型清单归档，排除生成资产、缓存、设备凭据和原始测试输出；目标文件已存在时拒绝覆盖。
 

@@ -34,12 +34,6 @@ if ($IncludeUSBValidation) {
     Copy-Required (Join-Path $projectRoot "firmware/build-usb/$name") "firmware-usb-validation/$name"
   }
   Copy-Required (Join-Path $projectRoot 'firmware/sdkconfig.usb-validation') 'firmware-usb-validation/sdkconfig.defaults'
-  Copy-Required (Join-Path $projectRoot 'scripts/hardware-check.py') 'tools/hardware-check.py'
-  Copy-Required (Join-Path $projectRoot 'scripts/capture-serial.py') 'tools/capture-serial.py'
-  foreach ($name in @('network-check.py','files-check.py','live-recovery-check.py','hardware_check_support.py','opencode-check.py','opencode_check_test.py','tray-check.py','passwordless-check.py','usb-performance-check.py','link-echo.py','firmware-update-check.py','product-management-check.py')) {
-    Copy-Required (Join-Path $projectRoot "scripts/$name") "tools/$name"
-  }
-
 }
 Copy-Required (Join-Path $projectRoot 'scripts/provision-device.py') 'tools/provision-device.py'
 Copy-Required (Join-Path $projectRoot 'dist/tools/provision-device.exe') 'tools/provision-device.exe'
@@ -56,12 +50,12 @@ Copy-Required (Join-Path $projectRoot 'dist/link-recovery.exe') 'tools/link-reco
 Copy-Required (Join-Path $projectRoot 'cmd/link-bench/README.md') 'tools/link-bench-README.md'
 # Public release documentation is explicit; never collect local test reports.
 foreach ($name in @('README.md','BUILDING.md','GETTING_STARTED.md','ARCHITECTURE.md','VALIDATION.md',
-    'site/index.html','site/style.css','development/2026-09-17-open-source.md',
+    'site/index.html','site/style.css',
     'implementation/protocol.md','implementation/management-api.md','implementation/firmware.md',
-    'implementation/product-ui-design.md','implementation/hardware-acceptance.md')) {
+    'implementation/hardware-acceptance.md')) {
   Copy-Required (Join-Path $projectRoot "docs/$name") "docs/$name"
 }
-foreach ($name in @('LICENSE','THIRD_PARTY.md','CONTRIBUTING.md','SECURITY.md','CHANGELOG.md')) {
+foreach ($name in @('LICENSE','THIRD_PARTY.md','CONTRIBUTING.md','SECURITY.md')) {
   Copy-Required (Join-Path $projectRoot $name) $name
 }
 Copy-Required (Join-Path $projectRoot 'integrations/deepseek-harness/README.md') 'integrations/deepseek-harness/README.md'
