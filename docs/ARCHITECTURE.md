@@ -2,7 +2,7 @@
 
 ## 数据路径
 
-本地 API → Go HTTP 网关 → 电脑 TLS → 串口多路复用 → ESP32 DNS/TCP → Wi-Fi 上游。电脑 TLS 使用串口提供的 `net.Conn`，没有自动改用电脑网卡的回退。设备仅看到加密模型字节流，不解析 prompt、工具参数或 SSE。
+本地 API → Go HTTP/2 + Keep-Alive TLS 网关（突发排队） → 串口多路复用 → ESP32 DNS/TCP（多目标白名单） → Wi-Fi / 4G 上游。电脑 TLS 使用串口提供的 `net.Conn`，没有自动改用电脑网卡的回退。设备仅看到加密模型字节流，不解析 prompt、工具参数或 SSE；开启 Anthropic → OpenAI 桥接时，消息格式与 SSE 流转换均在本机 Go 网关内完成。
 
 管理路径：Web / GUI / CLI / 托盘 → 独立回环管理端口 → 设备管理通道。管理、遥测、日志、OTA 与四条 TCP 通道分别排队；端到端慢消费者通过有界队列触发背压。Security 2 握手和加密 RPC 有独立状态机；串口会话变化使旧连接失效。
 
@@ -11,15 +11,17 @@
 | 路径 | 职责 |
 |---|---|
 | `cmd/uart2llm` | 进程生命周期、CLI、后台和托盘入口 |
-| `internal/gateway` | API 家族白名单、HTTP 转发、流式与统计 |
+| `internal/gateway` | API 家族白名单、HTTP/2 连接池、并发排队、Anthropic→OpenAI 桥接与统计 |
 | `internal/link` | 分帧、确认、去重、流控、多路连接与取消 |
 | `internal/serialport` | Windows COM 实现及平台边界 |
 | `internal/security` | Protocomm Security 2 主机实现及公开合成测试向量 |
-| `internal/device`、`internal/admin` | 设备管理与本地管理 API |
+| `internal/device`、`internal/admin` | 设备多目标白名单同步、设备管理与本地管理 API |
 | `internal/config`、`internal/credentials` | 配置持久化与 Windows 凭据存储 |
+| `internal/presets`、`internal/pricing` | 14 个内置服务商预设、模型元数据推断与 Token 计费引擎 |
+| `internal/sessions`、`internal/inspector` | 只读本机 CLI 会话扫描（脱敏）与 opt-in 内存实时抓包调试器 |
 | `internal/ui`、`internal/tray` | Web 资源嵌入和托盘展示 |
-| `firmware/main` | ESP-IDF UART/USB、Wi-Fi/TCP、管理与维护 |
-| `web/src` | 用户配置表单、恢复逻辑、图形看板 |
+| `firmware/main` | ESP-IDF UART/USB、Wi-Fi/TCP（32 槽位多目标白名单）、管理与维护 |
+| `web/src` | 5 工作区 CC-Switch 控制台（切换台、供应商、用量计费、会话调试、硬件系统） |
 | `native/src` | 原生控件界面，调用同一后台接口 |
 | `integrations/deepseek-harness` | 可选客户端调度；不改变网关容量约束 |
 | `cmd/test-upstream`、`cmd/link-*` | 可控上游和传输验收工具 |

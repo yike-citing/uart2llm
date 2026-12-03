@@ -18,18 +18,15 @@
 | POST /pair | `{username,password}` 完成 Security 2；通过后存入 Windows 凭据存储 |
 | POST /credentials | `{upstream_key,protocol?}` 写入机密，不回显；普通界面使用 `openai` 或 `anthropic`。`chat`、`responses` 保留为兼容别名；统一模式下都写入当前 OpenAI 凭据槽 |
 | GET /models?protocol=NAME | 通过设备查询模型目录；普通界面使用 `openai` 或 `anthropic`。`chat`、`responses` 保留为兼容别名；目录成功不代表生成接口已验证 |
-| GET /providers、PUT /providers | 读取或原子替换最多 8 个非秘密 provider 元数据；GET 同一快照返回 `model_mappings` 和 `revision`。每个 provider 仅增加 `credential_set` 布尔值，不回显密钥。空 `credential_ref` 自动成为 `provider-{id}`；引用必须互不相同且不能别名到程序自身机密槽。PUT 可同时带 `model_mappings` 在同一 CAS 中保存（删除/禁用 provider 时使用），也可带 `revision`，冲突返回 409。 |
-| GET /model-mappings、PUT /model-mappings | 读取或原子替换 downstream → provider/source model 映射。仅启用映射出现在模型目录；请求按映射路由且未匹配返回 `model_not_found`。 |
-| POST /provider-credentials | `{provider_id,key}` 将密钥写入 provider 的 Windows credential reference；响应只返回 saved/provider_id，绝不回显密钥。 |
-| POST /provider-models | `{provider_id,revision?}` 通过 ESP32 隧道读取该已保存 provider 的 `/models`，再以读取前配置版本做 CAS 原子追加默认映射。返回 `providers`（含 `credential_set`）、`model_mappings`、`revision`、`discovered_models`、`added`、`catalog_path`；保留已有别名、禁用项和同源映射。 |
-| GET /catalog?client=codex\|claude | 已发布目录与配置 revision；省略 client 返回所有启用模型，指定 client 按原生协议和声明的目录能力筛选。 |
-| POST /catalog/discover | `{provider_id,revision}` 仅获取候选，返回 `{provider_id,revision,models}`，不修改映射。 |
-| POST /catalog/publish | `{provider_id,revision,models}` 以 CAS 发布选中的候选子集，返回与 GET /providers 一致的完整快照；保留旧别名/停用状态。 |
-| GET /usage/requests、GET /usage/summary | 有界请求账本明细与汇总，支持 `start,end,provider_id,model,client_id,protocol,outcome,group_by,offset,limit`。缺失 usage 的 `tokens` 为 null。 |
-| GET /clients | 已知客户端、检测版本、配置位置和绑定状态，不接受任意路径。 |
-| POST /clients/{client}/plan | `{model,version,revision}` 返回脱敏预览、文件指纹关联的计划与兼容性原因；client 为 codex 或 claude。 |
-| POST /clients/{client}/apply | `{plan_id}` 应用未过期计划；配置 revision 或文件变化返回 409。 |
-| POST /clients/{client}/restore | `{}` 恢复工具拥有字段；外部冲突保持可见，成功后撤销绑定 token。 |
+| GET /providers、PUT /providers | 读取或原子替换最多 64 个非秘密 provider 元数据；GET 同一快照返回 `model_mappings` 和 `revision`。 |
+| GET /presets、POST /providers/import-legacy | 获取 14 个内置服务商预设模板；将旧版单上游配置原子迁移为命名服务商。 |
+| GET /catalog?client=...&switchboard=1 | 已发布目录与配置 revision；`client` 支持 `codex\|claude\|opencode`，加 `switchboard=1` 时返回含协议桥接及推断能力在内的完整切换台目录。 |
+| GET /clients | 已知客户端（Codex、Claude Code、OpenCode）、检测版本、配置位置和绑定状态。 |
+| POST /clients/{client}/plan、apply、switch、restore | `plan`/`apply` 预览与应用配置（支持 `fast_model`、`wire_api`、`switchboard`）；`switch` 原子完成单步预览并应用；`restore` 还原备份并撤销凭据。 |
+| GET /usage/requests、summary、facets、series、sessions、sessions/{id} | 有界请求账本明细、汇总、筛选枚举、时序聚合桶与按 `session_id` 分组的会话时间线（含 TTFT、TPS、工具调用与估算费用）。 |
+| GET、PUT /pricing | 读取内置+自定义模型单价（USD/CNY 每 1M Token）并原子更新覆盖规则。 |
+| GET /local-sessions、GET /local-sessions/{client}/{id} | 只读有界扫描本地 Claude Code / Codex 会话历史并返回自动脱敏的对话内容。 |
+| GET /inspector、/inspector/{id}、POST /inspector/toggle、/clear | 控制按需开启的内存级实时抓包调试器（默认关闭、15 分钟自动过期、100 条环缓冲、32 KiB 截断与凭据脱敏）。 |
 | GET、POST /openai/discovery | GET 读取当前配置版本的有界缓存；POST 使用 `OPTIONS` 请求一次最长 20 秒的刷新。并发刷新可立即返回 `probing`，客户端仅在该状态下有界轮询 GET |
 | POST /openai/migrate | 仅旧版冲突配置可用；`{"source":"openai"}` 或 `{"source":"responses"}` 明确选择现有地址与凭据引用并原子统一 |
 | GET /api-token | 管理员主动请求时读取本地 API token；不返回上游 key |

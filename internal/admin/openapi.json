@@ -31,7 +31,21 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "opencode"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "switchboard",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
               ]
             }
           }
@@ -781,7 +795,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "opencode"
               ]
             }
           }
@@ -881,7 +896,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "opencode"
               ]
             }
           }
@@ -981,7 +997,8 @@
               "type": "string",
               "enum": [
                 "codex",
-                "claude"
+                "claude",
+                "opencode"
               ]
             }
           }
@@ -2081,10 +2098,49 @@
         "summary": "Read bounded counters with optional durable history; provider-reported usage only, missing usage is explicit",
         "operationId": "get_metrics",
         "parameters": [
-          {"name":"period","in":"query","schema":{"type":"string","enum":["live","today","24h","7d","month","custom"]}},
-          {"name":"bucket","in":"query","schema":{"type":"string","enum":["minute","hour","day"]}},
-          {"name":"start","in":"query","schema":{"type":"string","format":"date-time"}},
-          {"name":"end","in":"query","schema":{"type":"string","format":"date-time"}}
+          {
+            "name": "period",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "live",
+                "today",
+                "24h",
+                "7d",
+                "month",
+                "custom"
+              ]
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "minute",
+                "hour",
+                "day"
+              ]
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
         ],
         "security": [
           {
@@ -2204,8 +2260,19 @@
         "summary": "Read the bounded OpenAI path-discovery cache",
         "operationId": "get_openai_discovery",
         "responses": {
-          "200": {"description": "Current public discovery state; no secrets, fingerprints or raw upstream errors", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OpenAIDiscovery"}}}},
-          "401": {"description": "Authentication required"}
+          "200": {
+            "description": "Current public discovery state; no secrets, fingerprints or raw upstream errors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIDiscovery"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
         }
       },
       "post": {
@@ -2213,36 +2280,204 @@
         "description": "Returns HTTP 200 with the completed snapshot. If the same round is active, returns status=probing immediately; if an obsolete round is being cancelled, returns status=busy and coalesces one refresh for the current configuration. Probe results advertise path availability only; verified requires a successfully observed native generation terminal.",
         "operationId": "refresh_openai_discovery",
         "responses": {
-          "200": {"description": "Completed or already-probing discovery snapshot", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OpenAIDiscovery"}}}},
-          "401": {"description": "Authentication required"},
-          "409": {"description": "Firmware maintenance is active"}
+          "200": {
+            "description": "Completed or already-probing discovery snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIDiscovery"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Firmware maintenance is active"
+          }
         }
       }
     },
     "/admin/v1/providers": {
-      "get": {"summary":"List the atomic non-secret provider and mapping snapshot","operationId":"get_providers","responses":{"200":{"description":"Providers include credential_set, protocol, source, local ready metadata and enabled_mapping_count; model_mappings, mode, legacy_providers and revision are one snapshot"}}},
-      "put": {"summary":"Replace provider metadata atomically","description":"Blank credential_ref values receive provider-{id}. Provider credential references must be unique and cannot alias application secret slots. Optional model_mappings is committed in the same revision to support provider deletion or disablement.","operationId":"put_providers","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["providers"],"properties":{"providers":{"type":"array","maxItems":8},"model_mappings":{"type":"array","maxItems":4096},"revision":{"type":"integer"}}}}}},"responses":{"200":{"description":"Updated provider/mapping snapshot with credential_set flags"},"409":{"description":"Revision conflict"}}}
+      "get": {
+        "summary": "List the atomic non-secret provider and mapping snapshot",
+        "operationId": "get_providers",
+        "responses": {
+          "200": {
+            "description": "Providers include credential_set, protocol, source, local ready metadata and enabled_mapping_count; model_mappings, mode, legacy_providers and revision are one snapshot"
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace provider metadata atomically",
+        "description": "Blank credential_ref values receive provider-{id}. Provider credential references must be unique and cannot alias application secret slots. Optional model_mappings is committed in the same revision to support provider deletion or disablement.",
+        "operationId": "put_providers",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "providers"
+                ],
+                "properties": {
+                  "providers": {
+                    "type": "array",
+                    "maxItems": 8
+                  },
+                  "model_mappings": {
+                    "type": "array",
+                    "maxItems": 4096
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated provider/mapping snapshot with credential_set flags"
+          },
+          "409": {
+            "description": "Revision conflict"
+          }
+        }
+      }
     },
     "/admin/v1/model-mappings": {
-      "get": {"summary":"List enabled and disabled downstream model mappings","operationId":"get_model_mappings","responses":{"200":{"description":"Mapping list and config revision"}}},
-      "put": {"summary":"Replace model mappings atomically","operationId":"put_model_mappings","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["model_mappings"],"properties":{"model_mappings":{"type":"array"},"revision":{"type":"integer"}}}}}},"responses":{"200":{"description":"Updated mapping list"},"409":{"description":"Revision conflict"}}}
+      "get": {
+        "summary": "List enabled and disabled downstream model mappings",
+        "operationId": "get_model_mappings",
+        "responses": {
+          "200": {
+            "description": "Mapping list and config revision"
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace model mappings atomically",
+        "operationId": "put_model_mappings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model_mappings"
+                ],
+                "properties": {
+                  "model_mappings": {
+                    "type": "array"
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated mapping list"
+          },
+          "409": {
+            "description": "Revision conflict"
+          }
+        }
+      }
     },
     "/admin/v1/provider-credentials": {
-      "post": {"summary":"Store one provider credential in the OS credential store; the key is never returned","operationId":"set_provider_credential","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["provider_id","key"],"properties":{"provider_id":{"type":"string"},"key":{"type":"string","writeOnly":true}}}}}},"responses":{"200":{"description":"Credential saved; returns saved, provider_id and updated revision"},"400":{"description":"Unknown provider or invalid credential"}}}
+      "post": {
+        "summary": "Store one provider credential in the OS credential store; the key is never returned",
+        "operationId": "set_provider_credential",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "provider_id",
+                  "key"
+                ],
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string",
+                    "writeOnly": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Credential saved; returns saved, provider_id and updated revision"
+          },
+          "400": {
+            "description": "Unknown provider or invalid credential"
+          }
+        }
+      }
     },
     "/admin/v1/provider-models": {
       "post": {
         "summary": "Fetch one saved provider catalog through the ESP32 tunnel and add default mappings",
         "description": "Uses the provider base URL, native protocol authentication (OpenAI Bearer or Anthropic x-api-key plus anthropic-version), isolated credential reference, headers, TLS validation, cancellation and shared four-slot admission. The response is bounded to 1 MiB/4096 models and 20 seconds; Anthropic pagination is fetched atomically and a failed page commits no mappings. A root OpenAI base tries /models and may retry safe GET /v1/models only after an explicit 404. Existing aliases, disabled rows and source mappings are preserved. The merge commits only if the config revision captured before fetch is unchanged.",
         "operationId": "refresh_provider_models",
-        "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":false,"required":["provider_id"],"properties":{"provider_id":{"type":"string"},"revision":{"type":"integer","minimum":0}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "provider_id"
+                ],
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description":"Atomic provider snapshot with providers/credential_set, model_mappings, revision, discovered_models, added and catalog_path"},
-          "400": {"description":"Provider or credential is not configured"},
-          "409": {"description":"Configuration revision changed before the atomic merge"},
-          "502": {"description":"Upstream catalog failed or returned an invalid/bounded response"},
-          "503": {"description":"Gateway paused, at capacity or unavailable"},
-          "504": {"description":"Bounded provider catalog request timed out"}
+          "200": {
+            "description": "Atomic provider snapshot with providers/credential_set, model_mappings, revision, discovered_models, added and catalog_path"
+          },
+          "400": {
+            "description": "Provider or credential is not configured"
+          },
+          "409": {
+            "description": "Configuration revision changed before the atomic merge"
+          },
+          "502": {
+            "description": "Upstream catalog failed or returned an invalid/bounded response"
+          },
+          "503": {
+            "description": "Gateway paused, at capacity or unavailable"
+          },
+          "504": {
+            "description": "Bounded provider catalog request timed out"
+          }
         }
       }
     },
@@ -2250,12 +2485,1287 @@
       "post": {
         "summary": "Resolve a conflicting legacy split OpenAI configuration",
         "operationId": "migrate_openai",
-        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "enum": ["openai", "responses"]}}}}}},
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "openai",
+                      "responses"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {"description": "Migration committed using the selected existing base and its effective existing credential slot; includes affects_anthropic_shared"},
-          "400": {"description": "Invalid source, missing selected credential, or already unified"},
-          "401": {"description": "Authentication required"},
-          "409": {"description": "Another management mutation is in progress"}
+          "200": {
+            "description": "Migration committed using the selected existing base and its effective existing credential slot; includes affects_anthropic_shared"
+          },
+          "400": {
+            "description": "Invalid source, missing selected credential, or already unified"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "409": {
+            "description": "Another management mutation is in progress"
+          }
+        }
+      }
+    },
+    "/admin/v1/clients/{client}/switch": {
+      "post": {
+        "summary": "One-click preview + apply client configuration",
+        "operationId": "Switch_client_configuration",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude",
+                "opencode"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientSwitchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/presets": {
+      "get": {
+        "summary": "List built-in provider presets",
+        "operationId": "List_provider_presets",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Presets list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/providers/import-legacy": {
+      "post": {
+        "summary": "Import legacy single-upstream endpoints into named providers",
+        "operationId": "Import_legacy_providers",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenericObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Imported snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/pricing": {
+      "get": {
+        "summary": "Get pricing catalog and user overrides",
+        "operationId": "Get_pricing",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pricing catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace user pricing overrides",
+        "operationId": "Put_pricing",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenericObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated pricing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/facets": {
+      "get": {
+        "summary": "Get distinct filter facets from retained usage records",
+        "operationId": "Get_usage_facets",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Usage facets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/series": {
+      "get": {
+        "summary": "Get chronological usage and cost series buckets",
+        "operationId": "Get_usage_series",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Usage series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/sessions": {
+      "get": {
+        "summary": "List grouped gateway sessions",
+        "operationId": "List_usage_sessions",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gateway sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/sessions/{id}": {
+      "get": {
+        "summary": "Get turns for a gateway session",
+        "operationId": "Get_usage_session_detail",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/local-sessions": {
+      "get": {
+        "summary": "Scan local Claude Code and Codex JSONL session metadata read-only",
+        "operationId": "List_local_sessions",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Local CLI sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/local-sessions/{client}/{id}": {
+      "get": {
+        "summary": "Read redacted transcript for one local CLI session",
+        "operationId": "Get_local_session_detail",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "claude",
+                "codex"
+              ]
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Local session transcript",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/inspector": {
+      "get": {
+        "summary": "List opt-in in-memory live HTTP captures",
+        "operationId": "List_inspector_entries",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspector entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/inspector/{id}": {
+      "get": {
+        "summary": "Inspect redacted headers and preview body of one capture",
+        "operationId": "Get_inspector_entry",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspector entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/inspector/toggle": {
+      "post": {
+        "summary": "Enable or disable auto-expiring live request inspector",
+        "operationId": "Toggle_inspector",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenericObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inspector status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/inspector/clear": {
+      "post": {
+        "summary": "Clear in-memory live inspector ring buffer",
+        "operationId": "Clear_inspector",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenericObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Inspector status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error 400",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error 401",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error 403",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error 409",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Error 503",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -2455,7 +3965,7 @@
           },
           "models": {
             "type": "array",
-                "maxItems": 4096,
+            "maxItems": 4096,
             "items": {
               "type": "string",
               "minLength": 1,
@@ -2767,7 +4277,9 @@
             "type": "object",
             "nullable": true,
             "allOf": [
-              {"$ref": "#/components/schemas/LedgerTokens"}
+              {
+                "$ref": "#/components/schemas/LedgerTokens"
+              }
             ]
           },
           "error_code": {
@@ -2895,7 +4407,9 @@
             "type": "object",
             "nullable": true,
             "allOf": [
-              {"$ref": "#/components/schemas/ClientBinding"}
+              {
+                "$ref": "#/components/schemas/ClientBinding"
+              }
             ]
           }
         },
@@ -2934,6 +4448,19 @@
           "revision": {
             "type": "integer",
             "minimum": 0
+          },
+          "fast_model": {
+            "type": "string"
+          },
+          "wire_api": {
+            "type": "string",
+            "enum": [
+              "responses",
+              "chat"
+            ]
+          },
+          "switchboard": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -3042,113 +4569,433 @@
       },
       "OpenAIDiscovery": {
         "type": "object",
-        "required": ["status", "config_revision", "chat", "responses"],
+        "required": [
+          "status",
+          "config_revision",
+          "chat",
+          "responses"
+        ],
         "properties": {
-          "status": {"$ref": "#/components/schemas/DiscoveryStatus"},
-          "checked_at": {"type": "string", "format": "date-time"},
-          "expires_at": {"type": "string", "format": "date-time"},
-          "config_revision": {"type": "integer", "format": "int64", "minimum": 0, "description": "Public host configuration revision used for this snapshot; never a credential fingerprint"},
-          "chat": {"$ref": "#/components/schemas/DiscoveryFamily"},
-          "responses": {"$ref": "#/components/schemas/DiscoveryFamily"}
+          "status": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "config_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Public host configuration revision used for this snapshot; never a credential fingerprint"
+          },
+          "chat": {
+            "$ref": "#/components/schemas/DiscoveryFamily"
+          },
+          "responses": {
+            "$ref": "#/components/schemas/DiscoveryFamily"
+          }
         }
       },
       "DiscoveryFamily": {
         "type": "object",
-        "required": ["status", "selected", "selected_path", "configured_path", "alternate_path", "advertised", "verified", "candidates"],
+        "required": [
+          "status",
+          "selected",
+          "selected_path",
+          "configured_path",
+          "alternate_path",
+          "advertised",
+          "verified",
+          "candidates"
+        ],
         "properties": {
-          "status": {"$ref": "#/components/schemas/DiscoveryStatus"},
-          "selected": {"type": "string", "enum": ["configured", "alternate"]},
-          "selected_path": {"type": "string"},
-          "configured_path": {"type": "string"},
-          "alternate_path": {"type": "string"},
-          "advertised": {"type": "boolean", "description": "OPTIONS advertised POST for the selected path; this is not verified generation support"},
-          "verified": {"type": "boolean", "description": "A native generation completed with a recognized successful terminal"},
-          "candidates": {"type": "array", "maxItems": 2, "items": {"$ref": "#/components/schemas/DiscoveryCandidate"}}
+          "status": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          },
+          "selected": {
+            "type": "string",
+            "enum": [
+              "configured",
+              "alternate"
+            ]
+          },
+          "selected_path": {
+            "type": "string"
+          },
+          "configured_path": {
+            "type": "string"
+          },
+          "alternate_path": {
+            "type": "string"
+          },
+          "advertised": {
+            "type": "boolean",
+            "description": "OPTIONS advertised POST for the selected path; this is not verified generation support"
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "A native generation completed with a recognized successful terminal"
+          },
+          "candidates": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/DiscoveryCandidate"
+            }
+          }
         }
       },
       "DiscoveryCandidate": {
         "type": "object",
-        "required": ["kind", "path", "status"],
+        "required": [
+          "kind",
+          "path",
+          "status"
+        ],
         "properties": {
-          "kind": {"type": "string", "enum": ["configured", "alternate"]},
-          "path": {"type": "string"},
-          "status": {"$ref": "#/components/schemas/DiscoveryStatus"},
-          "http_status": {"type": "integer", "minimum": 100, "maximum": 599}
+          "kind": {
+            "type": "string",
+            "enum": [
+              "configured",
+              "alternate"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DiscoveryStatus"
+          },
+          "http_status": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 599
+          }
         }
       },
       "DiscoveryStatus": {
         "type": "string",
-        "enum": ["idle", "probing", "legacy", "not_configured", "advertised", "verified", "ambiguous", "auth", "network", "unsupported", "rate_limited", "upstream_error", "unknown", "busy", "paused"]
+        "enum": [
+          "idle",
+          "probing",
+          "legacy",
+          "not_configured",
+          "advertised",
+          "verified",
+          "ambiguous",
+          "auth",
+          "network",
+          "unsupported",
+          "rate_limited",
+          "upstream_error",
+          "unknown",
+          "busy",
+          "paused"
+        ]
       },
       "Statistics": {
         "type": "object",
-        "required": ["since", "requests", "completed", "succeeded", "failed", "outcome_unknown", "cancelled", "rejected", "chat_requests", "usage_reported", "usage_missing", "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "request_bytes", "response_bytes", "average_duration_ms", "average_first_byte_ms", "requests_last_60s", "last_status", "last_model", "active", "paused", "protocols"],
+        "required": [
+          "since",
+          "requests",
+          "completed",
+          "succeeded",
+          "failed",
+          "outcome_unknown",
+          "cancelled",
+          "rejected",
+          "chat_requests",
+          "usage_reported",
+          "usage_missing",
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens",
+          "cached_tokens",
+          "request_bytes",
+          "response_bytes",
+          "average_duration_ms",
+          "average_first_byte_ms",
+          "requests_last_60s",
+          "last_status",
+          "last_model",
+          "active",
+          "paused",
+          "protocols"
+        ],
         "properties": {
-          "since": {"type": "string", "format": "date-time"},
-          "requests": {"type": "integer", "minimum": 0},
-          "completed": {"type": "integer", "minimum": 0},
-          "succeeded": {"type": "integer", "minimum": 0},
-          "failed": {"type": "integer", "minimum": 0},
-          "outcome_unknown": {"type": "integer", "minimum": 0},
-          "cancelled": {"type": "integer", "minimum": 0},
-          "rejected": {"type": "integer", "minimum": 0},
-          "chat_requests": {"type": "integer", "minimum": 0},
-          "usage_reported": {"type": "integer", "minimum": 0},
-          "usage_missing": {"type": "integer", "minimum": 0},
-          "prompt_tokens": {"type": "integer", "minimum": 0},
-          "completion_tokens": {"type": "integer", "minimum": 0},
-          "total_tokens": {"type": "integer", "minimum": 0},
-          "cached_tokens": {"type": "integer", "minimum": 0},
-          "request_bytes": {"type": "integer", "minimum": 0},
-          "response_bytes": {"type": "integer", "minimum": 0},
-          "average_duration_ms": {"type": "number", "minimum": 0},
-          "average_first_byte_ms": {"type": "number", "minimum": 0},
-          "requests_last_60s": {"type": "integer", "minimum": 0},
-          "last_status": {"type": "integer", "minimum": 0},
-          "last_model": {"type": "string"},
-          "active": {"type": "integer", "minimum": 0},
-          "paused": {"type": "boolean"},
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcome_unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chat_requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_reported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prompt_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "request_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "response_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "average_duration_ms": {
+            "type": "number",
+            "minimum": 0
+          },
+          "average_first_byte_ms": {
+            "type": "number",
+            "minimum": 0
+          },
+          "requests_last_60s": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_status": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_model": {
+            "type": "string"
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean"
+          },
           "protocols": {
             "type": "object",
-            "required": ["chat", "responses", "anthropic"],
+            "required": [
+              "chat",
+              "responses",
+              "anthropic"
+            ],
             "additionalProperties": false,
             "properties": {
-              "chat": {"$ref": "#/components/schemas/ProtocolStatistics"},
-              "responses": {"$ref": "#/components/schemas/ProtocolStatistics"},
-              "anthropic": {"$ref": "#/components/schemas/ProtocolStatistics"}
+              "chat": {
+                "$ref": "#/components/schemas/ProtocolStatistics"
+              },
+              "responses": {
+                "$ref": "#/components/schemas/ProtocolStatistics"
+              },
+              "anthropic": {
+                "$ref": "#/components/schemas/ProtocolStatistics"
+              }
             }
           }
         }
       },
       "ProtocolStatistics": {
         "type": "object",
-        "required": ["requests", "completed", "succeeded", "failed", "outcome_unknown", "cancelled", "rejected", "generations", "usage_reported", "usage_missing", "input_tokens", "fresh_input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "request_bytes", "response_bytes", "stream_errors", "stream_incomplete", "terminal_unobserved", "last_status", "last_model"],
+        "required": [
+          "requests",
+          "completed",
+          "succeeded",
+          "failed",
+          "outcome_unknown",
+          "cancelled",
+          "rejected",
+          "generations",
+          "usage_reported",
+          "usage_missing",
+          "input_tokens",
+          "fresh_input_tokens",
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "output_tokens",
+          "reasoning_tokens",
+          "total_tokens",
+          "request_bytes",
+          "response_bytes",
+          "stream_errors",
+          "stream_incomplete",
+          "terminal_unobserved",
+          "last_status",
+          "last_model"
+        ],
         "properties": {
-          "requests": {"type": "integer", "minimum": 0},
-          "completed": {"type": "integer", "minimum": 0},
-          "succeeded": {"type": "integer", "minimum": 0},
-          "failed": {"type": "integer", "minimum": 0},
-          "outcome_unknown": {"type": "integer", "minimum": 0},
-          "cancelled": {"type": "integer", "minimum": 0},
-          "rejected": {"type": "integer", "minimum": 0},
-          "generations": {"type": "integer", "minimum": 0},
-          "usage_reported": {"type": "integer", "minimum": 0},
-          "usage_missing": {"type": "integer", "minimum": 0},
-          "input_tokens": {"type": "integer", "minimum": 0},
-          "fresh_input_tokens": {"type": "integer", "minimum": 0},
-          "cache_read_tokens": {"type": "integer", "minimum": 0},
-          "cache_write_tokens": {"type": "integer", "minimum": 0},
-          "output_tokens": {"type": "integer", "minimum": 0},
-          "reasoning_tokens": {"type": "integer", "minimum": 0},
-          "total_tokens": {"type": "integer", "minimum": 0},
-          "request_bytes": {"type": "integer", "minimum": 0},
-          "response_bytes": {"type": "integer", "minimum": 0},
-          "stream_errors": {"type": "integer", "minimum": 0},
-          "stream_incomplete": {"type": "integer", "minimum": 0},
-          "terminal_unobserved": {"type": "integer", "minimum": 0},
-          "last_status": {"type": "integer", "minimum": 0},
-          "last_model": {"type": "string"}
+          "requests": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcome_unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_reported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "input_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fresh_input_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cache_read_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cache_write_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reasoning_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "request_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "response_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stream_errors": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stream_incomplete": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "terminal_unobserved": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_status": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_model": {
+            "type": "string"
+          }
         }
+      },
+      "ClientSwitchRequest": {
+        "type": "object",
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "fast_model": {
+            "type": "string"
+          },
+          "wire_api": {
+            "type": "string",
+            "enum": [
+              "responses",
+              "chat"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "GenericObject": {
+        "type": "object"
       }
     },
     "securitySchemes": {

@@ -1420,7 +1420,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			ae := s.Device.AutoPair(ctx)
 			if ae != nil && !errors.Is(ae, credentials.ErrNotFound) {
-				s.Log("warning", "automatic pairing failed; reconnect and check device credentials")
+				s.Log("warning", "automatic pairing failed; re-opening serial link for manual pairing")
+				_ = s.Device.Connect(ctx, in.Port, in.Baud, in.FlowControl)
 			}
 			result = s.Device.Status()
 			if result.(map[string]any)["connected"] == true {

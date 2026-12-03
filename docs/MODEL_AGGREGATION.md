@@ -1,34 +1,27 @@
 # 模型聚合、客户端配置与请求账本
 
-管理页支持“保存服务商 → 获取候选 → 勾选发布 → 配置客户端 → 查看请求统计”的流程。新能力的自动化验证使用临时配置目录、内存凭据和本地 TLS 上游，真实客户端与 ESP32 验收范围见[验证记录](implementation/model-aggregation-p0-verification.md)。
+管理页提供 CC-Switch 风格工作台，支持“预设快速添加 / 迁移旧配置 → 拉取或选择发布模型 → 一键 Live Switch（Claude Code / Codex / OpenCode）→ 用量计费、会话与抓包分析”的完整流程。
 
-## 发布与编辑模型
+## 预设、发布与协议桥接
 
-在服务设置保存服务商地址、原生协议与凭据，再点击“获取模型候选”。获取不会发布模型；勾选需要的候选后点击“发布勾选模型”。已有别名和停用状态保留，也可以手动添加映射。
+可通过 14 个内置服务商预设（DeepSeek、Anthropic、OpenAI、OpenRouter、SiliconFlow、百炼/DashScope、智谱 GLM、Moonshot Kimi、火山方舟、MiniMax、自定义等）或旧版迁移端点快速添加最多 64 个命名服务商。发布模型或生成 Switchboard 目录时会自动推断上下文窗口、最大输出与支持接口（`inferred`），无需手工逐条填写。
 
-公开模型名是客户端请求中的 `model`。每条映射有持久化 ID，重命名公开模型时保留身份；更换服务商或源模型需删除后新增。空目录、停用或未匹配模型不会回退到旧上游。显示排序不参与自动重试、负载均衡或故障转移。
+- **Anthropic → OpenAI 协议桥接**：当 Claude Code 或 `/anthropic/v1/messages` 调用映射到 OpenAI 原生服务商的模型（如 `deepseek-chat`）时，网关自动将 Messages JSON 与 SSE 流式响应双向转换为 OpenAI Chat Completions，并支持 `/messages/count_tokens` 估算。
+- **Codex 双模式与切换台目录**：支持 `wire_api = "responses"` 与 `"chat"` 自动识别及切换，并为 OpenAI 映射合成安全的 `uart2llm-models.json` 目录。
 
-展开“模型能力与客户端目录”填写能力声明。Codex 目录要求原生 OpenAI Responses、有效上下文窗口和最大输出；填写声明不代表上游已通过真实调用验证。Claude 目录只列出原生 Anthropic 映射，不进行协议转换。
+## 一键切换 (Live Switch)、预览与恢复
 
-## 预览、应用与恢复
+在切换台选择主模型（以及 Claude/OpenCode 的快速模型或 Codex 的 `wire_api`）后，既可直接点击 **一键切换 (`POST /clients/{client}/switch`)**，也可先预览 Diff 计划再应用。适配器会针对未知/空 CLI 版本给出非阻断式提醒，并自动创建缺失的用户配置目录（如 `~/.config/opencode`），同时继续使用独立本地绑定 token 与可恢复备份机制。
 
-在客户端接入页检测 Codex 或 Claude Code，选择已发布的兼容模型、核对本机版本并生成脱敏预览。当前适配器只允许明确的 schema 测试版本标签：Codex `0.159.0`、Claude Code `2.1.243`。这些标签对应合成测试，尚不代表真实客户端兼容性已验收；其他版本会拒绝应用，不应把本机版本改填为测试标签以绕过检查。
+- **Codex**：写入 `~/.codex/config.toml` 与 `uart2llm-models.json`（2 个托管文件）。
+- **Claude Code**：写入 `~/.claude/settings.json`（含 `modelPicker` 与 Haiku/Sonnet/Opus/Fast 别名）。
+- **OpenCode**：写入 `~/.config/opencode/opencode.json`（含 `model`、`small_model` 与 `provider.uart2llm`）。
 
-计划有效期为 5 分钟，最多保留 16 个。应用前校验配置版本与文件指纹；改变模型、客户端版本、服务商配置或客户端文件后需要重新预览。
+## 用量计费、会话日志与实时调试
 
-Codex 修改用户级 `config.toml` 中的专用 `uart2llm` provider、默认模型与目录路径，并写入自己的 `uart2llm-models.json`。Claude 修改用户级 `settings.json` 的本地地址、认证、默认模型与模型选择项。客户端配置写入独立的本地绑定 token；上游密钥不复制到客户端文件，原有官方登录、MCP 和权限配置不属于修改范围。
-
-应用后完全退出并重启客户端及后台 app-server。更高优先级的项目、profile、托管配置或命令行参数可能覆盖用户级设置，需检查客户端实际生效配置。
-
-“恢复接入前配置”撤回工具拥有的字段，保留后续无关修改。外部修改了拥有字段时会报告冲突并保留必要凭据。文件逐个原子替换，整组操作并非原子事务；部分写入、意外中断或撤销失败会留下可重试恢复的操作记录。请求超时只表示界面停止等待，须重新检测状态，不代表服务端取消或自动回滚。
-
-## 请求统计
-
-请求统计页按完成时间筛选，可选服务商、公开模型、客户端、协议和结果，支持分组汇总和每页 50 条的明细。API 单页上限 100 条；时间区间包含开始、不包含结束，单次范围最多 31 天。
-
-账本记录客户端、服务商、映射 ID、公开/源/响应模型、配置版本、结果及实际报告的 Token。未知用量显示为缺失，区别于上游明确报告的零值。成功率以已知成功与失败为分母，未知、取消、拒绝单独展示。旧全局 API token 的归属为 `legacy`，独立绑定归属为 `codex` 或 `claude`。
-
-记录从新版本启用后开始，最多保留 20,000 条、31 天，快照文件最多 32 MiB。界面展示截断、丢弃和持久化异常；旧累计总览继续保留，不补造历史请求归属。账本不保存正文、请求头、查询参数或密钥，也不包含费用计价。
+- **计费引擎与多维分析**：保留请求记录同时记录 `session_id`、`ttft_ms`、`tps`、`tool_calls`、`message_turns`、`bridged` 与按 1M Token 单价估算的 `cost_micros`/`currency`（支持 USD/CNY 自定义覆盖），并提供 `/usage/facets`、`/usage/series` 与 `/usage/sessions`。
+- **只读本机 CLI 历史**：安全扫描 `~/.claude/projects` 与 `~/.codex/sessions` 中的 JSONL 记录，拒绝符号链接、限制单文件体积并自动脱敏 `sk-*` 与 Bearer 凭据。
+- **实时抓包调试 (Live Inspector)**：默认关闭、仅存内存环形缓冲区（100 条、单条正文上限 32 KiB、默认 15 分钟自动过期），所有敏感请求头/密钥自动替换为 `[REDACTED]`。
 
 配置目录下的 `usage.json` 为账本，`clients/` 保存绑定日志及恢复备份。日志不保存原始 token，但私有备份包含原客户端文件，可能含原有机密；不应纳入公开源码或发行包。损坏状态文件不会被静默重置，启动会返回可见错误。
 
