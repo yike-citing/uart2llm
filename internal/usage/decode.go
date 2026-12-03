@@ -16,6 +16,8 @@ var recordFields = []string{
 	"provider_name", "client_id", "protocol", "endpoint", "mapping_id",
 	"public_model", "source_model", "response_model", "outcome", "http_status",
 	"streaming", "duration_ms", "first_byte_ms", "tokens", "error_code",
+	"session_id", "ttft_ms", "tps", "tool_calls", "message_turns",
+	"bridged", "cost_micros", "currency",
 }
 
 var tokenFields = []string{"input", "fresh_input", "cache_read", "cache_write", "output", "reasoning", "total"}
@@ -25,13 +27,17 @@ var tokenFields = []string{"input", "fresh_input", "cache_read", "cache_write", 
 // null scalar values. Those can change attribution or invent reported usage.
 func decodeRecord(data []byte) (Record, error) {
 	var r Record
-	fields, err := strictObject(data, recordFields, len(recordFields)-1)
+	fields, err := strictObject(data, recordFields, 19)
 	if err != nil {
 		return r, ErrCorrupt
 	}
 	for name, value := range fields {
-		if name != "tokens" && name != "first_byte_ms" && bytes.Equal(value, []byte("null")) {
-			return r, ErrCorrupt
+		switch name {
+		case "tokens", "first_byte_ms", "ttft_ms", "tps", "cost_micros":
+		default:
+			if bytes.Equal(value, []byte("null")) {
+				return r, ErrCorrupt
+			}
 		}
 	}
 	if raw := fields["tokens"]; !bytes.Equal(raw, []byte("null")) {

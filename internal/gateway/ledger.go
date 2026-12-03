@@ -25,6 +25,7 @@ type requestLedger struct {
 	request   requestMetadata
 	mapped    bool
 	forwarded bool
+	toolCalls atomic.Int32
 }
 
 type requestMetadata struct {
@@ -114,8 +115,13 @@ func (l *requestLedger) route(cfg config.Host, selected route, provider config.P
 	l.record.ProviderID = ledgerText(provider.ID, 128)
 	l.record.ProviderName = ledgerText(provider.DisplayName, 512)
 	providers, mappings := configuredProviderMappings(cfg)
-	if _, mapping, ok := config.FindModelMappingForProtocol(providers, mappings, public, mappingProtocol(selected.protocol)); ok {
+	proto := mappingProtocol(selected.protocol)
+	if _, mapping, ok := config.FindModelMappingForProtocol(providers, mappings, public, proto); ok {
 		l.record.MappingID = ledgerText(mapping.ID, 128)
+	} else if selected.protocol == ProtocolAnthropic {
+		if _, mapping, ok := config.FindModelMappingForProtocol(providers, mappings, public, "openai"); ok {
+			l.record.MappingID = ledgerText(mapping.ID, 128)
+		}
 	}
 }
 

@@ -136,6 +136,8 @@ func cloneRecord(r Record) Record {
 	r.ResponseModel = strings.Clone(r.ResponseModel)
 	r.Outcome = strings.Clone(r.Outcome)
 	r.ErrorCode = strings.Clone(r.ErrorCode)
+	r.SessionID = strings.Clone(r.SessionID)
+	r.Currency = strings.Clone(r.Currency)
 	// UTC removes Location pointers (including caller supplied zone names) from
 	// stored times and makes the serialized timestamps deterministic.
 	r.StartedAt, r.FinishedAt = r.StartedAt.UTC(), r.FinishedAt.UTC()
@@ -146,6 +148,18 @@ func cloneRecord(r Record) Record {
 	if r.FirstByteMS != nil {
 		first := *r.FirstByteMS
 		r.FirstByteMS = &first
+	}
+	if r.TTFTMS != nil {
+		ttft := *r.TTFTMS
+		r.TTFTMS = &ttft
+	}
+	if r.TPS != nil {
+		tps := *r.TPS
+		r.TPS = &tps
+	}
+	if r.CostMicros != nil {
+		cost := *r.CostMicros
+		r.CostMicros = &cost
 	}
 	return r
 }
@@ -173,7 +187,7 @@ func validRecord(r Record) bool {
 	if r.ID == "" || !validText(r.ID, 128) || !validTime(r.StartedAt) || !validTime(r.FinishedAt) || r.FinishedAt.Before(r.StartedAt) {
 		return false
 	}
-	for _, value := range []string{r.ProviderID, r.ClientID, r.MappingID} {
+	for _, value := range []string{r.ProviderID, r.ClientID, r.MappingID, r.SessionID} {
 		if !validText(value, 128) {
 			return false
 		}
@@ -199,7 +213,13 @@ func validRecord(r Record) bool {
 	if r.HTTPStatus != 0 && (r.HTTPStatus < 100 || r.HTTPStatus > 599) {
 		return false
 	}
-	if !finiteNonnegative(r.DurationMS) || (r.FirstByteMS != nil && !finiteNonnegative(*r.FirstByteMS)) {
+	if !finiteNonnegative(r.DurationMS) ||
+		(r.FirstByteMS != nil && !finiteNonnegative(*r.FirstByteMS)) ||
+		(r.TTFTMS != nil && !finiteNonnegative(*r.TTFTMS)) ||
+		(r.TPS != nil && !finiteNonnegative(*r.TPS)) ||
+		r.ToolCalls < 0 || r.MessageTurns < 0 ||
+		(r.CostMicros != nil && *r.CostMicros < 0) ||
+		!validText(r.Currency, 16) {
 		return false
 	}
 	if len(r.ErrorCode) > 64 {

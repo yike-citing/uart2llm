@@ -31,10 +31,13 @@ type plannedFile struct {
 	fingerprint fingerprint
 }
 type pendingPlan struct {
-	plan    Plan
-	version string
-	apiBase string
-	files   []plannedFile
+	plan        Plan
+	version     string
+	fastModel   string
+	wireAPI     string
+	switchboard bool
+	apiBase     string
+	files       []plannedFile
 }
 
 type Manager struct {
@@ -50,7 +53,7 @@ type Manager struct {
 	writeFile func(string, []byte, os.FileMode) error
 }
 
-func validClient(id string) bool { return id == "codex" || id == "claude" }
+func validClient(id string) bool { return id == "codex" || id == "claude" || id == "opencode" }
 
 func Open(options Options) (*Manager, error) {
 	if options.StateDir == "" || options.Secrets == nil || options.Snapshot == nil || options.APIBaseURL == nil {
@@ -68,14 +71,17 @@ func Open(options Options) (*Manager, error) {
 		return nil, fmt.Errorf("%w: cannot create private binding state directory", ErrUnavailable)
 	}
 	m := &Manager{options: options, roots: map[string]string{}, versions: map[string]string{}, plans: map[string]*pendingPlan{}, bindings: map[string]*savedBinding{}, now: time.Now, writeFile: atomicWrite}
-	for _, id := range []string{"codex", "claude"} {
+	for _, id := range []string{"codex", "claude", "opencode"} {
 		root := ""
 		if options.Roots != nil {
 			root = options.Roots[id]
 		} else {
 			env, leaf := "CODEX_HOME", ".codex"
-			if id == "claude" {
+			switch id {
+			case "claude":
 				env, leaf = "CLAUDE_CONFIG_DIR", ".claude"
+			case "opencode":
+				env, leaf = "OPENCODE_CONFIG_DIR", filepath.Join(".config", "opencode")
 			}
 			root = os.Getenv(env)
 			if root == "" {
@@ -135,10 +141,25 @@ func detectVersion(id string) string {
 }
 
 func configName(client string) string {
-	if client == "codex" {
+	switch client {
+	case "codex":
 		return "config.toml"
+	case "opencode":
+		return "opencode.json"
+	default:
+		return "settings.json"
 	}
-	return "settings.json"
+}
+
+func clientDisplayName(client string) string {
+	switch client {
+	case "codex":
+		return "Codex"
+	case "opencode":
+		return "OpenCode"
+	default:
+		return "Claude Code"
+	}
 }
 
 func copyBinding(b Binding) Binding {
@@ -149,23 +170,22 @@ func copyBinding(b Binding) Binding {
 func (m *Manager) List() ([]Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	result := make([]Client, 0, 2)
-	for _, id := range []string{"codex", "claude"} {
-		name := "Codex"
-		if id == "claude" {
-			name = "Claude Code"
-		}
+	result := make([]Client, 0, 3)
+	for _, id := range []string{"codex", "claude", "opencode"} {
 		root := m.roots[id]
-		c := Client{ID: id, Name: name, Version: m.versions[id], State: "unconfigured", Message: "Version could not be verified; enter an explicitly supported fixture version before applying."}
+		if m.options.Roots != nil && root == "" && id == "opencode" {
+			continue
+		}
+		c := Client{ID: id, Name: clientDisplayName(id), Version: m.versions[id], State: "unconfigured", Message: "Ready to bind to local uart2llm gateway."}
 		if root != "" {
 			c.ConfigPath = filepath.Join(root, configName(id))
 			st, err := os.Stat(root)
 			c.Available = err == nil && st.IsDir()
 			data, _, err := readBounded(c.ConfigPath, configLimit)
 			if err == nil {
-				codec := "toml"
-				if id == "claude" {
-					codec = "json"
+				codec := "json"
+				if id == "codex" {
+					codec = "toml"
 				}
 				_, err = inspectField(codec, data, []string{"model"})
 			}
@@ -235,8 +255,36 @@ func (m *Manager) expirePlans() {
 func (m *Manager) Plan(client string, request PlanRequest) (Plan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !validClient(client) || m.roots[client] == "" || request.Model == "" || len(request.Model) > 512 || strings.ContainsAny(request.Model, "\r\n\x00") || len(request.Version) > 128 {
+	return m.planLocked(client, request)
+}
+
+func (m *Manager) Switch(client string, request SwitchRequest) (Binding, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !validClient(client) || m.roots[client] == "" {
+		return Binding{}, fmt.Errorf("%w: unknown client or missing root", ErrInvalid)
+	}
+	_, revision := m.options.Snapshot()
+	plan, err := m.planLocked(client, PlanRequest{
+		Model:       request.Model,
+		FastModel:   request.FastModel,
+		WireAPI:     request.WireAPI,
+		Switchboard: true,
+		Version:     request.Version,
+		Revision:    revision,
+	})
+	if err != nil {
+		return Binding{}, err
+	}
+	return m.applyLocked(client, ApplyRequest{PlanID: plan.PlanID})
+}
+
+func (m *Manager) planLocked(client string, request PlanRequest) (Plan, error) {
+	if !validClient(client) || m.roots[client] == "" || request.Model == "" || len(request.Model) > 512 || strings.ContainsAny(request.Model, "\r\n\x00") || len(request.FastModel) > 512 || strings.ContainsAny(request.FastModel, "\r\n\x00") || (request.WireAPI != "" && request.WireAPI != "responses" && request.WireAPI != "chat") || len(request.Version) > 128 {
 		return Plan{}, fmt.Errorf("%w: unknown client, missing root, model or invalid version", ErrInvalid)
+	}
+	if err := checkPath(m.roots[client]); err != nil {
+		return Plan{}, err
 	}
 	host, revision := m.options.Snapshot()
 	if revision != request.Revision {
@@ -254,7 +302,14 @@ func (m *Manager) Plan(client string, request PlanRequest) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	p := &pendingPlan{plan: Plan{PlanID: id, ClientID: client, Model: request.Model, Revision: revision, ExpiresAt: m.now().Add(planTTL), RestartRequired: true, Warnings: []string{}, Files: []FilePreview{}}, version: version}
+	useSwitchboard := request.Switchboard || request.FastModel != "" || request.WireAPI != "" || client == "opencode" || !inStrictCatalog(host, client, request.Model)
+	p := &pendingPlan{
+		plan:        Plan{PlanID: id, ClientID: client, Model: request.Model, FastModel: request.FastModel, WireAPI: request.WireAPI, Revision: revision, ExpiresAt: m.now().Add(planTTL), RestartRequired: true, Warnings: []string{}, Files: []FilePreview{}},
+		version:     version,
+		fastModel:   request.FastModel,
+		wireAPI:     request.WireAPI,
+		switchboard: useSwitchboard,
+	}
 	compatible, reason := compatibleVersion(client, version)
 	if reason != "" {
 		p.plan.Warnings = append(p.plan.Warnings, reason)
@@ -279,7 +334,7 @@ func (m *Manager) Plan(client string, request PlanRequest) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	files, warnings, err := projectClient(client, m.roots[client], p.apiBase, request.Model, previewToken, version, host)
+	files, warnings, err := projectClientWithOptions(client, m.roots[client], p.apiBase, request.Model, request.FastModel, request.WireAPI, p.switchboard, previewToken, version, host)
 	if err != nil {
 		return Plan{}, fmt.Errorf("%w: client projection rejected the model or configuration", ErrInvalid)
 	}
@@ -421,8 +476,15 @@ func validateClientDocument(client, codec string, data []byte) error {
 func (m *Manager) Apply(client string, request ApplyRequest) (Binding, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.applyLocked(client, request)
+}
+
+func (m *Manager) applyLocked(client string, request ApplyRequest) (Binding, error) {
 	if !validClient(client) || request.PlanID == "" {
 		return Binding{}, ErrInvalid
+	}
+	if err := checkPath(m.roots[client]); err != nil {
+		return Binding{}, err
 	}
 	p := m.plans[request.PlanID]
 	if p == nil || p.plan.ClientID != client || !m.now().Before(p.plan.ExpiresAt) {
@@ -472,11 +534,14 @@ func (m *Manager) Apply(client string, request ApplyRequest) (Binding, error) {
 	if currentRevision != p.plan.Revision {
 		return Binding{}, ErrConflict
 	}
-	projected, _, err := projectClient(client, m.roots[client], p.apiBase, p.plan.Model, token, p.version, host)
+	projected, _, err := projectClientWithOptions(client, m.roots[client], p.apiBase, p.plan.Model, p.fastModel, p.wireAPI, p.switchboard, token, p.version, host)
 	if err != nil || len(projected) != len(p.files) {
 		return Binding{}, fmt.Errorf("%w: client projection changed", ErrConflict)
 	}
-	rec := &savedBinding{Binding: Binding{ClientID: client, Model: p.plan.Model, State: "error", UpdatedAt: m.now(), RestartRequired: true, Warnings: append([]string{}, p.plan.Warnings...)}, Root: m.roots[client], CredentialRef: ref, Version: p.version, Operation: "apply", Files: []savedFile{}}
+	if err := os.MkdirAll(m.roots[client], 0700); err != nil {
+		return Binding{}, fmt.Errorf("%w: cannot create client configuration directory", ErrUnavailable)
+	}
+	rec := &savedBinding{Binding: Binding{ClientID: client, Model: p.plan.Model, FastModel: p.fastModel, WireAPI: p.wireAPI, State: "error", UpdatedAt: m.now(), RestartRequired: true, Warnings: append([]string{}, p.plan.Warnings...)}, Root: m.roots[client], CredentialRef: ref, Version: p.version, Operation: "apply", Files: []savedFile{}}
 	outputs := make([][]byte, len(projected))
 	createdBackups := []string{}
 	keepBackups := false
@@ -719,7 +784,7 @@ func (m *Manager) ResolveToken(token string) (string, bool) {
 	candidate := sha256.Sum256([]byte(token))
 	found := ""
 	// Fixed client order, hash-sized constant-time credential comparisons.
-	for _, client := range []string{"codex", "claude"} {
+	for _, client := range []string{"codex", "claude", "opencode"} {
 		rec := m.bindings[client]
 		if rec == nil || rec.Binding.State != "active" {
 			continue

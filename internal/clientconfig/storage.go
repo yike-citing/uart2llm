@@ -204,7 +204,7 @@ func (m *Manager) loadState() error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	_, strictErr := strictJSON(data)
-	if err = decoder.Decode(&state); strictErr != nil || err != nil || state.Schema != 1 || state.Bindings == nil || len(state.Bindings) > 2 {
+	if err = decoder.Decode(&state); strictErr != nil || err != nil || state.Schema != 1 || state.Bindings == nil || len(state.Bindings) > 8 {
 		return fmt.Errorf("%w: invalid binding journal; original file preserved", ErrInvalid)
 	}
 	for id, b := range state.Bindings {
@@ -217,7 +217,9 @@ func (m *Manager) loadState() error {
 		seen := make(map[string]bool)
 		for fileIndex := range b.Files {
 			f := &b.Files[fileIndex]
-			allowed := id == "codex" && ((f.Name == "config.toml" && f.Codec == "toml" && f.MaxBytes == configLimit) || (f.Name == "uart2llm-models.json" && f.Codec == "catalog" && f.MaxBytes == catalogLimit)) || id == "claude" && f.Name == "settings.json" && f.Codec == "json" && f.MaxBytes == configLimit
+			allowed := id == "codex" && ((f.Name == "config.toml" && f.Codec == "toml" && f.MaxBytes == configLimit) || (f.Name == "uart2llm-models.json" && f.Codec == "catalog" && f.MaxBytes == catalogLimit)) ||
+				id == "claude" && f.Name == "settings.json" && f.Codec == "json" && f.MaxBytes == configLimit ||
+				id == "opencode" && f.Name == "opencode.json" && f.Codec == "json" && f.MaxBytes == configLimit
 			if !allowed || seen[f.Name] || !safeName(f.Backup) || len(f.Edits) > 32 || len(f.PreviousEdits) > 32 || !validFingerprint(f.Original) || !validFingerprint(f.AppliedFrom) || !validFingerprint(f.Written) || !validFingerprint(f.PreviousWritten) || !f.Written.Exists {
 				return fmt.Errorf("%w: invalid binding journal file", ErrInvalid)
 			}
@@ -277,7 +279,7 @@ func (m *Manager) loadState() error {
 				}
 			}
 		}
-		if id == "codex" && len(b.Files) != 2 || id == "claude" && len(b.Files) != 1 {
+		if id == "codex" && len(b.Files) != 2 || (id == "claude" || id == "opencode") && len(b.Files) != 1 {
 			return fmt.Errorf("%w: incomplete binding file set", ErrInvalid)
 		}
 		switch b.Binding.State {
@@ -313,11 +315,14 @@ func validJournalEdits(client string, edits []fieldEdit) bool {
 		"model_providers.uart2llm.name", "model_providers.uart2llm.base_url",
 		"model_providers.uart2llm.wire_api", "model_providers.uart2llm.supports_websockets",
 		"model_providers.uart2llm.requires_openai_auth", "model_providers.uart2llm.experimental_bearer_token"}
-	if client == "claude" {
+	switch client {
+	case "claude":
 		required = []string{"model", "modelPicker", "env.ANTHROPIC_BASE_URL", "env.ANTHROPIC_AUTH_TOKEN", "env.ANTHROPIC_API_KEY", "env.ANTHROPIC_MODEL"}
 		if len(edits) != len(required) {
 			required = append(required, "env.ANTHROPIC_DEFAULT_HAIKU_MODEL", "env.ANTHROPIC_DEFAULT_SONNET_MODEL", "env.ANTHROPIC_DEFAULT_OPUS_MODEL", "env.ANTHROPIC_SMALL_FAST_MODEL")
 		}
+	case "opencode":
+		required = []string{"model", "small_model", "provider.uart2llm.npm", "provider.uart2llm.name", "provider.uart2llm.options.baseURL", "provider.uart2llm.options.apiKey", "provider.uart2llm.models"}
 	}
 	if len(edits) != len(required) {
 		return false
@@ -344,7 +349,7 @@ func validJournalEdits(client string, edits []fieldEdit) bool {
 			if _, ok := value.(bool); !ok {
 				return false
 			}
-		case "modelPicker":
+		case "modelPicker", "provider.uart2llm.models":
 			if _, ok := value.(map[string]any); !ok {
 				return false
 			}
@@ -364,7 +369,8 @@ func validJournalEdits(client string, edits []fieldEdit) bool {
 
 func validOwnedField(client string, edit fieldEdit) bool {
 	path := edit.Path
-	if client == "codex" {
+	switch client {
+	case "codex":
 		if len(path) == 1 {
 			return !edit.Secret && (path[0] == "model" || path[0] == "model_provider" || path[0] == "model_catalog_json")
 		}
@@ -377,7 +383,7 @@ func validOwnedField(client string, edit fieldEdit) bool {
 		case "name", "base_url", "wire_api", "supports_websockets", "requires_openai_auth":
 			return !edit.Secret
 		}
-	} else if client == "claude" {
+	case "claude":
 		if len(path) == 1 {
 			return !edit.Secret && (path[0] == "model" || path[0] == "modelPicker")
 		}
@@ -389,6 +395,21 @@ func validOwnedField(client string, edit fieldEdit) bool {
 			return edit.Secret
 		case "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_SMALL_FAST_MODEL":
 			return !edit.Secret
+		}
+	case "opencode":
+		if len(path) == 1 {
+			return !edit.Secret && (path[0] == "model" || path[0] == "small_model")
+		}
+		if len(path) == 3 && path[0] == "provider" && path[1] == "uart2llm" {
+			return !edit.Secret && (path[2] == "npm" || path[2] == "name" || path[2] == "models")
+		}
+		if len(path) == 4 && path[0] == "provider" && path[1] == "uart2llm" && path[2] == "options" {
+			switch path[3] {
+			case "apiKey":
+				return edit.Secret
+			case "baseURL":
+				return !edit.Secret
+			}
 		}
 	}
 	return false

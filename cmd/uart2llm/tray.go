@@ -33,6 +33,22 @@ func runTray(ctx context.Context, a *admin.Server, c *config.Store, s credential
 		snapshot.API = "http://" + apiAddress + "/v1"
 		snapshot.Admin = "http://" + adminAddress
 		snapshot.ConfigDir = config.DefaultDir()
+		if a.Clients != nil {
+			if clients, listErr := a.Clients.List(); listErr == nil {
+				for _, c := range clients {
+					model := ""
+					if c.Binding != nil {
+						model = c.Binding.Model
+					}
+					snapshot.ClientBindings = append(snapshot.ClientBindings, tray.ClientSummary{
+						ClientID: c.ID,
+						Name:     c.Name,
+						State:    c.State,
+						Model:    model,
+					})
+				}
+			}
+		}
 		return snapshot
 	}, Log: func(message string) { a.Log("warning", message) }}
 	opts.Action = func(ctx context.Context, action tray.Action) error {

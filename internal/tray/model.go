@@ -67,7 +67,14 @@ type Snapshot struct {
 			} `json:"cellular"`
 		} `json:"network"`
 	} `json:"device"`
-	LLM gateway.Statistics `json:"llm"`
+	LLM            gateway.Statistics `json:"llm"`
+	ClientBindings []ClientSummary    `json:"client_bindings,omitempty"`
+}
+type ClientSummary struct {
+	ClientID string `json:"client_id"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Model    string `json:"model,omitempty"`
 }
 type Options struct {
 	Snapshot func() Snapshot
@@ -198,6 +205,20 @@ func (s Snapshot) Summary() string {
 	lines := []string{"uart2llm · " + s.Status(), "API：" + s.API, "管理：" + s.Admin, ""}
 	for _, r := range s.Telemetry() {
 		lines = append(lines, r.Label)
+	}
+	if len(s.ClientBindings) > 0 {
+		lines = append(lines, "", "客户端接管")
+		for _, c := range s.ClientBindings {
+			label := c.Name
+			if label == "" {
+				label = c.ClientID
+			}
+			state := c.State
+			if c.Model != "" {
+				state += " -> " + c.Model
+			}
+			lines = append(lines, label+"："+state)
+		}
 	}
 	lines = append(lines, "", "LLM 统计")
 	for _, r := range s.Statistics() {

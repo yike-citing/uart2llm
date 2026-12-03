@@ -278,16 +278,48 @@ func TestPlanExpiresAndHasBoundedCapacity(t *testing.T) {
 	}
 }
 
-func TestUnknownVersionPreviewsCannotApply(t *testing.T) {
+func TestAnyVersionPreviewsAndAppliesWithAdvisoryWarning(t *testing.T) {
 	f := newManagerFixture(t)
 	for _, version := range []string{"", "99.99.99", "unparseable"} {
 		p, err := f.m.Plan("codex", PlanRequest{Model: "public-open", Version: version, Revision: 7})
-		if err != nil || p.CanApply || len(p.Warnings) == 0 {
-			t.Fatalf("unknown version must be visible: %+v %v", p, err)
+		if err != nil || !p.CanApply || len(p.Warnings) == 0 {
+			t.Fatalf("unexpected version plan: %+v %v", p, err)
 		}
-		if _, err = f.m.Apply("codex", ApplyRequest{PlanID: p.PlanID}); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("unknown apply: %v", err)
+		b, err := f.m.Apply("codex", ApplyRequest{PlanID: p.PlanID})
+		if err != nil || b.State != "active" {
+			t.Fatalf("apply with version %q failed: %+v %v", version, b, err)
 		}
+	}
+}
+
+func TestSwitchAutoCreatesRootAndSupportsOpenCodeAndBridge(t *testing.T) {
+	base := t.TempDir()
+	providers := []config.Provider{{ID: "open", DisplayName: "DeepSeek", BaseURL: "https://api.deepseek.com", Protocol: "openai", Enabled: true}}
+	mappings := []config.ModelMapping{{ID: "m1", SourceProvider: "open", SourceModel: "deepseek-chat", DownstreamModel: "deepseek-chat", Enabled: true}}
+	host := config.Host{Providers: &providers, ModelMappings: &mappings}
+	secrets := &credentials.Memory{}
+	m, err := Open(Options{
+		StateDir:   filepath.Join(base, "state"),
+		Secrets:    secrets,
+		Snapshot:   func() (config.Host, uint64) { return host, 1 },
+		APIBaseURL: func() string { return "http://127.0.0.1:18765" },
+		Roots: map[string]string{
+			"codex":    filepath.Join(base, "missing-codex"),
+			"claude":   filepath.Join(base, "missing-claude"),
+			"opencode": filepath.Join(base, "missing-opencode"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"codex", "claude", "opencode"} {
+		b, err := m.Switch(id, SwitchRequest{Model: "deepseek-chat", FastModel: "deepseek-chat"})
+		if err != nil || b.State != "active" {
+			t.Fatalf("switch %s failed: %+v %v", id, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(base, "missing-opencode", "opencode.json")); err != nil {
+		t.Fatalf("opencode.json missing: %v", err)
 	}
 }
 

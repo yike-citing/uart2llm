@@ -368,6 +368,7 @@ type observation struct {
 	handlerFailure                                    bool
 	status                                            int
 	firstByte                                         time.Duration
+	firstOutput                                       time.Duration
 	requestBytes                                      atomic.Uint64
 	responseBytes                                     uint64
 	rejected                                          bool
@@ -388,6 +389,27 @@ type observation struct {
 type usage struct {
 	Input, FreshInput, CacheRead, CacheWrite, Output, Reasoning, Total uint64
 	hasInput, hasOutput                                                bool
+}
+
+func (o *observation) markFirstOutput() {
+	if o == nil || o.firstOutput > 0 || o.metrics == nil {
+		return
+	}
+	d := o.metrics.clockNow().Sub(o.start)
+	if d <= 0 {
+		d = time.Microsecond
+	}
+	o.firstOutput = d
+}
+
+func (o *observation) setUsage(u usage) {
+	if o == nil {
+		return
+	}
+	copyU := u
+	o.usage = &copyU
+	o.latestUsage = u
+	o.latestUsageKnown = true
 }
 
 func protocolMap() map[string]ProtocolStatistics {

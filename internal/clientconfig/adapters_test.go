@@ -25,17 +25,15 @@ func adapterTestHost() config.Host {
 	return config.Host{Providers: &providers, ModelMappings: &mappings}
 }
 
-func TestCompatibleVersionUsesExplicitFixtureAllowlist(t *testing.T) {
+func TestCompatibleVersionAcceptsKnownClientsAndRejectsUnsupportedClient(t *testing.T) {
 	cases := []struct {
 		client, version string
 		want            bool
 	}{
-		{"codex", "0.159.0", true}, {"codex", "0.160.0", false},
-		{"claude", "2.1.243", true}, {"claude", "2.1.244", false},
-		{"claude", "", false},
-		{"codex", "", false}, {"codex", "0.159.0-beta", false},
-		{"codex", "v0.159.0", false}, {"claude", "2.1.242", false},
-		{"claude", "2.1.243+fixture", false}, {"other", "2.1.243", false},
+		{"codex", "0.159.0", true}, {"codex", "0.160.0", true}, {"codex", "", true},
+		{"claude", "2.1.243", true}, {"claude", "2.1.244", true}, {"claude", "", true},
+		{"opencode", "0.2.0", true}, {"opencode", "", true},
+		{"other", "2.1.243", false}, {"other", "", false},
 	}
 	for _, tc := range cases {
 		got, reason := compatibleVersion(tc.client, tc.version)
@@ -126,8 +124,8 @@ func TestProjectClaudeUsesConservativeModelPickerFixture(t *testing.T) {
 	if err != nil || !sameValue(actual, fixture) {
 		t.Fatalf("picker differs from versioned schema fixture: %s", actual)
 	}
-	if !strings.Contains(strings.Join(warnings, " "), "not been verified") {
-		t.Fatalf("missing fixture-only warning: %v", warnings)
+	if !strings.Contains(strings.Join(warnings, " "), "Claude Code 2.1.243") {
+		t.Fatalf("missing fixture warning: %v", warnings)
 	}
 }
 
@@ -231,13 +229,42 @@ func TestAdapterRejectsUnpublishedDisabledWrongProtocolAndAmbiguousModels(t *tes
 	}
 }
 
-func TestProjectClientRejectsUnknownVersionBeforeReadingRoot(t *testing.T) {
+func TestProjectClientRejectsUnknownClientBeforeReadingRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "does-not-exist")
-	if _, _, err := projectClient("claude", root, "http://127.0.0.1:18765", "public-anth", "synthetic", "99.99.99", adapterTestHost()); err == nil {
-		t.Fatal("unknown version accepted")
+	if _, _, err := projectClient("other", root, "http://127.0.0.1:18765", "public-anth", "synthetic", "1.0.0", adapterTestHost()); err == nil {
+		t.Fatal("unknown client accepted")
 	}
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatalf("adapter touched client root: %v", err)
+	}
+}
+
+func TestProjectOpenCodeAndFastModelAndWireAPI(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "opencode")
+	files, _, err := projectClientWithOptions("opencode", root, "http://127.0.0.1:18765", "public-open", "public-open", "", true, "synthetic-opencode-token", "", adapterTestHost())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name != "opencode.json" {
+		t.Fatalf("unexpected opencode files: %+v", files)
+	}
+	for _, edit := range files[0].Edits {
+		if !validOwnedField("opencode", edit) {
+			t.Fatalf("invalid owned field for opencode: %+v", edit)
+		}
+	}
+	codexFiles, _, err := projectClientWithOptions("codex", filepath.Join(t.TempDir(), "codex"), "http://127.0.0.1:18765", "public-open", "", "chat", true, "synthetic-codex-token", "", adapterTestHost())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotWire string
+	for _, edit := range codexFiles[1].Edits {
+		if strings.Join(edit.Path, ".") == "model_providers.uart2llm.wire_api" {
+			_ = json.Unmarshal(edit.After, &gotWire)
+		}
+	}
+	if gotWire != "chat" {
+		t.Fatalf("codex wire_api = %q, want chat", gotWire)
 	}
 }
 

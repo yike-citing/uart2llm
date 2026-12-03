@@ -20,8 +20,8 @@ func (m *ModelMetadata) Validate() error {
 	if m.ContextWindow < 0 || m.MaxOutputTokens < 0 || (m.ContextWindow > 0 && m.MaxOutputTokens > m.ContextWindow) {
 		return errors.New("model metadata token limits must be non-negative and max_output_tokens cannot exceed context_window")
 	}
-	if m.Source != "" && m.Source != "manual" && m.Source != "provider" {
-		return errors.New("model metadata source must be manual or provider")
+	if m.Source != "" && m.Source != "manual" && m.Source != "provider" && m.Source != "inferred" {
+		return errors.New("model metadata source must be manual, provider or inferred")
 	}
 	for _, field := range []struct {
 		name    string

@@ -194,7 +194,7 @@ func (g *Gateway) resolveCredential(token string) (string, bool) {
 		return "legacy", true
 	}
 	if g.ResolveClientToken != nil {
-		if id, ok := g.ResolveClientToken(token); ok && (id == "codex" || id == "claude") {
+		if id, ok := g.ResolveClientToken(token); ok && (id == "codex" || id == "claude" || id == "opencode") {
 			return id, true
 		}
 	}

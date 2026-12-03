@@ -22,9 +22,18 @@ type Options struct {
 	Roots      map[string]string            `json:"-"`
 }
 type PlanRequest struct {
-	Model    string `json:"model"`
-	Version  string `json:"version"`
-	Revision uint64 `json:"revision"`
+	Model       string `json:"model"`
+	FastModel   string `json:"fast_model,omitempty"`
+	WireAPI     string `json:"wire_api,omitempty"`
+	Switchboard bool   `json:"switchboard,omitempty"`
+	Version     string `json:"version"`
+	Revision    uint64 `json:"revision"`
+}
+type SwitchRequest struct {
+	Model     string `json:"model"`
+	FastModel string `json:"fast_model,omitempty"`
+	WireAPI   string `json:"wire_api,omitempty"`
+	Version   string `json:"version,omitempty"`
 }
 type ApplyRequest struct {
 	PlanID string `json:"plan_id"`
@@ -42,6 +51,8 @@ type Client struct {
 type Binding struct {
 	ClientID        string    `json:"client_id"`
 	Model           string    `json:"model"`
+	FastModel       string    `json:"fast_model,omitempty"`
+	WireAPI         string    `json:"wire_api,omitempty"`
 	State           string    `json:"state"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	RestartRequired bool      `json:"restart_required"`
@@ -51,6 +62,8 @@ type Plan struct {
 	PlanID          string        `json:"plan_id"`
 	ClientID        string        `json:"client_id"`
 	Model           string        `json:"model"`
+	FastModel       string        `json:"fast_model,omitempty"`
+	WireAPI         string        `json:"wire_api,omitempty"`
 	Revision        uint64        `json:"revision"`
 	ExpiresAt       time.Time     `json:"expires_at"`
 	RestartRequired bool          `json:"restart_required"`

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"uart2llm/internal/config"
+	"uart2llm/internal/presets"
 )
 
 type Model struct {
@@ -18,11 +19,24 @@ type Model struct {
 	SourceModel  string                `json:"source_model"`
 	PublicModel  string                `json:"public_model"`
 	Protocol     string                `json:"protocol"`
+	Bridged      bool                  `json:"bridged,omitempty"`
+	WireAPI      string                `json:"wire_api,omitempty"`
 	Metadata     *config.ModelMetadata `json:"metadata,omitempty"`
 }
 
-// Models preserves configured mapping order and only publishes enabled routes.
+// Models preserves configured mapping order and only publishes enabled native routes.
 func Models(h config.Host, client string) []Model {
+	return modelsFiltered(h, client, false)
+}
+
+// SwitchboardModels returns all models usable by client, including bridged
+// OpenAI models for Claude Code, chat-mode OpenAI models for Codex, and all
+// OpenAI/Anthropic models for OpenCode.
+func SwitchboardModels(h config.Host, client string) []Model {
+	return modelsFiltered(h, client, true)
+}
+
+func modelsFiltered(h config.Host, client string, switchboard bool) []Model {
 	out := make([]Model, 0)
 	if h.Providers == nil || h.ModelMappings == nil {
 		return out
@@ -36,15 +50,37 @@ func Models(h config.Host, client string) []Model {
 		if !ok || !p.Enabled || !m.Enabled {
 			continue
 		}
-		model := Model{ID: m.ID, ProviderID: p.ID, ProviderName: p.DisplayName, SourceModel: m.SourceModel, PublicModel: m.DownstreamModel, Protocol: p.NativeProtocol(), Metadata: cloneMetadata(m.Metadata)}
+		meta := cloneMetadata(m.Metadata)
+		inferred, recognized := presets.InferModelMetadata(p.NativeProtocol(), m.SourceModel)
+		if meta == nil && (recognized || switchboard) {
+			meta = cloneMetadata(&inferred)
+		}
+		model := Model{ID: m.ID, ProviderID: p.ID, ProviderName: p.DisplayName, SourceModel: m.SourceModel, PublicModel: m.DownstreamModel, Protocol: p.NativeProtocol(), Metadata: meta}
 		switch client {
 		case "":
 		case "codex":
-			if !codexCompatible(model) {
+			if switchboard {
+				if model.Protocol != "openai" || !validPublicModel(model.PublicModel) {
+					continue
+				}
+				if hasAPI(model.Metadata, "responses") && !chatOnlyVendor(p.BaseURL, m.SourceModel) {
+					model.WireAPI = "responses"
+				} else {
+					model.WireAPI = "chat"
+				}
+			} else if !codexCompatible(model) {
 				continue
 			}
 		case "claude":
-			if model.Protocol != "anthropic" {
+			if model.Protocol == "anthropic" {
+				model.Bridged = false
+			} else if switchboard && model.Protocol == "openai" {
+				model.Bridged = true
+			} else {
+				continue
+			}
+		case "opencode":
+			if !switchboard || (model.Protocol != "openai" && model.Protocol != "anthropic") {
 				continue
 			}
 		default:
@@ -53,6 +89,30 @@ func Models(h config.Host, client string) []Model {
 		out = append(out, model)
 	}
 	return out
+}
+
+func validPublicModel(public string) bool {
+	return strings.TrimSpace(public) != "" && len(public) <= 256 && utf8.ValidString(public) && strings.IndexFunc(public, unicode.IsControl) < 0
+}
+
+func hasAPI(meta *config.ModelMetadata, api string) bool {
+	if meta == nil {
+		return false
+	}
+	for _, candidate := range meta.APIs {
+		if candidate == api {
+			return true
+		}
+	}
+	return false
+}
+
+func chatOnlyVendor(baseURL, sourceModel string) bool {
+	u := strings.ToLower(baseURL + " " + sourceModel)
+	return strings.Contains(u, "deepseek") || strings.Contains(u, "siliconflow") ||
+		strings.Contains(u, "dashscope") || strings.Contains(u, "bigmodel") ||
+		strings.Contains(u, "moonshot") || strings.Contains(u, "volces") ||
+		strings.Contains(u, "openrouter")
 }
 
 func cloneMetadata(m *config.ModelMetadata) *config.ModelMetadata {
@@ -89,6 +149,17 @@ func codexCompatible(m Model) bool {
 // BuildCodex emits the native models envelope consumed by model_catalog_json.
 // Fields follow the locally captured Codex/CC Switch native catalog schema.
 func BuildCodex(models []Model) ([]byte, error) {
+	return buildCodexCatalog(models, true)
+}
+
+// BuildCodexSwitchboard emits a Codex model_catalog_json envelope for all
+// OpenAI-compatible switchboard models, synthesizing safe context/output defaults
+// when metadata is absent or only declares chat.
+func BuildCodexSwitchboard(models []Model) ([]byte, error) {
+	return buildCodexCatalog(models, false)
+}
+
+func buildCodexCatalog(models []Model, strict bool) ([]byte, error) {
 	if len(models) == 0 {
 		return nil, errors.New("no compatible Codex models")
 	}
@@ -98,14 +169,22 @@ func BuildCodex(models []Model) ([]byte, error) {
 	rows := make([]map[string]any, 0, len(models))
 	seen := make(map[string]bool, len(models))
 	for i, m := range models {
-		if !codexCompatible(m) {
-			return nil, errors.New("model lacks valid Codex Responses catalog metadata")
+		var meta *config.ModelMetadata
+		if strict {
+			if !codexCompatible(m) {
+				return nil, errors.New("model lacks valid Codex Responses catalog metadata")
+			}
+			meta = m.Metadata
+		} else {
+			if m.Protocol != "openai" || !validPublicModel(m.PublicModel) {
+				continue
+			}
+			meta = switchboardCodexMetadata(m)
 		}
 		if seen[m.PublicModel] {
 			return nil, errors.New("duplicate public model in Codex catalog")
 		}
 		seen[m.PublicModel] = true
-		meta := m.Metadata
 		name := meta.DisplayName
 		if name == "" {
 			name = m.PublicModel
@@ -138,6 +217,9 @@ func BuildCodex(models []Model) ([]byte, error) {
 		}
 		rows = append(rows, row)
 	}
+	if len(rows) == 0 {
+		return nil, errors.New("no compatible Codex models")
+	}
 	b, err := json.MarshalIndent(map[string]any{"models": rows}, "", "  ")
 	if err != nil {
 		return nil, err
@@ -146,4 +228,27 @@ func BuildCodex(models []Model) ([]byte, error) {
 		return nil, errors.New("Codex model catalog exceeds the 4 MiB limit")
 	}
 	return b, nil
+}
+
+func switchboardCodexMetadata(m Model) *config.ModelMetadata {
+	meta := &config.ModelMetadata{
+		DisplayName:     m.PublicModel,
+		ContextWindow:   128000,
+		MaxOutputTokens: 16384,
+	}
+	if m.Metadata != nil {
+		cloned := cloneMetadata(m.Metadata)
+		if cloned.ContextWindow > 0 {
+			meta.ContextWindow = cloned.ContextWindow
+		}
+		if cloned.MaxOutputTokens > 0 && cloned.MaxOutputTokens <= meta.ContextWindow {
+			meta.MaxOutputTokens = cloned.MaxOutputTokens
+		}
+		if cloned.DisplayName != "" {
+			meta.DisplayName = cloned.DisplayName
+		}
+		meta.InputModalities = cloned.InputModalities
+		meta.ReasoningEfforts = cloned.ReasoningEfforts
+	}
+	return meta
 }

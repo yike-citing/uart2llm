@@ -13,6 +13,7 @@ import (
 	"uart2llm/internal/clientconfig"
 	"uart2llm/internal/config"
 	"uart2llm/internal/gateway"
+	"uart2llm/internal/presets"
 	"uart2llm/internal/usage"
 )
 
@@ -22,6 +23,7 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 	var result any
 	var err error
 	known := path == "/catalog" || strings.HasPrefix(path, "/catalog/") ||
+		path == "/presets" || path == "/providers/import-legacy" ||
 		strings.HasPrefix(path, "/usage/") || path == "/clients" || strings.HasPrefix(path, "/clients/")
 	if !known {
 		return false
@@ -40,14 +42,39 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 		return true
 	}
 	switch r.Method + " " + path {
+	case "GET /presets":
+		if len(query) != 0 {
+			err = errors.New("this endpoint does not accept query parameters")
+			break
+		}
+		result = map[string]any{"presets": presets.List()}
+	case "POST /providers/import-legacy":
+		var in struct {
+			Revision *uint64 `json:"revision"`
+		}
+		if decodeAggregation(w, r, &in, 64*1024) != nil || in.Revision == nil {
+			err = errors.New("revision is required")
+			break
+		}
+		h, revision := s.Config.Snapshot()
+		if revision != *in.Revision {
+			err = clientconfig.ErrConflict
+			break
+		}
+		result, err = s.importLegacyProviders(h, revision)
 	case "GET /catalog":
-		client, queryErr := catalogClient(query)
+		client, switchboard, queryErr := catalogClient(query)
 		if queryErr != nil {
 			err = queryErr
 			break
 		}
 		h, revision := s.Config.Snapshot()
-		models := catalog.Models(h, client)
+		var models []catalog.Model
+		if switchboard || client == "opencode" {
+			models = catalog.SwitchboardModels(h, client)
+		} else {
+			models = catalog.Models(h, client)
+		}
 		if models == nil {
 			models = []catalog.Model{}
 		}
@@ -159,8 +186,8 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 	default:
 		parts := strings.Split(strings.TrimPrefix(path, "/clients/"), "/")
 		if r.Method != http.MethodPost || !strings.HasPrefix(path, "/clients/") || len(parts) != 2 ||
-			(parts[0] != "codex" && parts[0] != "claude") ||
-			(parts[1] != "plan" && parts[1] != "apply" && parts[1] != "restore") {
+			(parts[0] != "codex" && parts[0] != "claude" && parts[0] != "opencode") ||
+			(parts[1] != "plan" && parts[1] != "apply" && parts[1] != "switch" && parts[1] != "restore") {
 			errReply(w, http.StatusNotFound, errors.New("unknown administration endpoint or method"))
 			return true
 		}
@@ -171,19 +198,33 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 		switch parts[1] {
 		case "plan":
 			var in struct {
-				Model    string  `json:"model"`
-				Version  string  `json:"version"`
-				Revision *uint64 `json:"revision"`
+				Model       string  `json:"model"`
+				FastModel   string  `json:"fast_model"`
+				WireAPI     string  `json:"wire_api"`
+				Switchboard bool    `json:"switchboard"`
+				Version     string  `json:"version"`
+				Revision    *uint64 `json:"revision"`
 			}
 			if decodeAggregation(w, r, &in, 64*1024) != nil {
 				err = errors.New("invalid client plan JSON")
 				break
 			}
-			if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.Version, 128) || in.Revision == nil {
+			if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) || in.Revision == nil {
 				err = errors.New("a valid model and configuration revision are required")
 				break
 			}
-			result, err = s.Clients.Plan(parts[0], clientconfig.PlanRequest{Model: in.Model, Version: in.Version, Revision: *in.Revision})
+			result, err = s.Clients.Plan(parts[0], clientconfig.PlanRequest{Model: in.Model, FastModel: in.FastModel, WireAPI: in.WireAPI, Switchboard: in.Switchboard, Version: in.Version, Revision: *in.Revision})
+		case "switch":
+			var in clientconfig.SwitchRequest
+			if decodeAggregation(w, r, &in, 64*1024) != nil {
+				err = errors.New("invalid client switch JSON")
+				break
+			}
+			if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) {
+				err = errors.New("a valid model is required")
+				break
+			}
+			result, err = s.Clients.Switch(parts[0], in)
 		case "apply":
 			var in clientconfig.ApplyRequest
 			if decodeAggregation(w, r, &in, 64*1024) != nil {
@@ -236,15 +277,103 @@ func decodeAggregation(w http.ResponseWriter, r *http.Request, target any, limit
 	return decoder.Decode(target)
 }
 
-func catalogClient(values url.Values) (string, error) {
+func catalogClient(values url.Values) (string, bool, error) {
 	for key, value := range values {
-		if key != "client" || len(value) != 1 {
-			return "", errors.New("catalog accepts one optional client query")
+		if (key != "client" && key != "switchboard") || len(value) != 1 {
+			return "", false, errors.New("catalog accepts only optional client and switchboard queries")
 		}
 	}
 	client := values.Get("client")
-	if (values.Has("client") && client == "") || (client != "" && client != "codex" && client != "claude") {
-		return "", errors.New("client must be codex or claude")
+	if (values.Has("client") && client == "") || (client != "" && client != "codex" && client != "claude" && client != "opencode") {
+		return "", false, errors.New("client must be codex, claude or opencode")
 	}
-	return client, nil
+	switchboard := false
+	if values.Has("switchboard") {
+		switch values.Get("switchboard") {
+		case "1", "true":
+			switchboard = true
+		case "0", "false":
+			switchboard = false
+		default:
+			return "", false, errors.New("switchboard must be 1, 0, true or false")
+		}
+	}
+	return client, switchboard, nil
+}
+
+func (s *Server) importLegacyProviders(h config.Host, revision uint64) (map[string]any, error) {
+	var providers []config.Provider
+	if h.Providers != nil {
+		providers = append(providers, (*h.Providers)...)
+	}
+	existing := make(map[string]bool, len(providers))
+	for _, p := range providers {
+		existing[p.ID] = true
+	}
+	imported := 0
+	addCandidate := func(id, name, baseURL, protocol, secretSlot string) error {
+		if existing[id] || strings.TrimSpace(baseURL) == "" {
+			return nil
+		}
+		ref := "provider-" + id
+		key, keyErr := s.Secrets.Get(secretSlot)
+		if keyErr == nil && strings.TrimSpace(key) != "" {
+			if err := s.Secrets.Set(ref, key); err != nil {
+				return err
+			}
+		}
+		providers = append(providers, config.Provider{
+			ID:             id,
+			DisplayName:    name,
+			BaseURL:        strings.TrimSpace(baseURL),
+			Protocol:       protocol,
+			CredentialRef:  ref,
+			Enabled:        true,
+			TimeoutSeconds: h.HeaderTimeout,
+		})
+		existing[id] = true
+		imported++
+		return nil
+	}
+	openKey, openErr := s.Secrets.Get(h.OpenAICredentialSlot())
+	if (openErr == nil && strings.TrimSpace(openKey) != "") || (strings.TrimSpace(h.UpstreamURL) != "" && h.UpstreamURL != config.Default().UpstreamURL) {
+		if err := addCandidate("legacy-openai", "Legacy OpenAI", h.UpstreamURL, "openai", h.OpenAICredentialSlot()); err != nil {
+			return nil, err
+		}
+	}
+	if h.ResponsesEnabled && strings.TrimSpace(h.ResponsesURL) != "" {
+		slot := h.OpenAICredentialSlot()
+		if h.ResponsesKeySource == "dedicated" {
+			slot = "responses-key"
+		}
+		if err := addCandidate("legacy-responses", "Legacy Responses", h.ResponsesURL, "openai", slot); err != nil {
+			return nil, err
+		}
+	}
+	if h.AnthropicEnabled && strings.TrimSpace(h.AnthropicURL) != "" {
+		slot := h.OpenAICredentialSlot()
+		if h.AnthropicKeySource == "dedicated" {
+			slot = "anthropic-key"
+		}
+		if err := addCandidate("legacy-anthropic", "Legacy Anthropic", h.AnthropicURL, "anthropic", slot); err != nil {
+			return nil, err
+		}
+	}
+	if imported == 0 {
+		out := s.providerSnapshot(h, revision)
+		out["imported"] = 0
+		return out, nil
+	}
+	normalized := config.NormalizeProviders(providers)
+	raw, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := s.Config.UpdateAtRevision(map[string]json.RawMessage{"providers": raw}, &revision)
+	if err != nil {
+		return nil, err
+	}
+	out := s.providerSnapshot(updated, s.Config.Revision())
+	out["imported"] = imported
+	return out, nil
 }

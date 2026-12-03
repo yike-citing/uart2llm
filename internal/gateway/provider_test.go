@@ -27,7 +27,7 @@ func TestProviderRouteRewritesModelWithoutReplay(t *testing.T) {
 	h := providerFixtureConfig()
 	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"public-model","messages":[]}`))
 	g := &Gateway{}
-	p, source, ok := g.providerRoute(h, route{protocol: ProtocolChat, generation: true}, r)
+	p, source, ok, _ := g.providerRoute(h, route{protocol: ProtocolChat, generation: true}, r)
 	if !ok || p.ID != "fast" || source != "source-model" {
 		t.Fatalf("route = %#v %q %v", p, source, ok)
 	}
@@ -43,7 +43,7 @@ func TestProviderRouteRewritesModelWithoutReplay(t *testing.T) {
 func TestProviderRouteMissingModel(t *testing.T) {
 	h := providerFixtureConfig()
 	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"unknown","messages":[]}`))
-	_, _, ok := (&Gateway{}).providerRoute(h, route{protocol: ProtocolChat, generation: true}, r)
+	_, _, ok, _ := (&Gateway{}).providerRoute(h, route{protocol: ProtocolChat, generation: true}, r)
 	if !ok {
 		t.Fatal("configured mappings must enforce model matching")
 	}
@@ -124,7 +124,7 @@ func TestProviderProtocolFiltersNativeRoutesAndExplicitEmptyCatalog(t *testing.T
 	if mappedModelsAvailable(h, ProtocolChat, "/v1/models") != true {
 		t.Fatal("explicit empty catalog must remain authoritative")
 	}
-	if _, _, mapped := (&Gateway{}).providerRoute(h, route{protocol: ProtocolChat, generation: true}, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"same"}`))); !mapped {
+	if _, _, mapped, _ := (&Gateway{}).providerRoute(h, route{protocol: ProtocolChat, generation: true}, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"same"}`))); !mapped {
 		t.Fatal("explicit empty catalog must reject unmapped generation")
 	}
 }

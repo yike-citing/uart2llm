@@ -201,6 +201,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 	var selectedProvider config.Provider
 	var upstreamModel string
 	var mapped bool
+	var bridged bool
 	// Every authenticated request gets one observation and one ledger settlement,
 	// including requests rejected before upstream admission for an unsupported
 	// path, method or transport.
@@ -329,7 +330,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			}
 		}
 	}
-	selectedProvider, upstreamModel, mapped = g.providerRoute(cfg, selected, r)
+	selectedProvider, upstreamModel, mapped, bridged = g.providerRoute(cfg, selected, r)
 	if ledger != nil {
 		ledger.route(cfg, selected, selectedProvider, upstreamModel, mapped, r)
 	}
@@ -340,6 +341,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		g.writeError(w, selected.protocol, 404, "protocol_disabled", string(selected.protocol)+" protocol is disabled")
 		return
 	}
+	var publicModel string
 	if mapped {
 		if selectedProvider.ID == "" || upstreamModel == "" {
 			g.writeError(w, selected.protocol, 404, "model_not_found", "no enabled provider mapping matches request model")
@@ -349,17 +351,20 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			g.writeError(w, selected.protocol, 502, "provider_unavailable", "selected provider has no base URL")
 			return
 		}
-		if publicModel, modelErr := requestModel(r); modelErr == nil {
-			o.publicModel = publicModel
+		if pm, modelErr := requestModel(r); modelErr == nil {
+			publicModel = pm
+			o.publicModel = pm
 		}
 		o.model = upstreamModel
-		if err := rewriteModelBody(r, upstreamModel); err != nil {
-			status, code := http.StatusBadRequest, "invalid_request"
-			if errors.Is(err, errRequestBodyTooLarge) {
-				status, code = http.StatusRequestEntityTooLarge, "request_too_large"
+		if !bridged {
+			if err := rewriteModelBody(r, upstreamModel); err != nil {
+				status, code := http.StatusBadRequest, "invalid_request"
+				if errors.Is(err, errRequestBodyTooLarge) {
+					status, code = http.StatusRequestEntityTooLarge, "request_too_large"
+				}
+				g.writeError(w, selected.protocol, status, code, err.Error())
+				return
 			}
-			g.writeError(w, selected.protocol, status, code, err.Error())
-			return
 		}
 	}
 	g.Requests.Add(1)
@@ -374,7 +379,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		g.writeError(w, selected.protocol, 500, "invalid_upstream", "invalid upstream configuration")
 		return
 	}
-	if mapped && selected.protocol == ProtocolAnthropic {
+	if mapped && selected.protocol == ProtocolAnthropic && !bridged {
 		base, escaped := anthropicV1Base(strings.TrimRight(target.Path, "/"), strings.TrimRight(target.EscapedPath(), "/"))
 		target.Path = base
 		target.RawPath = ""
@@ -425,6 +430,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		defer connections.close()
 		tr.DialContext = connections.dial
 		defer tr.CloseIdleConnections()
+	}
+	if bridged {
+		g.serveBridgedAnthropic(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r, cfg, selected, selectedProvider, upstreamModel, publicModel, key, target, tr, o, ledger)
+		return
 	}
 	p := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, BufferPool: buffers{}, ErrorLog: log.New(failureWriter{g}, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
 		path, rawPath := targetPathMode(target, pr.In.URL, selected, observedAlternate)
@@ -689,6 +698,11 @@ func mappedModelsAvailable(cfg config.Host, protocol Protocol, upstream string) 
 		if _, _, ok := config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, mappingProtocol(protocol)); ok {
 			return true
 		}
+		if protocol == ProtocolAnthropic {
+			if _, _, ok := config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, "openai"); ok {
+				return true
+			}
+		}
 	}
 	// An explicit empty/disabled catalog is authoritative and must still
 	// intercept the list endpoint so the caller sees an empty list.
@@ -704,6 +718,9 @@ func (g *Gateway) writeMappedModels(w http.ResponseWriter, cfg config.Host, prot
 			continue
 		}
 		p, _, ok := config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, mappingProtocol(protocol))
+		if !ok && protocol == ProtocolAnthropic {
+			p, _, ok = config.FindModelMappingForProtocol(providers, []config.ModelMapping{m}, m.DownstreamModel, "openai")
+		}
 		if !ok {
 			continue
 		}
@@ -745,6 +762,9 @@ func mappedModelID(selected route, u *url.URL) string {
 func (g *Gateway) writeMappedModel(w http.ResponseWriter, cfg config.Host, protocol Protocol, model string) {
 	providers, mappings := configuredProviderMappings(cfg)
 	p, m, ok := config.FindModelMappingForProtocol(providers, mappings, model, mappingProtocol(protocol))
+	if !ok && protocol == ProtocolAnthropic {
+		p, m, ok = config.FindModelMappingForProtocol(providers, mappings, model, "openai")
+	}
 	if !ok {
 		g.writeError(w, protocol, http.StatusNotFound, "model_not_found", "no enabled provider mapping matches request model")
 		return
@@ -759,23 +779,28 @@ func (g *Gateway) writeMappedModel(w http.ResponseWriter, cfg config.Host, proto
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func (g *Gateway) providerRoute(cfg config.Host, selected route, r *http.Request) (config.Provider, string, bool) {
+func (g *Gateway) providerRoute(cfg config.Host, selected route, r *http.Request) (config.Provider, string, bool, bool) {
 	if !routeUsesModelMapping(selected) {
-		return config.Provider{}, "", false
+		return config.Provider{}, "", false, false
 	}
 	providers, mappings := configuredProviderMappings(cfg)
 	if !modelMappingsConfigured(cfg) {
-		return config.Provider{}, "", false
+		return config.Provider{}, "", false, false
 	}
 	model, err := requestModel(r)
 	if err != nil || model == "" {
-		return config.Provider{}, "", true
+		return config.Provider{}, "", true, false
 	}
 	p, m, ok := config.FindModelMappingForProtocol(providers, mappings, model, mappingProtocol(selected.protocol))
-	if !ok {
-		return config.Provider{}, "", true
+	if ok {
+		return p, m.SourceModel, true, false
 	}
-	return p, m.SourceModel, true
+	if selected.protocol == ProtocolAnthropic {
+		if bp, bm, bok := config.FindModelMappingForProtocol(providers, mappings, model, "openai"); bok {
+			return bp, bm.SourceModel, true, true
+		}
+	}
+	return config.Provider{}, "", true, false
 }
 
 func routeUsesModelMapping(selected route) bool {

@@ -471,3 +471,64 @@ func TestClientHTTPPlanApplyConflictAndRestore(t *testing.T) {
 		t.Fatalf("restore lost original fields: %v", err)
 	}
 }
+
+func TestM2PresetsSwitchboardOpenCodeAndLegacyImport(t *testing.T) {
+	s := testAdmin(t)
+	// Presets catalog endpoint
+	w := callAdmin(s, "GET", "/presets", "", "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "deepseek-openai") {
+		t.Fatalf("GET /presets failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Import legacy endpoints
+	if err := s.Secrets.Set("upstream-key", "synthetic-legacy-open-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Config.Update(map[string]json.RawMessage{
+		"upstream_url": json.RawMessage(`"https://api.deepseek.com/v1"`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rev := s.Config.Revision()
+	w = callAdmin(s, "POST", "/providers/import-legacy", fmt.Sprintf(`{"revision":%d}`, rev), "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "legacy-openai") || !strings.Contains(w.Body.String(), `"imported":1`) {
+		t.Fatalf("import-legacy failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Setup OpenAI DeepSeek provider + mapping -> visible via switchboard catalog on claude + opencode
+	providers := json.RawMessage(`[{"id":"ds","display_name":"DeepSeek","base_url":"https://api.deepseek.com","credential_ref":"provider-ds","protocol":"openai","enabled":true,"timeout_seconds":30}]`)
+	mappings := json.RawMessage(`[{"source_provider":"ds","source_model":"deepseek-chat","downstream_model":"deepseek-chat","enabled":true}]`)
+	if _, err := s.Config.Update(map[string]json.RawMessage{"providers": providers, "model_mappings": mappings}); err != nil {
+		t.Fatal(err)
+	}
+	w = callAdmin(s, "GET", "/catalog?client=claude&switchboard=1", "", "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"bridged":true`) {
+		t.Fatalf("switchboard claude catalog failed: %d %s", w.Code, w.Body.String())
+	}
+	w = callAdmin(s, "GET", "/catalog?client=opencode", "", "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"deepseek-chat"`) {
+		t.Fatalf("opencode catalog failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// One-click switch for opencode & claude (bridged)
+	base := t.TempDir()
+	manager, err := clientconfig.Open(clientconfig.Options{
+		StateDir: filepath.Join(base, "state"), Secrets: s.Secrets,
+		Snapshot: s.Config.Snapshot, APIBaseURL: func() string { return "http://127.0.0.1:9876" },
+		Roots: map[string]string{
+			"codex":    filepath.Join(base, "codex"),
+			"claude":   filepath.Join(base, "claude"),
+			"opencode": filepath.Join(base, "opencode"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Clients = manager
+	for _, client := range []string{"claude", "opencode", "codex"} {
+		w = callAdmin(s, "POST", "/clients/"+client+"/switch", `{"model":"deepseek-chat"}`, "admin-secret", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"active"`) {
+			t.Fatalf("switch %s failed: %d %s", client, w.Code, w.Body.String())
+		}
+	}
+}

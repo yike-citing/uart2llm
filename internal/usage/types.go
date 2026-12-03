@@ -51,6 +51,14 @@ type Record struct {
 	FirstByteMS    *float64  `json:"first_byte_ms"`
 	Tokens         *Tokens   `json:"tokens"`
 	ErrorCode      string    `json:"error_code,omitempty"`
+	SessionID      string    `json:"session_id,omitempty"`
+	TTFTMS         *float64  `json:"ttft_ms,omitempty"`
+	TPS            *float64  `json:"tps,omitempty"`
+	ToolCalls      int       `json:"tool_calls,omitempty"`
+	MessageTurns   int       `json:"message_turns,omitempty"`
+	Bridged        bool      `json:"bridged,omitempty"`
+	CostMicros     *int64    `json:"cost_micros,omitempty"`
+	Currency       string    `json:"currency,omitempty"`
 }
 
 type Query struct {

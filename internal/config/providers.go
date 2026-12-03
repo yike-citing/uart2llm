@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	MaxProviders          = 64
 	MaxModelMappings      = 4096
 	MaxModelMappingsBytes = 4 << 20
 )
@@ -163,8 +164,8 @@ func (m ModelMapping) Validate(providers map[string]Provider) error {
 }
 
 func ValidateProvidersAndMappings(providers []Provider, mappings []ModelMapping) error {
-	if len(providers) > 8 {
-		return errors.New("at most 8 providers are allowed")
+	if len(providers) > MaxProviders {
+		return fmt.Errorf("at most %d providers are allowed", MaxProviders)
 	}
 	if len(mappings) > MaxModelMappings {
 		return fmt.Errorf("at most %d model mappings are allowed", MaxModelMappings)
