@@ -123,26 +123,52 @@ func (g *Gateway) FetchProviderModels(ctx context.Context, cfg config.Host, prov
 		return nil, "", &CatalogError{Status: status, Err: errors.New("provider catalog request failed")}
 	}
 	selectedPath := target.Path
-	if protocol == "openai" && response.StatusCode == http.StatusNotFound && (strings.TrimRight(target.Path, "/") == "/models") {
-		response.Body.Close()
-		transport.CloseIdleConnections()
-		connections.close()
-		transport, connections = newTransport()
-		target.Path = "/v1/models"
-		fallback, requestErr := http.NewRequestWithContext(round, http.MethodGet, target.String(), nil)
-		if requestErr != nil {
-			return nil, "", &CatalogError{Status: http.StatusBadRequest, Err: errors.New("provider catalog request is invalid")}
-		}
-		fallback.Header = req.Header.Clone()
-		response, err = transport.RoundTrip(fallback)
-		if err != nil {
-			status := http.StatusBadGateway
-			if errors.Is(err, context.DeadlineExceeded) || errors.Is(round.Err(), context.DeadlineExceeded) {
-				status = http.StatusGatewayTimeout
+	var prefetchedBody []byte
+	if protocol == "openai" && strings.TrimRight(target.Path, "/") == "/models" {
+		bodyClosed := false
+		needsFallback := response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed
+		if !needsFallback && response.StatusCode >= 200 && response.StatusCode < 300 {
+			contentType := strings.ToLower(response.Header.Get("Content-Type"))
+			if strings.Contains(contentType, "text/html") {
+				needsFallback = true
+			} else if response.ContentLength <= int64(providerCatalogMaxBytes) {
+				body, readErr := io.ReadAll(io.LimitReader(response.Body, int64(providerCatalogMaxBytes)+1))
+				response.Body.Close()
+				bodyClosed = true
+				if readErr == nil && int64(len(body)) <= int64(providerCatalogMaxBytes) {
+					if !hasModelListArray(body) {
+						needsFallback = true
+					} else {
+						prefetchedBody = body
+					}
+				} else {
+					return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response is too large or unreadable")}
+				}
 			}
-			return nil, "", &CatalogError{Status: status, Err: errors.New("provider catalog request failed")}
 		}
-		selectedPath = target.Path
+		if needsFallback {
+			if !bodyClosed {
+				response.Body.Close()
+			}
+			transport.CloseIdleConnections()
+			connections.close()
+			transport, connections = newTransport()
+			target.Path = "/v1/models"
+			fallback, requestErr := http.NewRequestWithContext(round, http.MethodGet, target.String(), nil)
+			if requestErr != nil {
+				return nil, "", &CatalogError{Status: http.StatusBadRequest, Err: errors.New("provider catalog request is invalid")}
+			}
+			fallback.Header = req.Header.Clone()
+			response, err = transport.RoundTrip(fallback)
+			if err != nil {
+				status := http.StatusBadGateway
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(round.Err(), context.DeadlineExceeded) {
+					status = http.StatusGatewayTimeout
+				}
+				return nil, "", &CatalogError{Status: status, Err: errors.New("provider catalog request failed")}
+			}
+			selectedPath = target.Path
+		}
 	}
 	models := make([]string, 0)
 	seen := make(map[string]bool)
@@ -156,28 +182,35 @@ func (g *Gateway) FetchProviderModels(ctx context.Context, cfg config.Host, prov
 			response.Body.Close()
 			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog pagination exceeded limit")}
 		}
-		if response == nil {
-			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response missing")}
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var body []byte
+		if len(prefetchedBody) > 0 && pages == 1 {
+			body = prefetchedBody
+			bytesUsed += int64(len(body))
+		} else {
+			if response == nil {
+				return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response missing")}
+			}
+			if response.StatusCode < 200 || response.StatusCode >= 300 {
+				response.Body.Close()
+				return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: fmt.Errorf("provider catalog returned HTTP %d", response.StatusCode)}
+			}
+			if response.ContentLength > int64(providerCatalogMaxBytes) {
+				response.Body.Close()
+				return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response is too large")}
+			}
+			remaining := int64(providerCatalogMaxBytes) - bytesUsed
+			if remaining <= 0 {
+				response.Body.Close()
+				return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response is too large")}
+			}
+			var readErr error
+			body, readErr = io.ReadAll(io.LimitReader(response.Body, remaining+1))
 			response.Body.Close()
-			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: fmt.Errorf("provider catalog returned HTTP %d", response.StatusCode)}
+			if readErr != nil || int64(len(body)) > remaining {
+				return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response could not be read")}
+			}
+			bytesUsed += int64(len(body))
 		}
-		if response.ContentLength > int64(providerCatalogMaxBytes) {
-			response.Body.Close()
-			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response is too large")}
-		}
-		remaining := int64(providerCatalogMaxBytes) - bytesUsed
-		if remaining <= 0 {
-			response.Body.Close()
-			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response is too large")}
-		}
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, remaining+1))
-		response.Body.Close()
-		if readErr != nil || int64(len(body)) > remaining {
-			return nil, "", &CatalogError{Status: http.StatusBadGateway, Err: errors.New("provider catalog response could not be read")}
-		}
-		bytesUsed += int64(len(body))
 		var envelope struct {
 			Data    json.RawMessage `json:"data"`
 			HasMore bool            `json:"has_more"`
@@ -249,4 +282,17 @@ func boundedDuration(value, maximum time.Duration) time.Duration {
 		return maximum
 	}
 	return value
+}
+
+func hasModelListArray(body []byte) bool {
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil || len(envelope.Data) == 0 || bytes.Equal(bytes.TrimSpace(envelope.Data), []byte("null")) {
+		return false
+	}
+	var data []struct {
+		ID string `json:"id"`
+	}
+	return json.Unmarshal(envelope.Data, &data) == nil
 }

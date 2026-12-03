@@ -500,3 +500,27 @@ func TestProviderDiscoveryReplacesRemovedProvidersWithinBound(t *testing.T) {
 		t.Fatal("new provider discovery task was not installed")
 	}
 }
+
+func TestOpenAICatalogRootURLFallsBackFromHTMLToV1Models(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, "<!doctype html><html><body>SPA</body></html>")
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"gpt-4.1"},{"id":"deepseek-chat"}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	g := &Gateway{Dialer: &testDial{}, ProviderKey: func(string) (string, error) { return "secret", nil }, TLSConfig: &tls.Config{RootCAs: roots}}
+	provider := config.Provider{ID: "newapi", DisplayName: "NewAPI", BaseURL: upstream.URL, CredentialRef: "key", Enabled: true, Protocol: "openai", TimeoutSeconds: 30}
+	models, selectedPath, err := g.FetchProviderModels(context.Background(), config.Default(), provider)
+	if err != nil || selectedPath != "/v1/models" || strings.Join(models, ",") != "deepseek-chat,gpt-4.1" {
+		t.Fatalf("catalog fallback models=%v path=%q err=%v", models, selectedPath, err)
+	}
+}

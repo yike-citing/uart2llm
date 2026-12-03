@@ -2,25 +2,28 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMicrosCost, formatSingleCost } from './aggregation';
-import { SwitchboardWorkspace } from './switchboard';
-import { ProvidersWorkbench } from './providers-workbench';
-import { UsageWorkbench } from './usage-workbench';
-import { SessionsWorkbench } from './sessions-workbench';
-import { SystemWorkbench } from './system-workbench';
-import type { UIContext } from './pages';
+import { resolveV2Page } from './main';
+import { V2Clients } from './v2-clients';
+import { V2Dashboard } from './v2-dashboard';
+import { V2Hardware } from './v2-hardware';
+import { V2Observability } from './v2-observability';
+import { UIContext } from './v2-primitives';
+import { V2Providers } from './v2-providers';
 
 const stubUI: UIContext = {
   state: {
     connected: true,
     paired: true,
+    sampled_at: new Date().toISOString(),
     connection: { port: 'COM4' },
     device: {
       transport: 'usb_serial_jtag_validation',
       session: 7,
-      memory: { psram_free: 8388608 },
-      network: { connected: true, active_uplink: 'wifi', ssid: 'lab-wifi', address: '192.168.1.50' },
+      memory: { psram_free: 8388608, internal_free: 131072 },
+      uart: { rx_bytes: 4096, tx_bytes: 2048, frame_errors: 0 },
+      network: { connected: true, active_uplink: 'wifi', ssid: 'lab-wifi', address: '192.168.1.50', rssi_dbm: -48 },
     },
-    llm: { active: 0, paused: false },
+    llm: { active: 1, paused: false, requests: 12, total_tokens: 4500 },
   },
   config: {
     revision: 3,
@@ -28,13 +31,13 @@ const stubUI: UIContext = {
     host: { pool_enabled: true, max_concurrent: 8, queue_timeout_seconds: 15 },
     device: { effective: {} },
   },
-  capabilities: { device: { multi_target: true } },
+  capabilities: { device: { multi_target: true, firmware: 'v2-usb', flash_bytes: 16777216, psram_bytes: 8388608 } },
   deviceConfig: {},
   isFresh: true,
   kind: 'USB',
   blocked: false,
   pending: false,
-  active: 0,
+  active: 1,
   baseURL: 'http://localhost:8765/v1',
   statusGood: true,
   run: vi.fn(async () => true),
@@ -47,7 +50,19 @@ const stubUI: UIContext = {
   onStop: vi.fn(),
 };
 
-describe('M4 CC-Switch 5-workspace workbench', () => {
+const noopNotify = vi.fn();
+
+describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
+  it('defaults root route to the telemetry dashboard and maps legacy hashes', () => {
+    expect(resolveV2Page('')).toBe('dashboard');
+    expect(resolveV2Page('#overview')).toBe('dashboard');
+    expect(resolveV2Page('#switchboard')).toBe('clients');
+    expect(resolveV2Page('#usage')).toBe('observability');
+    expect(resolveV2Page('#sessions')).toBe('observability');
+    expect(resolveV2Page('#system')).toBe('hardware');
+    expect(resolveV2Page('#providers')).toBe('providers');
+  });
+
   it('formats USD and CNY micro costs cleanly', () => {
     expect(formatSingleCost(6495, 'USD')).toBe('$0.0065');
     expect(formatSingleCost(250000, 'CNY')).toBe('¥0.250');
@@ -55,27 +70,56 @@ describe('M4 CC-Switch 5-workspace workbench', () => {
     expect(formatMicrosCost({})).toBe('—');
   });
 
-  it('renders Switchboard, Providers, Usage, Sessions and System workspaces without throwing', () => {
-    const sw = renderToStaticMarkup(<SwitchboardWorkspace ui={stubUI} onNavigate={() => {}} />);
-    expect(sw).toContain('Live Switch');
-    expect(sw).toContain('HTTP/2 + TLS');
+  it('renders v2 Dashboard home and all 4 workspaces cleanly', () => {
+    const now = Date.now();
+    const dash = renderToStaticMarkup(
+      <V2Dashboard
+        ui={stubUI}
+        history={[
+          {
+            time: now - 1000,
+            sourceTime: now - 1000,
+            session: 7,
+            sample: 1000,
+            tx: 2048,
+            rx: 4096,
+            down: 12.4,
+            up: 28.6,
+            memory: 131072,
+            psram: 8388608,
+            cpu: 18,
+            temperature: 42,
+            requests: 12,
+          },
+        ]}
+        notify={noopNotify}
+        onNavigate={() => {}}
+      />,
+    );
+    expect(dash).toContain('运行总览与遥测看板');
+    expect(dash).toContain('ESP32-S3 硬件网桥');
+    expect(dash).toContain('COM4');
+    expect(dash).toContain('快捷客户端切换台');
+    expect(dash).toContain('实时请求流水');
 
-    const pv = renderToStaticMarkup(<ProvidersWorkbench ui={stubUI} />);
-    expect(pv).toContain('14 个内置预设');
-    expect(pv).toContain('导入旧版单上游配置');
+    const cli = renderToStaticMarkup(<V2Clients ui={stubUI} notify={noopNotify} />);
+    expect(cli).toContain('客户端自动路由中心');
+    expect(cli).toContain('第三方工具 &amp; SDK 手动接入参数');
 
-    const us = renderToStaticMarkup(<UsageWorkbench />);
-    expect(us).toContain('用量与计费分析');
-    expect(us).toContain('计费单价');
+    const prov = renderToStaticMarkup(<V2Providers ui={stubUI} notify={noopNotify} />);
+    expect(prov).toContain('上游供应商与模型目录');
+    expect(prov).toContain('14 个预设向导');
 
-    const ss = renderToStaticMarkup(<SessionsWorkbench />);
-    expect(ss).toContain('网关会话流');
-    expect(ss).toContain('实时抓包调试');
+    const obs = renderToStaticMarkup(<V2Observability notify={noopNotify} />);
+    expect(obs).toContain('用量账单、会话与实时抓包');
+    expect(obs).toContain('计费单价设置');
 
-    const sy = renderToStaticMarkup(<SystemWorkbench ui={stubUI} />);
-    expect(sy).toContain('ESP32-S3 设备与网络');
-    const gw = renderToStaticMarkup(<SystemWorkbench ui={stubUI} initialSub="gateway" />);
-    expect(gw).toContain('固件已支持多目标白名单');
-    expect(gw).toContain('HTTP/2 + Keep-Alive');
+    const hwLink = renderToStaticMarkup(<V2Hardware ui={stubUI} notify={noopNotify} />);
+    expect(hwLink).toContain('ESP32-S3 硬件与网关设置');
+    expect(hwLink).toContain('Security-2 设备配对');
+
+    const hwRuntime = renderToStaticMarkup(<V2Hardware ui={stubUI} initialTab="runtime" notify={noopNotify} />);
+    expect(hwRuntime).toContain('HTTP/2 连接池与并发队列');
+    expect(hwRuntime).toContain('32 目标白名单');
   });
 });
