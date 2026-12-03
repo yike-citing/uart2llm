@@ -4,7 +4,27 @@ const dirtyForms=new Set<string>();
 export const hasUnsavedChanges=()=>dirtyForms.size>0;
 export function useUnsavedChanges(dirty:boolean){const id=useId();useEffect(()=>{if(dirty)dirtyForms.add(id);else dirtyForms.delete(id);return()=>{dirtyForms.delete(id);};},[id,dirty]);}
 
-export function Icon({name='grid'}:{name?:string}) {const paths:Record<string,string>={grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',plug:'M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8m6 9v4',device:'M5 3h14v18H5z M9 7h6m-6 4h6m-4 6h2',settings:'M4 7h16M4 17h16M8 4v6m8 4v6',pulse:'M2 12h5l3-8 4 16 3-8h5',arrow:'M5 12h14m-6-6 6 6-6 6',check:'M5 12l4 4L19 6',copy:'M9 8h11v13H9z M5 16H3V3h11v2',refresh:'M20 7V3l-3 3a8 8 0 1 0 3 9M20 7h-5'};return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]||paths.grid}/></svg>;}
+export function Icon({name='grid'}:{name?:string}) {
+ const paths:Record<string,string>={
+  grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  plug:'M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8m6 9v4',
+  device:'M5 3h14v18H5z M9 7h6m-6 4h6m-4 6h2',
+  settings:'M4 7h16M4 17h16M8 4v6m8 4v6',
+  pulse:'M2 12h5l3-8 4 16 3-8h5',
+  arrow:'M5 12h14m-6-6 6 6-6 6',
+  check:'M5 12l4 4L19 6',
+  copy:'M9 8h11v13H9z M5 16H3V3h11v2',
+  refresh:'M20 7V3l-3 3a8 8 0 1 0 3 9M20 7h-5',
+  terminal:'M4 17l6-6-6-6M12 19h8',
+  layers:'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5',
+  dollar:'M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6',
+  eye:'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  sparkles:'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z',
+  zap:'M13 2L3 14h9l-1 8 10-12h-9l1-8z',
+  trash:'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14',
+ };
+ return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]||paths.grid}/></svg>;
+}
 export function Card({title,description,action,children,className=''}:{title?:string;description?:string;action?:React.ReactNode;children:React.ReactNode;className?:string}) {return <section className={'card '+className}>{title&&<div className="card-heading"><div><h2>{title}</h2>{description&&<p>{description}</p>}</div>{action}</div>}{children}</section>;}
 export function Stat({label,value,sub,accent=false}:{label:string;value:string;sub:string;accent?:boolean}) {return <div className={'stat card '+(accent?'accent':'')}><p>{label}</p><strong>{value}</strong><small>{sub}</small></div>;}
 export function FieldInput({field:f,value,onChange,error,disabled=false}:{field:Field;value:unknown;onChange:(v:unknown)=>void;error?:string;disabled?:boolean}) {
