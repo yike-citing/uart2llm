@@ -153,3 +153,34 @@ func TestRejectedStageRequiresExplicitNoPendingTransactionSnapshot(t *testing.T)
 		})
 	}
 }
+
+func TestSyncTargetsCachesAndResetsOnDisconnect(t *testing.T) {
+	s := &configSession{respond: func(method string, id uint64) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"id":%d,"result":true}`, id)), nil
+	}}
+	m := &Manager{s: s, targets: map[string]bool{}, linkEpoch: 1}
+	before := m.SessionEpoch()
+	if err := m.SyncTargets(context.Background(), []string{"api.openai.com:443", "api.anthropic.com:443", "api.openai.com:443", "bad"}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.targets["api.openai.com:443"] || !m.targets["api.anthropic.com:443"] || len(m.targets) != 2 {
+		t.Fatalf("unexpected cached targets: %+v", m.targets)
+	}
+	m.Disconnect()
+	if m.SessionEpoch() <= before || len(m.targets) != 0 {
+		t.Fatalf("disconnect did not reset targets or bump epoch: epoch=%d->%d targets=%+v", before, m.SessionEpoch(), m.targets)
+	}
+}
+
+func TestSyncTargetsFallsBackWhenFirmwareRejectsUnknownMethod(t *testing.T) {
+	s := &configSession{respond: func(method string, id uint64) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"id":%d,"error":{"code":"device_error","message":"Unknown method"}}`, id)), nil
+	}}
+	m := &Manager{s: s, targets: map[string]bool{}}
+	if err := m.SyncTargets(context.Background(), []string{"api.openai.com:443"}); err != nil {
+		t.Fatalf("expected graceful fallback for older firmware: %v", err)
+	}
+	if len(m.targets) != 0 {
+		t.Fatalf("rejected targets.set should not populate cache: %+v", m.targets)
+	}
+}

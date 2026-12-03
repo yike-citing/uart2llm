@@ -463,6 +463,7 @@ static cJSON *capabilities(void) {
     cJSON_AddStringToObject(o, "transport", U2_TRANSPORT_NAME);
     cJSON_AddBoolToObject(o, "uart_configuration_supported", U2_UART_ACTIVE);
     cJSON_AddBoolToObject(o, "spi", false);
+    cJSON_AddBoolToObject(o, "multi_target", true);
     cJSON_AddBoolToObject(o, "provisioned", provisioned);
     uint32_t flash_size = 0;
     if (esp_flash_get_size(NULL, &flash_size) == ESP_OK)
@@ -755,6 +756,15 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         if (!cJSON_IsString(h) || !cJSON_IsNumber(p) || p->valuedouble != p->valueint ||
             u2_target_set(h->valuestring, p->valueint) != ESP_OK) {
             *error = "Invalid target hostname/port";
+            return NULL;
+        }
+        return cJSON_CreateTrue();
+    }
+    if (!strcmp(method, "targets.set")) {
+        cJSON *targets = cJSON_GetObjectItemCaseSensitive(params, "targets");
+        esp_err_t err = u2_targets_set(targets);
+        if (err != ESP_OK) {
+            *error = err == ESP_ERR_NO_MEM ? "Out of memory storing targets" : "Invalid targets list";
             return NULL;
         }
         return cJSON_CreateTrue();

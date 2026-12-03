@@ -324,6 +324,9 @@ func newTunnelFixture(t *testing.T, handler http.HandlerFunc) *tunnelFixture {
 	cfg.ConnectTimeout = 3
 	cfg.HeaderTimeout = 5
 	cfg.IdleTimeout = 5
+	cfg.MaxConcurrent = 4
+	cfg.QueueTimeout = 0
+	cfg.PoolEnabled = false
 	g := &Gateway{
 		Config: func() config.Host { return cfg }, Dialer: l, Token: "test-local-token", TLSConfig: tlsConfig,
 		Key:          func() (string, error) { return "test-upstream-token", nil },

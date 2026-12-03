@@ -373,10 +373,15 @@ func listen(address string) ([]net.Listener, error) {
 			return nil, e
 		}
 		out = append(out, l)
+		// localhost uses two listeners; an ephemeral port must be shared by
+		// IPv4 and IPv6 so clients have one stable runtime address.
+		if port == "0" {
+			_, port, _ = net.SplitHostPort(l.Addr().String())
+		}
 	}
 	return out, nil
 }
-func serve(c *config.Store, s credentials.Store) error {
+func serve(c *config.Store, s credentials.Store) (returnErr error) {
 	u, e := user.Current()
 	if e != nil {
 		return e
@@ -435,8 +440,15 @@ func serve(c *config.Store, s credentials.Store) error {
 			l.Close()
 		}
 	}()
+	a.ActualAPI = effectiveListenAddress(c.Get().APIListen, al[0])
+	a.ActualAdmin = effectiveListenAddress(c.Get().AdminListen, ml[0])
+	closeAggregation, e := configureAggregation(c, s, g, a, config.DefaultDir(), "http://"+al[0].Addr().String(), nil)
+	if e != nil {
+		return e
+	}
+	defer func() { returnErr = errors.Join(returnErr, closeAggregation()) }()
 	runtimePath := filepath.Join(config.DefaultDir(), "runtime.json")
-	runtimeData, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "admin_listen": c.Get().AdminListen, "api_listen": c.Get().APIListen})
+	runtimeData, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "admin_listen": a.ActualAdmin, "api_listen": a.ActualAPI})
 	if e = os.WriteFile(runtimePath, runtimeData, 0600); e != nil {
 		return e
 	}
@@ -475,7 +487,7 @@ func serve(c *config.Store, s credentials.Store) error {
 		}
 	}()
 	a.Log("info", "daemon ready")
-	fmt.Println("API:", c.Get().APIListen, "Management:", c.Get().AdminListen)
+	fmt.Println("API:", a.ActualAPI, "Management:", a.ActualAdmin)
 	fmt.Println("Configuration:", filepath.Join(config.DefaultDir(), "config.json"))
 	select {
 	case <-ctx.Done():

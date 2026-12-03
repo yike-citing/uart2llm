@@ -34,6 +34,8 @@ type Host struct {
 	HeaderTimeout      int             `json:"header_timeout_seconds"`
 	IdleTimeout        int             `json:"idle_timeout_seconds"`
 	MaxConcurrent      int             `json:"max_concurrent"`
+	QueueTimeout       int             `json:"queue_timeout_seconds,omitempty"`
+	PoolEnabled        bool            `json:"pool_enabled"`
 	Providers          *[]Provider     `json:"providers,omitempty"`
 	ModelMappings      *[]ModelMapping `json:"model_mappings,omitempty"`
 }
@@ -48,7 +50,7 @@ func Default() Host {
 		APIListen: "localhost:8765", AdminListen: "localhost:8766", UpstreamURL: "https://api.openai.com/v1",
 		OpenAIUnified: true, OpenAIKeySource: OpenAIKeySourceOpenAI,
 		AnthropicKeySource: "shared", SerialPort: "", Baud: 115200,
-		FlowControl: false, ConnectTimeout: 30, HeaderTimeout: 120, IdleTimeout: 120, MaxConcurrent: 4,
+		FlowControl: false, ConnectTimeout: 30, HeaderTimeout: 120, IdleTimeout: 120, MaxConcurrent: 8, QueueTimeout: 15, PoolEnabled: true,
 	}
 }
 func (h Host) Validate() error {
@@ -113,8 +115,11 @@ func (h Host) Validate() error {
 	if h.ConnectTimeout < 1 || h.ConnectTimeout > 600 || h.HeaderTimeout < 1 || h.HeaderTimeout > 3600 || h.IdleTimeout < 1 || h.IdleTimeout > 86400 {
 		return errors.New("invalid timeout")
 	}
-	if h.MaxConcurrent < 1 || h.MaxConcurrent > 4 {
-		return errors.New("max_concurrent must be 1..4")
+	if h.MaxConcurrent < 1 || h.MaxConcurrent > 32 {
+		return errors.New("max_concurrent must be 1..32")
+	}
+	if h.QueueTimeout < 0 || h.QueueTimeout > 120 {
+		return errors.New("queue_timeout_seconds must be 0..120")
 	}
 	return nil
 }
@@ -146,11 +151,11 @@ func Open(dir string) (*Store, error) {
 	}
 	s := &Store{path: filepath.Join(dir, "config.json"), value: Default()}
 	b, err := os.ReadFile(s.path)
+	var raw map[string]json.RawMessage
 	if err == nil {
 		if err = json.Unmarshal(b, &s.value); err != nil {
 			return nil, err
 		}
-		var raw map[string]json.RawMessage
 		if err = json.Unmarshal(b, &raw); err != nil {
 			return nil, err
 		}
@@ -169,7 +174,36 @@ func Open(dir string) (*Store, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	return s, s.value.Validate()
+	if err := s.value.Validate(); err != nil {
+		return nil, err
+	}
+	if s.value.ModelMappings != nil {
+		changed, err := assignMissingMappingIDs(*s.value.ModelMappings)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			if err := s.value.Validate(); err != nil {
+				return nil, err
+			}
+			// Migrate only the owned mapping field, preserving other saved data.
+			if raw == nil {
+				raw = make(map[string]json.RawMessage)
+			}
+			raw["model_mappings"], err = json.Marshal(*s.value.ModelMappings)
+			if err != nil {
+				return nil, err
+			}
+			b, err = json.MarshalIndent(raw, "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			if err := writeConfig(s.path, b); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s, nil
 }
 func (s *Store) Get() Host        { s.mu.RLock(); defer s.mu.RUnlock(); return cloneHost(s.value) }
 func (s *Store) Revision() uint64 { s.mu.RLock(); defer s.mu.RUnlock(); return s.revision }
@@ -227,10 +261,7 @@ func cloneHost(h Host) Host {
 		clone.Providers = &providers
 	}
 	if h.ModelMappings != nil {
-		mappings := append([]ModelMapping(nil), (*h.ModelMappings)...)
-		for i := range mappings {
-			mappings[i].Capabilities = append([]string(nil), mappings[i].Capabilities...)
-		}
+		mappings := cloneMappings(*h.ModelMappings)
 		clone.ModelMappings = &mappings
 	}
 	return clone
@@ -242,6 +273,9 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(b, &m)
 	for k, x := range values {
+		if strings.TrimSpace(string(x)) == "null" {
+			return cloneHost(s.value), fmt.Errorf("%s cannot be null", k)
+		}
 		if _, ok := m[k]; !ok {
 			if k == "providers" || k == "model_mappings" {
 				m[k] = x
@@ -249,12 +283,12 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 			}
 			return v, fmt.Errorf("unknown host configuration %q", k)
 		}
-		if string(x) == "null" {
-			return v, fmt.Errorf("%s cannot be null", k)
-		}
 		m[k] = x
 	}
 	b, _ = json.Marshal(m)
+	// Decode into a fresh value: JSON fields omitted from replacement rows must
+	// not inherit IDs or metadata from whichever row occupied the old index.
+	v = Host{}
 	if err := json.Unmarshal(b, &v); err != nil {
 		return cloneHost(s.value), err
 	}
@@ -270,15 +304,44 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 	if err := v.Validate(); err != nil {
 		return cloneHost(s.value), err
 	}
+	if v.ModelMappings != nil {
+		if _, changed := values["model_mappings"]; changed {
+			var previous []ModelMapping
+			if s.value.ModelMappings != nil {
+				previous = *s.value.ModelMappings
+			}
+			if err := reconcileMappingIDs(previous, *v.ModelMappings); err != nil {
+				return cloneHost(s.value), err
+			}
+		}
+		if _, err := assignMissingMappingIDs(*v.ModelMappings); err != nil {
+			return cloneHost(s.value), err
+		}
+		if err := v.Validate(); err != nil {
+			return cloneHost(s.value), err
+		}
+	}
 	b, _ = json.MarshalIndent(v, "", "  ")
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".config-*")
-	if err != nil {
+	if err := writeConfig(s.path, b); err != nil {
 		return cloneHost(s.value), err
+	}
+	s.value = v
+	s.revision++
+	return cloneHost(v), nil
+}
+
+func writeConfig(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	if err != nil {
+		return err
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	_ = f.Chmod(0600)
-	if _, err = f.Write(b); err == nil {
+	err = f.Chmod(0600)
+	if err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	ce := f.Close()
@@ -286,14 +349,12 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 		err = ce
 	}
 	if err == nil {
-		err = os.Rename(name, s.path)
+		err = os.Rename(name, path)
 	}
 	if err != nil {
-		return cloneHost(s.value), err
+		return err
 	}
-	s.value = v
-	s.revision++
-	return cloneHost(v), nil
+	return nil
 }
 
 // AddProviderModelsAtRevision merges a fetched catalog only if the complete
@@ -334,11 +395,11 @@ func (s *Store) MigrateOpenAI(source string) (Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.value.OpenAIUnified {
-		return s.value, errors.New("OpenAI configuration is already unified")
+		return cloneHost(s.value), errors.New("OpenAI configuration is already unified")
 	}
 	v, err := s.value.ResolveOpenAIMigration(source)
 	if err != nil {
-		return s.value, err
+		return cloneHost(s.value), err
 	}
 	b, _ := json.Marshal(v)
 	var values map[string]json.RawMessage
@@ -353,7 +414,7 @@ func (s *Store) MigrateOpenAI(source string) (Host, error) {
 // together so callers cannot accidentally select a dedicated key for a legacy
 // Responses configuration that actually shared the Chat credential.
 func (h Host) ResolveOpenAIMigration(source string) (Host, error) {
-	v := h
+	v := cloneHost(h)
 	switch source {
 	case OpenAIKeySourceOpenAI:
 		v.OpenAIKeySource = OpenAIKeySourceOpenAI
@@ -402,7 +463,7 @@ func Schema() []map[string]any {
 	}{
 		{"api_listen", "string", "restart", 0, 0}, {"admin_listen", "string", "restart", 0, 0}, {"upstream_url", "string", "next_request", 0, 0},
 		{"anthropic_enabled", "boolean", "next_request", 0, 0}, {"anthropic_url", "string", "next_request", 0, 0}, {"anthropic_key_source", "string", "next_request", 0, 0},
-		{"serial_port", "string", "reconnect", 0, 0}, {"baud", "integer", "reconnect", 9600, 3000000}, {"flow_control", "boolean", "reconnect", 0, 0}, {"connect_timeout_seconds", "integer", "next_request", 1, 600}, {"header_timeout_seconds", "integer", "next_request", 1, 3600}, {"idle_timeout_seconds", "integer", "next_request", 1, 86400}, {"max_concurrent", "integer", "next_request", 1, 4}}
+		{"serial_port", "string", "reconnect", 0, 0}, {"baud", "integer", "reconnect", 9600, 3000000}, {"flow_control", "boolean", "reconnect", 0, 0}, {"connect_timeout_seconds", "integer", "next_request", 1, 600}, {"header_timeout_seconds", "integer", "next_request", 1, 3600}, {"idle_timeout_seconds", "integer", "next_request", 1, 86400}, {"max_concurrent", "integer", "next_request", 1, 32}, {"queue_timeout_seconds", "integer", "next_request", 0, 120}, {"pool_enabled", "boolean", "next_request", 0, 0}}
 	b, _ := json.Marshal(Default())
 	var defaults map[string]any
 	_ = json.Unmarshal(b, &defaults)

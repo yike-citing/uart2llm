@@ -24,11 +24,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"uart2llm/internal/clientconfig"
 	"uart2llm/internal/config"
 	"uart2llm/internal/credentials"
 	"uart2llm/internal/device"
 	"uart2llm/internal/gateway"
 	"uart2llm/internal/serialport"
+	"uart2llm/internal/usage"
 )
 
 type Device interface {
@@ -45,6 +47,8 @@ type Server struct {
 	Secrets     credentials.Store
 	Device      Device
 	Gateway     *gateway.Gateway
+	Usage       *usage.Store
+	Clients     *clientconfig.Manager
 	Token       string
 	Shutdown    func()
 	mu          sync.RWMutex
@@ -1002,6 +1006,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
+	if s.serveAggregation(w, r.WithContext(ctx), path) {
+		return
+	}
 	var result any
 	var e error
 	switch r.Method + " " + path {
@@ -1224,7 +1231,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"method": "GET", "path": "/anthropic/v1/files"}, {"method": "POST", "path": "/anthropic/v1/files"}, {"method": "GET", "path": "/anthropic/v1/files/{id}"}, {"method": "DELETE", "path": "/anthropic/v1/files/{id}"}, {"method": "GET", "path": "/anthropic/v1/files/{id}/content"},
 			{"method": "POST", "path": "/v1/messages"}, {"method": "POST", "path": "/v1/messages/count_tokens"},
 		}
-		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": 4, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4}, "telemetry": 5, "logs": 6, "ota": 7}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
+		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": h.MaxConcurrent, "device_channels": 4, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4}, "telemetry": 5, "logs": 6, "ota": 7}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
 			"chat":      map[string]any{"enabled": true, "implemented_routes": []string{"/v1/chat/completions", "/v1/fine_tuning/jobs", "/v1/files", "/v1/models"}, "upstream_support_verified": discovery.Chat.Verified},
 			"responses": map[string]any{"enabled": h.OpenAIUnified || h.ResponsesEnabled, "implemented_routes": []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/responses/{id}", "/v1/responses/{id}/cancel", "/v1/responses/{id}/input_items"}, "implemented_operations": responsesOperations, "upstream_support_verified": discovery.Responses.Verified},
 			"anthropic": map[string]any{"enabled": h.AnthropicEnabled, "implemented_routes": []string{"/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens", "/anthropic/v1/models", "/anthropic/v1/models/{id}", "/anthropic/v1/files", "/anthropic/v1/files/{id}", "/anthropic/v1/files/{id}/content", "/v1/messages", "/v1/messages/count_tokens"}, "implemented_operations": anthropicOperations, "upstream_support_verified": false},

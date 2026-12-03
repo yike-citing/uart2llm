@@ -25,6 +25,9 @@ func discoveryGateway(t *testing.T, handler http.Handler) (*Gateway, *httptest.S
 	roots.AddCert(up.Certificate())
 	cfg := config.Default()
 	cfg.UpstreamURL = up.URL
+	cfg.MaxConcurrent = 4
+	cfg.QueueTimeout = 0
+	cfg.PoolEnabled = false
 	g := &Gateway{
 		Config: func() config.Host { return cfg }, Dialer: &testDial{}, Token: "local-secret",
 		Key:       func() (string, error) { return "upstream-secret", nil },

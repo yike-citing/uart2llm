@@ -1,0 +1,9 @@
+{
+  "model": "existing-model",
+  "env": {
+    "KEEP_ME": "synthetic-value"
+  },
+  "permissions": {
+    "defaultMode": "acceptEdits"
+  }
+}

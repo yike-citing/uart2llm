@@ -75,6 +75,7 @@ func TestModelsCheckSelectsFixedNativeProtocolTargetAndCredential(t *testing.T) 
 	roots := x509.NewCertPool()
 	roots.AddCert(up.Certificate())
 	cfg := config.Default()
+	cfg.PoolEnabled = false
 	cfg.OpenAIUnified = false
 	cfg.ResponsesEnabled, cfg.ResponsesURL, cfg.ResponsesKeySource = true, up.URL+"/responses-api", "dedicated"
 	cfg.AnthropicEnabled, cfg.AnthropicURL, cfg.AnthropicKeySource = true, up.URL+"/anthropic-api", "dedicated"

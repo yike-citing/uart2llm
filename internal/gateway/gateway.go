@@ -15,10 +15,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"uart2llm/internal/config"
+	usageledger "uart2llm/internal/usage"
 )
 
 type Dialer interface {
@@ -39,6 +41,8 @@ type Gateway struct {
 	// It is optional so existing single-upstream installations remain unchanged.
 	ProviderKey        func(string) (string, error)
 	Token              string
+	UsageLedger        *usageledger.Store
+	ResolveClientToken func(string) (string, bool)
 	TLSConfig          *tls.Config
 	LogFailure         func(string)
 	active             atomic.Int32
@@ -52,6 +56,10 @@ type Gateway struct {
 	discoveryRoundWait time.Duration
 	discoveryProbeWait time.Duration
 	providerDiscovery  providerDiscoveryCache
+	pool               upstreamPool
+	queued             atomic.Int32
+	queueMu            sync.Mutex
+	slotCond           *sync.Cond
 }
 
 func (g *Gateway) currentConfigRevision() uint64 {
@@ -76,13 +84,27 @@ func (g *Gateway) Pause() bool {
 	if !g.maintenance.CompareAndSwap(false, true) {
 		return false
 	}
+	g.pool.closeAll()
 	if g.active.Load() != 0 {
 		g.maintenance.Store(false)
 		return false
 	}
 	return true
 }
-func (g *Gateway) Resume() { g.maintenance.Store(false) }
+func (g *Gateway) Resume() {
+	g.maintenance.Store(false)
+	g.signalSlotFree()
+}
+func (g *Gateway) CloseIdleConnections() {
+	g.pool.closeAll()
+}
+func (g *Gateway) signalSlotFree() {
+	g.queueMu.Lock()
+	if g.slotCond != nil {
+		g.slotCond.Broadcast()
+	}
+	g.queueMu.Unlock()
+}
 func Authorized(header, token string) bool {
 	if token == "" || !strings.HasPrefix(header, "Bearer ") {
 		return false
@@ -103,7 +125,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg, revision := g.currentConfigSnapshot()
 	route, matched, methodAllowed := routeRequest(r.Method, r.URL.Path)
 	if !matched {
-		if !Authorized(r.Header.Get("Authorization"), g.Token) {
+		if !g.localAuthorized(r, route.protocol) {
 			WriteError(w, 401, "unauthorized", "local API token required")
 			return
 		}
@@ -111,7 +133,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.Contains(r.URL.Path, "\\") || strings.Contains(r.URL.Path, "..") {
-		if !localAuthorized(r, g.Token, route.protocol) {
+		if !g.localAuthorized(r, route.protocol) {
 			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
 		} else {
 			g.writeError(w, route.protocol, 404, "unsupported_endpoint", "endpoint is outside the supported API families")
@@ -119,7 +141,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && mappedModelsAvailable(cfg, route.protocol, route.upstream) {
-		if !localAuthorized(r, g.Token, route.protocol) {
+		if !g.localAuthorized(r, route.protocol) {
 			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
 			return
 		}
@@ -127,7 +149,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet && mappedModelEndpoint(route, r.URL) && modelMappingsConfigured(cfg) {
-		if !localAuthorized(r, g.Token, route.protocol) {
+		if !g.localAuthorized(r, route.protocol) {
 			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
 			return
 		}
@@ -135,7 +157,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodGet && mappedModelEndpoint(route, r.URL) && modelMappingsConfigured(cfg) {
-		if !localAuthorized(r, g.Token, route.protocol) {
+		if !g.localAuthorized(r, route.protocol) {
 			g.writeError(w, route.protocol, 401, "unauthorized", "local API token required")
 			return
 		}
@@ -150,7 +172,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) ServeModels(w http.ResponseWriter, r *http.Request, protocol Protocol) {
 	cfg, revision := g.currentConfigSnapshot()
 	if mappedModelsAvailable(cfg, protocol, "/models") {
-		if !localAuthorized(r, g.Token, protocol) {
+		if !g.localAuthorized(r, protocol) {
 			g.writeError(w, protocol, 401, "unauthorized", "local API token required")
 			return
 		}
@@ -171,28 +193,19 @@ func (g *Gateway) ServeModels(w http.ResponseWriter, r *http.Request, protocol P
 }
 
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host, revision uint64, selected route, methodAllowed bool) {
-	if !localAuthorized(r, g.Token, selected.protocol) {
+	clientID, authenticated := g.resolveLocalClient(r, selected.protocol)
+	if !authenticated {
 		g.writeError(w, selected.protocol, 401, "unauthorized", "local API token required")
-		return
-	}
-	if !selected.pathAllowed {
-		g.writeError(w, selected.protocol, 404, "unsupported_endpoint", "resource is not supported for this protocol")
-		return
-	}
-	if !methodAllowed {
-		g.writeError(w, selected.protocol, 405, "unsupported_method", "method is not supported for this endpoint")
 		return
 	}
 	var selectedProvider config.Provider
 	var upstreamModel string
 	var mapped bool
-	if r.Header.Get("Upgrade") != "" || r.Method == "CONNECT" {
-		g.writeError(w, selected.protocol, 400, "unsupported_transport", "HTTP and SSE only")
-		return
-	}
-	automaticDone := g.preemptAutomaticDiscovery()
-	providerDone := g.preemptProviderDiscovery()
+	// Every authenticated request gets one observation and one ledger settlement,
+	// including requests rejected before upstream admission for an unsupported
+	// path, method or transport.
 	o := g.metrics.begin(selected.protocol, selected.generation)
+	ledger := g.beginLedger(r, selected, revision, clientID)
 	w = &observedWriter{ResponseWriter: w, o: o}
 	var observedKey string
 	var observedAlternate bool
@@ -203,6 +216,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		cancelled := o.cancelled(failure, r.Context().Err())
 		success, _ := o.outcome(cancelled)
 		g.metrics.finish(o, cancelled)
+		g.finishLedger(ledger, o, cancelled)
 		if observedKey != "" && selectedProvider.ID == "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
 			g.observeOpenAIRequest(cfg, revision, observedKey, selected.protocol, observedAlternate, o.status, success && o.terminalSeen)
 		}
@@ -218,6 +232,20 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			panic(failure)
 		}
 	}()
+	if !selected.pathAllowed {
+		g.writeError(w, selected.protocol, 404, "unsupported_endpoint", "resource is not supported for this protocol")
+		return
+	}
+	if !methodAllowed {
+		g.writeError(w, selected.protocol, 405, "unsupported_method", "method is not supported for this endpoint")
+		return
+	}
+	if r.Header.Get("Upgrade") != "" || r.Method == "CONNECT" {
+		g.writeError(w, selected.protocol, 400, "unsupported_transport", "HTTP and SSE only")
+		return
+	}
+	automaticDone := g.preemptAutomaticDiscovery()
+	providerDone := g.preemptProviderDiscovery()
 	if g.UserPaused() {
 		o.rejected = true
 		w.Header().Set("Retry-After", "1")
@@ -251,44 +279,29 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			return
 		}
 	}
-	for {
-		n := g.active.Load()
-		if n >= int32(cfg.MaxConcurrent) {
-			if automaticDone != nil && g.automaticWaiter.CompareAndSwap(false, true) {
-				timer := time.NewTimer(automaticDiscoveryPreemptionTimeout)
-				select {
-				case <-automaticDone:
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
-						}
-					}
-				case <-timer.C:
-				case <-r.Context().Done():
-					if !timer.Stop() {
-						select {
-						case <-timer.C:
-						default:
-						}
-					}
-					g.automaticWaiter.Store(false)
-					return
-				}
-				g.automaticWaiter.Store(false)
-				automaticDone = nil
-				continue
-			}
-			o.rejected = true
-			w.Header().Set("Retry-After", "1")
-			g.writeError(w, selected.protocol, 503, "capacity_exceeded", "all upstream request slots are occupied")
+	acquired, cancelled, rejectReason := g.acquireSlot(r.Context(), cfg, automaticDone)
+	if !acquired {
+		o.rejected = true
+		if cancelled {
 			return
 		}
-		if g.active.CompareAndSwap(n, n+1) {
-			break
+		if rejectReason == "proxy_paused" {
+			w.Header().Set("Retry-After", "1")
+			g.writeError(w, selected.protocol, 503, "proxy_paused", "proxy is paused; resume from tray or management")
+			return
 		}
+		if rejectReason == "maintenance" {
+			g.writeError(w, selected.protocol, 503, "maintenance", "device configuration or firmware maintenance in progress")
+			return
+		}
+		w.Header().Set("Retry-After", "1")
+		g.writeError(w, selected.protocol, 503, "capacity_exceeded", "all upstream request slots are occupied")
+		return
 	}
-	defer g.active.Add(-1)
+	defer func() {
+		g.active.Add(-1)
+		g.signalSlotFree()
+	}()
 	if g.maintenance.Load() {
 		o.rejected = true
 		g.writeError(w, selected.protocol, 503, "maintenance", "device configuration or firmware maintenance in progress")
@@ -317,6 +330,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		}
 	}
 	selectedProvider, upstreamModel, mapped = g.providerRoute(cfg, selected, r)
+	if ledger != nil {
+		ledger.route(cfg, selected, selectedProvider, upstreamModel, mapped, r)
+	}
 	// Legacy protocol switches apply only to the legacy single-upstream service.
 	// A configured mapping selects its named provider and is gated by that
 	// provider's native protocol instead of the old global switch.
@@ -384,19 +400,32 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			}
 		}
 	}
-	// A fresh transport per request disables connection reuse/replay of ambiguous requests.
 	headerTimeout := cfg.HeaderTimeout
 	if mapped && selectedProvider.TimeoutSeconds > 0 {
 		headerTimeout = selectedProvider.TimeoutSeconds
 	}
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ForceAttemptHTTP2: false, MaxConnsPerHost: 1, ResponseHeaderTimeout: time.Duration(headerTimeout) * time.Second, TLSHandshakeTimeout: time.Duration(cfg.ConnectTimeout) * time.Second, TLSClientConfig: g.TLSConfig}
-	connections := newRequestConnections(g.Dialer, time.Duration(cfg.ConnectTimeout)*time.Second, time.Duration(cfg.IdleTimeout)*time.Second)
-	// net/http can close a non-reusable connection on its read goroutine after
-	// ReverseProxy returns. Keep admission occupied through the serial CLOSE
-	// barrier so a following turn cannot claim a slot that is still in use.
-	defer connections.close()
-	tr.DialContext = connections.dial
-	defer tr.CloseIdleConnections()
+	var tr *http.Transport
+	if cfg.PoolEnabled {
+		keyPool := poolKey{
+			scheme:         target.Scheme,
+			host:           target.Host,
+			connectTimeout: cfg.ConnectTimeout,
+			headerTimeout:  headerTimeout,
+			idleTimeout:    cfg.IdleTimeout,
+			tlsConfig:      g.TLSConfig,
+		}
+		tr = g.pool.transport(g.Dialer, keyPool, cfg.QueueTimeout)
+	} else {
+		// Unpooled fallback disables connection reuse and compression when explicitly requested.
+		tr = &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ForceAttemptHTTP2: false, MaxConnsPerHost: 1, ResponseHeaderTimeout: time.Duration(headerTimeout) * time.Second, TLSHandshakeTimeout: time.Duration(cfg.ConnectTimeout) * time.Second, TLSClientConfig: g.TLSConfig}
+		connections := newRequestConnections(g.Dialer, time.Duration(cfg.ConnectTimeout)*time.Second, time.Duration(cfg.IdleTimeout)*time.Second)
+		// net/http can close a non-reusable connection on its read goroutine after
+		// ReverseProxy returns. Keep admission occupied through the serial CLOSE
+		// barrier so a following turn cannot claim a slot that is still in use.
+		defer connections.close()
+		tr.DialContext = connections.dial
+		defer tr.CloseIdleConnections()
+	}
 	p := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, BufferPool: buffers{}, ErrorLog: log.New(failureWriter{g}, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
 		path, rawPath := targetPathMode(target, pr.In.URL, selected, observedAlternate)
 		if namedPath != "" {
@@ -413,6 +442,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			pr.Out.Header.Set("x-api-key", key)
 		} else {
 			pr.Out.Header.Set("Authorization", "Bearer "+key)
+		}
+		if cfg.PoolEnabled {
+			// Let pooled Transport negotiate gzip and transparently gunzip responses
+			// so UART TLS traffic shrinks while SSE/usage parsers read plain UTF-8.
+			pr.Out.Header.Del("Accept-Encoding")
 		}
 		pr.Out.Header.Del("Cookie")
 		pr.Out.Header.Del("Proxy-Authorization")
@@ -446,10 +480,100 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			status = 504
 			code = "upstream_timeout"
 		}
+		o.errorCode = code
 		g.writeError(w, selected.protocol, status, code, "upstream connection failed; inspect local diagnostics")
 	}}
+	if ledger != nil {
+		ledger.forwarded = true
+	}
 	g.metrics.attempt(o)
 	p.ServeHTTP(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r)
+}
+
+func (g *Gateway) tryAcquireSlot(maxConcurrent int) bool {
+	for {
+		n := g.active.Load()
+		if n >= int32(maxConcurrent) {
+			return false
+		}
+		if g.active.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+func (g *Gateway) acquireSlot(ctx context.Context, cfg config.Host, automaticDone <-chan struct{}) (bool, bool, string) {
+	const maxBurstQueued = 16
+	for {
+		if g.tryAcquireSlot(cfg.MaxConcurrent) {
+			return true, false, ""
+		}
+		if automaticDone != nil && g.automaticWaiter.CompareAndSwap(false, true) {
+			timer := time.NewTimer(automaticDiscoveryPreemptionTimeout)
+			select {
+			case <-automaticDone:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			case <-timer.C:
+			case <-ctx.Done():
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				g.automaticWaiter.Store(false)
+				return false, true, ""
+			}
+			g.automaticWaiter.Store(false)
+			automaticDone = nil
+			continue
+		}
+		break
+	}
+	if cfg.QueueTimeout <= 0 {
+		return false, false, "capacity_exceeded"
+	}
+	if q := g.queued.Add(1); q > maxBurstQueued {
+		g.queued.Add(-1)
+		return false, false, "capacity_exceeded"
+	}
+	defer g.queued.Add(-1)
+
+	waitCtx, cancelWait := context.WithTimeout(ctx, time.Duration(cfg.QueueTimeout)*time.Second)
+	stopWake := context.AfterFunc(waitCtx, g.signalSlotFree)
+	defer func() {
+		stopWake()
+		cancelWait()
+	}()
+
+	g.queueMu.Lock()
+	if g.slotCond == nil {
+		g.slotCond = sync.NewCond(&g.queueMu)
+	}
+	for {
+		if g.UserPaused() {
+			g.queueMu.Unlock()
+			return false, false, "proxy_paused"
+		}
+		if g.maintenance.Load() {
+			g.queueMu.Unlock()
+			return false, false, "maintenance"
+		}
+		if g.tryAcquireSlot(cfg.MaxConcurrent) {
+			g.queueMu.Unlock()
+			return true, false, ""
+		}
+		if waitCtx.Err() != nil {
+			g.queueMu.Unlock()
+			return false, ctx.Err() != nil, "capacity_exceeded"
+		}
+		g.slotCond.Wait()
+	}
 }
 
 func routeUsesOpenAIDiscovery(selected route) bool {
@@ -662,20 +786,36 @@ func routeUsesModelMapping(selected route) bool {
 }
 
 func requestModel(r *http.Request) (string, error) {
+	metadata, err := requestModelMetadata(r)
+	return metadata.Model, err
+}
+
+type modelRequestMetadata struct {
+	Model  string `json:"model"`
+	Stream bool   `json:"stream"`
+}
+
+func requestModelMetadata(r *http.Request) (modelRequestMetadata, error) {
+	var payload modelRequestMetadata
 	if r.Body == nil {
-		return "", nil
+		return payload, nil
 	}
 	b, err := readBoundedRequestBody(r, 2<<20)
 	if err != nil {
-		return "", err
+		return payload, err
 	}
-	var payload struct {
-		Model string `json:"model"`
+	var raw struct {
+		Model  string          `json:"model"`
+		Stream json.RawMessage `json:"stream"`
 	}
-	if err := json.Unmarshal(b, &payload); err != nil {
-		return "", err
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return payload, err
 	}
-	return payload.Model, nil
+	payload.Model = raw.Model
+	// Stream is observational metadata. Its type must not add new validation
+	// or change what the existing model-routing path forwards to a provider.
+	_ = json.Unmarshal(raw.Stream, &payload.Stream)
+	return payload, nil
 }
 
 func rewriteModelBody(r *http.Request, model string) error {
@@ -756,6 +896,9 @@ func (g *Gateway) key(cfg config.Host, protocol Protocol) (string, error) {
 }
 
 func (g *Gateway) writeError(w http.ResponseWriter, protocol Protocol, status int, code, message string) {
+	if observed, ok := w.(*observedWriter); ok {
+		observed.o.errorCode = code
+	}
 	if protocol != ProtocolAnthropic {
 		WriteError(w, status, code, message)
 		return

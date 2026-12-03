@@ -13,7 +13,7 @@ func TestTransactionalValidationAndPersistence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, patch := range []string{`{"api_listen":"0.0.0.0:8765"}`, `{"upstream_url":"http://insecure"}`, `{"max_concurrent":5}`, `{"baud":null}`, `{"typo":1}`} {
+	for _, patch := range []string{`{"api_listen":"0.0.0.0:8765"}`, `{"upstream_url":"http://insecure"}`, `{"max_concurrent":33}`, `{"queue_timeout_seconds":121}`, `{"baud":null}`, `{"typo":1}`} {
 		var p map[string]json.RawMessage
 		json.Unmarshal([]byte(patch), &p)
 		if _, e = s.Update(p); e == nil {

@@ -373,6 +373,8 @@ type observation struct {
 	rejected                                          bool
 	model                                             string
 	publicModel                                       string
+	responseModel                                     string
+	errorCode                                         string
 	usage                                             *usage
 	metrics                                           *statistics
 	liveUsage                                         usage
@@ -846,7 +848,12 @@ func addUsage(bucket *UsageBucket, u *usage) {
 
 func (o *observation) outcome(cancelled bool) (success, unobserved bool) {
 	httpSuccess := o.status >= 200 && o.status < 400
-	unobserved = httpSuccess && o.generation && ((o.sse && !o.terminalSeen) || (o.protocol == ProtocolResponses && !o.terminalSeen)) && !cancelled && !o.streamError && !o.handlerFailure && !o.terminalFailure && !o.terminalIncomplete
+	// A generation redirect confirms only the HTTP exchange, not a successful
+	// generation. Its body is passed through without terminal observation or
+	// following the redirect; explicit failure/cancellation still takes priority.
+	generationRedirect := o.generation && o.status >= 300 && o.status < 400
+	missingTerminal := (o.sse || o.protocol == ProtocolResponses) && !o.terminalSeen
+	unobserved = httpSuccess && o.generation && (generationRedirect || missingTerminal) && !cancelled && !o.streamError && !o.handlerFailure && !o.terminalFailure && !o.terminalIncomplete
 	success = httpSuccess && !cancelled && !o.streamError && !o.handlerFailure && !o.terminalFailure && !o.terminalIncomplete && !unobserved
 	return success, unobserved
 }
@@ -1329,6 +1336,12 @@ func (b *usageBody) metadata(data []byte, eventType string) {
 	var model, status, object string
 	_ = json.Unmarshal(meta["model"], &model)
 	_ = json.Unmarshal(meta["object"], &object)
+	// The ledger stores response identity separately from the older aggregate
+	// model key. Keep their independent bounds within the existing body/event
+	// observation limits.
+	if responseModel := ledgerText(model, ledgerModelNameLimit); responseModel != "" {
+		b.o.responseModel = responseModel
+	}
 	if len(model) > 0 && len(model) <= 128 && !strings.ContainsAny(model, "\r\n\x00") {
 		b.o.model = model
 	}

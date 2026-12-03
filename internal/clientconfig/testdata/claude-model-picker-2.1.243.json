@@ -1,0 +1,10 @@
+{
+  "replaceBuiltInOptions": true,
+  "options": [
+    {
+      "model": "public-anth",
+      "label": "Claude Fixture",
+      "description": "Synthetic Anthropic"
+    }
+  ]
+}

@@ -152,16 +152,51 @@ func protocolEnabled(cfg config.Host, protocol Protocol) bool {
 	}
 }
 
-func localAuthorized(r *http.Request, token string, protocol Protocol) bool {
-	if protocol != ProtocolAnthropic {
-		return Authorized(r.Header.Get("Authorization"), token)
+func (g *Gateway) localAuthorized(r *http.Request, protocol Protocol) bool {
+	_, ok := g.resolveLocalClient(r, protocol)
+	return ok
+}
+
+func (g *Gateway) resolveLocalClient(r *http.Request, _ Protocol) (string, bool) {
+	var credential, clientID string
+	for _, name := range []string{"Authorization", "x-api-key"} {
+		values := r.Header.Values(name)
+		if len(values) == 0 {
+			continue
+		}
+		if len(values) != 1 || values[0] == "" {
+			return "", false
+		}
+		token := values[0]
+		if name == "Authorization" {
+			if !strings.HasPrefix(token, "Bearer ") {
+				return "", false
+			}
+			token = strings.TrimPrefix(token, "Bearer ")
+		}
+		id, ok := g.resolveCredential(token)
+		if !ok {
+			return "", false
+		}
+		if credential != "" && (id != clientID || subtle.ConstantTimeCompare([]byte(credential), []byte(token)) != 1) {
+			return "", false
+		}
+		credential, clientID = token, id
 	}
-	bearer, apiKey := r.Header.Get("Authorization"), r.Header.Get("x-api-key")
-	if bearer == "" && apiKey == "" {
-		return false
+	return clientID, clientID != ""
+}
+
+func (g *Gateway) resolveCredential(token string) (string, bool) {
+	if token == "" {
+		return "", false
 	}
-	if bearer != "" && !Authorized(bearer, token) {
-		return false
+	if g.Token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(g.Token)) == 1 {
+		return "legacy", true
 	}
-	return apiKey == "" || (token != "" && subtle.ConstantTimeCompare([]byte(apiKey), []byte(token)) == 1)
+	if g.ResolveClientToken != nil {
+		if id, ok := g.ResolveClientToken(token); ok && (id == "codex" || id == "claude") {
+			return id, true
+		}
+	}
+	return "", false
 }

@@ -33,6 +33,9 @@ func testGateway(t *testing.T, handler http.Handler) (*Gateway, *httptest.Server
 	cfg := config.Default()
 	cfg.UpstreamURL = up.URL + "/v1"
 	cfg.IdleTimeout = 2
+	cfg.MaxConcurrent = 4
+	cfg.QueueTimeout = 0
+	cfg.PoolEnabled = false
 	g := &Gateway{Config: func() config.Host { return cfg }, Dialer: &testDial{}, Key: func() (string, error) { return "upstream-secret", nil }, Token: "local-secret", TLSConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	proxy := httptest.NewServer(g)
 	t.Cleanup(up.Close)

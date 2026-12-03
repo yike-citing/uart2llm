@@ -167,7 +167,7 @@ func TestOpenAICredentialReplacementAdvancesPublicRevision(t *testing.T) {
 }
 func TestAdminRejectsOversizeAndUnknownFields(t *testing.T) {
 	s := testAdmin(t)
-	for _, b := range []string{`{"host":{"max_concurrent":9}}`, `{"unexpected":true}`, `{"host":{"serial_port":"` + strings.Repeat("x", 70000) + `"}}`} {
+	for _, b := range []string{`{"host":{"max_concurrent":33}}`, `{"unexpected":true}`, `{"host":{"serial_port":"` + strings.Repeat("x", 70000) + `"}}`} {
 		w := callAdmin(s, "PATCH", "/config", b, "admin-secret", "")
 		if w.Code != 400 {
 			t.Fatalf("accepted invalid request %d", w.Code)

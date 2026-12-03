@@ -1,0 +1,8 @@
+# synthetic fixture; unrelated comments and tables must survive
+model = "existing-model"
+
+[permissions]
+network = false
+
+[mcp_servers.fixture]
+command = "synthetic-mcp"

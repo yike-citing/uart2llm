@@ -114,22 +114,84 @@ bool u2_network_stream_valid(uint8_t channel, uint32_t session) {
            s->session == session && !is_cancelled(s, session) &&
            atomic_load(&s->network_epoch) == atomic_load(&network_epoch);
 }
-static char allowed_target[260];
+#define U2_MAX_TARGETS 32
+static char allowed_targets[U2_MAX_TARGETS][260];
+static size_t allowed_target_count;
+static size_t allowed_target_next;
 static uint32_t allowed_session;
 static portMUX_TYPE policy_guard = portMUX_INITIALIZER_UNLOCKED;
-esp_err_t u2_target_set(const char *host, int port) {
+
+static bool format_target(const char *host, int port, char out[260]) {
     if (!host || !*host || strlen(host) > 250 || port < 1 || port > 65535 ||
         strpbrk(host, "/\\ \r\n\t"))
-        return ESP_ERR_INVALID_ARG;
-    char target[260];
+        return false;
     if (strchr(host, ':') && host[0] != '[')
-        snprintf(target, sizeof(target), "[%s]:%d", host, port);
+        snprintf(out, 260, "[%s]:%d", host, port);
     else
-        snprintf(target, sizeof(target), "%s:%d", host, port);
+        snprintf(out, 260, "%s:%d", host, port);
+    return true;
+}
+
+esp_err_t u2_target_set(const char *host, int port) {
+    char target[260];
+    if (!format_target(host, port, target))
+        return ESP_ERR_INVALID_ARG;
     taskENTER_CRITICAL(&policy_guard);
-    strlcpy(allowed_target, target, sizeof(allowed_target));
-    allowed_session = u2_session;
+    if (allowed_session != u2_session) {
+        allowed_target_count = 0;
+        allowed_target_next = 0;
+        allowed_session = u2_session;
+    }
+    bool present = false;
+    for (size_t k = 0; k < allowed_target_count; k++) {
+        if (!strcmp(allowed_targets[k], target)) {
+            present = true;
+            break;
+        }
+    }
+    if (!present) {
+        strlcpy(allowed_targets[allowed_target_next], target, sizeof(allowed_targets[0]));
+        allowed_target_next = (allowed_target_next + 1) % U2_MAX_TARGETS;
+        if (allowed_target_count < U2_MAX_TARGETS)
+            allowed_target_count++;
+    }
     taskEXIT_CRITICAL(&policy_guard);
+    return ESP_OK;
+}
+
+esp_err_t u2_targets_set(cJSON *targets) {
+    if (!cJSON_IsArray(targets))
+        return ESP_ERR_INVALID_ARG;
+    int total = cJSON_GetArraySize(targets);
+    if (total < 0 || total > U2_MAX_TARGETS)
+        return ESP_ERR_INVALID_ARG;
+    char (*staged)[260] = total > 0 ? u2_buffer_alloc((size_t)total * sizeof(*staged)) : NULL;
+    if (total > 0 && !staged)
+        return ESP_ERR_NO_MEM;
+    int count = 0;
+    cJSON *item = NULL;
+    cJSON_ArrayForEach(item, targets) {
+        if (!cJSON_IsObject(item) || count >= total) {
+            free(staged);
+            return ESP_ERR_INVALID_ARG;
+        }
+        cJSON *h = cJSON_GetObjectItemCaseSensitive(item, "host");
+        cJSON *p = cJSON_GetObjectItemCaseSensitive(item, "port");
+        if (!cJSON_IsString(h) || !cJSON_IsNumber(p) || p->valuedouble != p->valueint ||
+            !format_target(h->valuestring, p->valueint, staged[count])) {
+            free(staged);
+            return ESP_ERR_INVALID_ARG;
+        }
+        count++;
+    }
+    taskENTER_CRITICAL(&policy_guard);
+    allowed_target_count = (size_t)count;
+    allowed_target_next = (size_t)count % U2_MAX_TARGETS;
+    allowed_session = u2_session;
+    for (int k = 0; k < count; k++)
+        strlcpy(allowed_targets[k], staged[k], sizeof(allowed_targets[0]));
+    taskEXIT_CRITICAL(&policy_guard);
+    free(staged);
     return ESP_OK;
 }
 
@@ -561,7 +623,15 @@ static void incoming_task(void *arg) {
             memcpy(target, m->data, m->len);
             target[m->len] = 0;
             taskENTER_CRITICAL(&policy_guard);
-            bool allowed = allowed_session == m->session && !strcmp(target, allowed_target);
+            bool allowed = false;
+            if (allowed_session == m->session) {
+                for (size_t k = 0; k < allowed_target_count; k++) {
+                    if (!strcmp(target, allowed_targets[k])) {
+                        allowed = true;
+                        break;
+                    }
+                }
+            }
             taskEXIT_CRITICAL(&policy_guard);
             if (!allowed) {
                 const char *error = "Target not authorized by management";

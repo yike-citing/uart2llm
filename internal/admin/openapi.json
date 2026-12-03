@@ -11,6 +11,1058 @@
     }
   ],
   "paths": {
+    "/admin/v1/catalog": {
+      "get": {
+        "summary": "Get published model catalog",
+        "operationId": "Get_published_model_catalog",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/catalog/discover": {
+      "post": {
+        "summary": "Discover provider models without publishing",
+        "operationId": "Discover_provider_models_without_publishing",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogDiscoverRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogDiscoverResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Provider catalog request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider catalog request timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/catalog/publish": {
+      "post": {
+        "summary": "Publish selected source models using revision CAS",
+        "operationId": "Publish_selected_source_models_using_revision_CAS",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogPublishRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "providers",
+                    "model_mappings",
+                    "revision",
+                    "mode",
+                    "legacy_providers"
+                  ],
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "model_mappings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "legacy_providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/requests": {
+      "get": {
+        "summary": "Query bounded request ledger",
+        "operationId": "Query_bounded_request_ledger",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC timestamp. Start inclusive, end exclusive; range at most 31 days. Defaults to the last 24 hours."
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC timestamp. Start inclusive, end exclusive; range at most 31 days. Defaults to the last 24 hours."
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider_id",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "in": "query",
+            "name": "protocol",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "chat",
+                "responses",
+                "anthropic"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "succeeded",
+                "failed",
+                "unknown",
+                "cancelled",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "provider",
+                "model",
+                "client",
+                "protocol"
+              ],
+              "default": "provider"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/usage/summary": {
+      "get": {
+        "summary": "Summarize bounded request ledger",
+        "operationId": "Summarize_bounded_request_ledger",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC timestamp. Start inclusive, end exclusive; range at most 31 days. Defaults to the last 24 hours."
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "description": "UTC timestamp. Start inclusive, end exclusive; range at most 31 days. Defaults to the last 24 hours."
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider_id",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "in": "query",
+            "name": "protocol",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "chat",
+                "responses",
+                "anthropic"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "succeeded",
+                "failed",
+                "unknown",
+                "cancelled",
+                "rejected"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "group_by",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "provider",
+                "model",
+                "client",
+                "protocol"
+              ],
+              "default": "provider"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/clients": {
+      "get": {
+        "summary": "List managed clients",
+        "operationId": "List_managed_clients",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/clients/{client}/plan": {
+      "post": {
+        "summary": "Preview client configuration changes",
+        "operationId": "Preview_client_configuration_changes",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientPlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/clients/{client}/apply": {
+      "post": {
+        "summary": "Apply a validated client plan",
+        "operationId": "Apply_a_validated_client_plan",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/v1/clients/{client}/restore": {
+      "post": {
+        "summary": "Restore owned client configuration fields",
+        "operationId": "Restore_owned_client_configuration_fields",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "browserSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "codex",
+                "claude"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [],
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Administration authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin or Host rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Revision, file ownership or maintenance conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Module or storage unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/P0Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/v1/session": {
       "post": {
         "summary": "Automatically create a passwordless local browser session",
@@ -1210,6 +2262,784 @@
   },
   "components": {
     "schemas": {
+      "P0Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "CatalogMetadata": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "apis": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "chat",
+                "responses",
+                "anthropic"
+              ]
+            }
+          },
+          "context_window": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "input_modalities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reasoning_efforts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "supports_tools": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider_id",
+          "provider_name",
+          "source_model",
+          "public_model",
+          "protocol"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "source_model": {
+            "type": "string"
+          },
+          "public_model": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "anthropic"
+            ]
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/CatalogMetadata"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogResponse": {
+        "type": "object",
+        "required": [
+          "models",
+          "revision"
+        ],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogModel"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogDiscoverRequest": {
+        "type": "object",
+        "required": [
+          "provider_id",
+          "revision"
+        ],
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogDiscoverResponse": {
+        "type": "object",
+        "required": [
+          "provider_id",
+          "revision",
+          "models"
+        ],
+        "properties": {
+          "provider_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogPublishRequest": {
+        "type": "object",
+        "required": [
+          "provider_id",
+          "revision",
+          "models"
+        ],
+        "properties": {
+          "provider_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "models": {
+            "type": "array",
+                "maxItems": 4096,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerTokens": {
+        "type": "object",
+        "required": [
+          "input",
+          "fresh_input",
+          "cache_read",
+          "cache_write",
+          "output",
+          "reasoning",
+          "total"
+        ],
+        "properties": {
+          "input": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fresh_input": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cache_read": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cache_write": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "output": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reasoning": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerStatus": {
+        "type": "object",
+        "required": [
+          "since",
+          "oldest",
+          "retained",
+          "truncated",
+          "last_saved_at",
+          "persistence_error",
+          "dropped"
+        ],
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "oldest": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "retained": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "last_saved_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "persistence_error": {
+            "type": "string"
+          },
+          "dropped": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerGroup": {
+        "type": "object",
+        "required": [
+          "key",
+          "total",
+          "succeeded",
+          "failed",
+          "unknown",
+          "cancelled",
+          "rejected",
+          "usage_reported",
+          "usage_missing",
+          "tokens"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "An empty string denotes missing attribution. The literal value unknown is a normal provider/model/client/protocol identity and is never merged with missing attribution."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_reported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/LedgerTokens"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerSummary": {
+        "type": "object",
+        "required": [
+          "total",
+          "succeeded",
+          "failed",
+          "unknown",
+          "cancelled",
+          "rejected",
+          "usage_reported",
+          "usage_missing",
+          "tokens",
+          "groups",
+          "status"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rejected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_reported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "usage_missing": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/LedgerTokens"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LedgerGroup"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/LedgerStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "finished_at",
+          "config_revision",
+          "provider_id",
+          "provider_name",
+          "client_id",
+          "protocol",
+          "endpoint",
+          "mapping_id",
+          "public_model",
+          "source_model",
+          "response_model",
+          "outcome",
+          "http_status",
+          "streaming",
+          "duration_ms",
+          "first_byte_ms",
+          "tokens"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "config_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "provider_name": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "mapping_id": {
+            "type": "string"
+          },
+          "public_model": {
+            "type": "string"
+          },
+          "source_model": {
+            "type": "string"
+          },
+          "response_model": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown",
+              "cancelled",
+              "rejected"
+            ]
+          },
+          "http_status": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "streaming": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": "number",
+            "minimum": 0
+          },
+          "first_byte_ms": {
+            "type": "number",
+            "minimum": 0,
+            "nullable": true
+          },
+          "tokens": {
+            "type": "object",
+            "nullable": true,
+            "allOf": [
+              {"$ref": "#/components/schemas/LedgerTokens"}
+            ]
+          },
+          "error_code": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LedgerPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit",
+          "status"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LedgerRecord"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "status": {
+            "$ref": "#/components/schemas/LedgerStatus"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClientBinding": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "model",
+          "state",
+          "updated_at",
+          "restart_required",
+          "warnings"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ManagedClient": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "config_path",
+          "version",
+          "state",
+          "available",
+          "message",
+          "binding"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "codex",
+              "claude"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "config_path": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unconfigured",
+              "active",
+              "drifted",
+              "error"
+            ]
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "object",
+            "nullable": true,
+            "allOf": [
+              {"$ref": "#/components/schemas/ClientBinding"}
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClientList": {
+        "type": "object",
+        "required": [
+          "clients"
+        ],
+        "properties": {
+          "clients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedClient"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClientPlanRequest": {
+        "type": "object",
+        "required": [
+          "model",
+          "revision"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "version": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClientApplyRequest": {
+        "type": "object",
+        "required": [
+          "plan_id"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClientPlan": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "client_id",
+          "model",
+          "revision",
+          "expires_at",
+          "restart_required",
+          "can_apply",
+          "warnings",
+          "files"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "restart_required": {
+            "type": "boolean"
+          },
+          "can_apply": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "action",
+                "changes"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "field",
+                      "before",
+                      "after"
+                    ],
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "before": {
+                        "type": "string"
+                      },
+                      "after": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "OpenAIDiscovery": {
         "type": "object",
         "required": ["status", "config_revision", "chat", "responses"],

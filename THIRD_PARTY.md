@@ -5,6 +5,7 @@
 | 组件 | 来源与构建入口 |
 |---|---|
 | Go 工具链与运行时 | `go.mod`、`packaging/licenses/Go-LICENSE.txt` |
+| go-toml/v2 2.4.3（MIT） | `github.com/pelletier/go-toml/v2`；版本与校验见 `go.mod` / `go.sum`，通知见 `packaging/licenses/go-toml-v2-LICENSE.txt`，同时嵌入单 EXE |
 | React / React DOM 与 Web 构建依赖 | `web/package.json`、`web/package-lock.json` |
 | wxWidgets / C++ 工具链 | `native/CMakeLists.txt`、`native/THIRD_PARTY.md` |
 | ESP-IDF、FreeRTOS、TLS 与 Wi-Fi 组件 | `firmware/main/idf_component.yml`、`firmware/dependencies.lock`、ESP-IDF 分发通知 |

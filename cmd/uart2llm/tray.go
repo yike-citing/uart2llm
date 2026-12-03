@@ -22,7 +22,7 @@ import (
 )
 
 func runTray(ctx context.Context, a *admin.Server, c *config.Store, s credentials.Store, d *device.Manager, g *gateway.Gateway) {
-	apiAddress, adminAddress := c.Get().APIListen, c.Get().AdminListen
+	apiAddress, adminAddress := a.ActualAPI, a.ActualAdmin
 	opts := tray.Options{Snapshot: func() tray.Snapshot {
 		data := a.Snapshot()
 		data["connection"] = d.Status()

@@ -25,6 +25,9 @@ func nativeGateway(t *testing.T, handler http.Handler, configure func(*config.Ho
 	cfg.OpenAIUnified = false
 	cfg.ResponsesEnabled, cfg.ResponsesURL, cfg.ResponsesKeySource = true, up.URL+"/v1", "dedicated"
 	cfg.AnthropicEnabled, cfg.AnthropicURL, cfg.AnthropicKeySource = true, up.URL+"/anthropic/v1", "dedicated"
+	cfg.MaxConcurrent = 4
+	cfg.QueueTimeout = 0
+	cfg.PoolEnabled = false
 	if configure != nil {
 		configure(&cfg)
 	}
@@ -58,7 +61,7 @@ func TestResponsesExactJoinHeadersQueryAndBody(t *testing.T) {
 		io.WriteString(w, `{"id":"resp","object":"response","status":"completed","model":"test","usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":{"reasoning_tokens":2}}}`)
 	}), nil)
 	r := request(http.MethodPost, proxy.URL+"/v1/responses?trace=a%2Fb", bytes.NewReader(wantBody))
-	r.Header.Set("x-api-key", "must-not-leak")
+	r.Header.Set("x-api-key", "local-secret")
 	r.Header.Set("Cookie", "session=must-not-leak")
 	res, err := http.DefaultClient.Do(r)
 	if err != nil {

@@ -36,12 +36,26 @@ type Provider struct {
 // ModelMapping exposes a stable public model while selecting a provider's
 // source model. Capability labels are descriptive and do not contain secrets.
 type ModelMapping struct {
-	SourceProvider  string   `json:"source_provider"`
-	SourceModel     string   `json:"source_model"`
-	DownstreamModel string   `json:"downstream_model"`
-	Order           int      `json:"order"`
-	Enabled         bool     `json:"enabled"`
-	Capabilities    []string `json:"capabilities,omitempty"`
+	ID              string         `json:"id,omitempty"`
+	SourceProvider  string         `json:"source_provider"`
+	SourceModel     string         `json:"source_model"`
+	DownstreamModel string         `json:"downstream_model"`
+	Order           int            `json:"order"`
+	Enabled         bool           `json:"enabled"`
+	Capabilities    []string       `json:"capabilities,omitempty"`
+	Metadata        *ModelMetadata `json:"metadata,omitempty"`
+}
+
+// ModelMetadata records explicitly declared capabilities; absent values are unknown.
+type ModelMetadata struct {
+	DisplayName      string   `json:"display_name,omitempty"`
+	APIs             []string `json:"apis,omitempty"`
+	ContextWindow    int      `json:"context_window,omitempty"`
+	MaxOutputTokens  int      `json:"max_output_tokens,omitempty"`
+	InputModalities  []string `json:"input_modalities,omitempty"`
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	SupportsTools    *bool    `json:"supports_tools,omitempty"`
+	Source           string   `json:"source,omitempty"`
 }
 
 func (p Provider) NativeProtocol() string {
@@ -93,6 +107,9 @@ func (p Provider) Validate() error {
 	if strings.TrimSpace(p.CredentialRef) == "" || len(p.CredentialRef) > 128 || strings.ContainsAny(p.CredentialRef, "\r\n") {
 		return errors.New("provider credential_ref is required")
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.CredentialRef)), "client-binding-") {
+		return errors.New("provider credential_ref uses a reserved client binding prefix")
+	}
 	if p.Protocol != "" && p.Protocol != "openai" && p.Protocol != "anthropic" {
 		return errors.New("provider protocol must be openai or anthropic")
 	}
@@ -118,6 +135,9 @@ func (p Provider) Validate() error {
 }
 
 func (m ModelMapping) Validate(providers map[string]Provider) error {
+	if m.ID != "" && !mappingIDPattern.MatchString(m.ID) {
+		return errors.New("mapping id must be 1..128 letters, digits, _ or -")
+	}
 	if strings.TrimSpace(m.SourceProvider) == "" || strings.TrimSpace(m.SourceModel) == "" || strings.TrimSpace(m.DownstreamModel) == "" {
 		return errors.New("mapping provider, source_model and downstream_model are required")
 	}
@@ -139,7 +159,7 @@ func (m ModelMapping) Validate(providers map[string]Provider) error {
 			return errors.New("mapping capability is invalid")
 		}
 	}
-	return nil
+	return m.Metadata.Validate()
 }
 
 func ValidateProvidersAndMappings(providers []Provider, mappings []ModelMapping) error {
@@ -163,9 +183,16 @@ func ValidateProvidersAndMappings(providers []Provider, mappings []ModelMapping)
 		byID[p.ID] = p
 	}
 	seenDownstream := map[string]bool{}
+	seenIDs := map[string]bool{}
 	for _, m := range mappings {
 		if err := m.Validate(byID); err != nil {
 			return err
+		}
+		if m.ID != "" {
+			if seenIDs[m.ID] {
+				return fmt.Errorf("duplicate mapping id %q", m.ID)
+			}
+			seenIDs[m.ID] = true
 		}
 		if m.Enabled {
 			if seenDownstream[m.DownstreamModel] {
@@ -184,7 +211,7 @@ func ValidateProviderCredentialRefs(providers []Provider) error {
 	credentialRefs := make(map[string]string, len(providers))
 	for _, provider := range providers {
 		ref := strings.ToLower(strings.TrimSpace(provider.CredentialRef))
-		if reservedCredentialRefs[ref] {
+		if reservedCredentialRefs[ref] || strings.HasPrefix(ref, "client-binding-") {
 			return fmt.Errorf("provider %q credential_ref is reserved", provider.ID)
 		}
 		if owner, exists := credentialRefs[ref]; exists {
@@ -210,7 +237,7 @@ func MergeProviderModels(providers []Provider, mappings []ModelMapping, provider
 	if !found {
 		return nil, 0, fmt.Errorf("provider %q is not configured", providerID)
 	}
-	out := append([]ModelMapping(nil), mappings...)
+	out := cloneMappings(mappings)
 	existingSource := make(map[string]bool, len(out))
 	usedDownstream := make(map[string]bool, len(out))
 	order := 0
@@ -299,7 +326,7 @@ func suffixedMappingName(base string, suffix int) string {
 }
 
 func SortMappings(mappings []ModelMapping) []ModelMapping {
-	out := append([]ModelMapping(nil), mappings...)
+	out := cloneMappings(mappings)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Order != out[j].Order {
 			return out[i].Order < out[j].Order

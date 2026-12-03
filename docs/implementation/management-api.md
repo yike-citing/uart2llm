@@ -22,6 +22,14 @@
 | GET /model-mappings、PUT /model-mappings | 读取或原子替换 downstream → provider/source model 映射。仅启用映射出现在模型目录；请求按映射路由且未匹配返回 `model_not_found`。 |
 | POST /provider-credentials | `{provider_id,key}` 将密钥写入 provider 的 Windows credential reference；响应只返回 saved/provider_id，绝不回显密钥。 |
 | POST /provider-models | `{provider_id,revision?}` 通过 ESP32 隧道读取该已保存 provider 的 `/models`，再以读取前配置版本做 CAS 原子追加默认映射。返回 `providers`（含 `credential_set`）、`model_mappings`、`revision`、`discovered_models`、`added`、`catalog_path`；保留已有别名、禁用项和同源映射。 |
+| GET /catalog?client=codex\|claude | 已发布目录与配置 revision；省略 client 返回所有启用模型，指定 client 按原生协议和声明的目录能力筛选。 |
+| POST /catalog/discover | `{provider_id,revision}` 仅获取候选，返回 `{provider_id,revision,models}`，不修改映射。 |
+| POST /catalog/publish | `{provider_id,revision,models}` 以 CAS 发布选中的候选子集，返回与 GET /providers 一致的完整快照；保留旧别名/停用状态。 |
+| GET /usage/requests、GET /usage/summary | 有界请求账本明细与汇总，支持 `start,end,provider_id,model,client_id,protocol,outcome,group_by,offset,limit`。缺失 usage 的 `tokens` 为 null。 |
+| GET /clients | 已知客户端、检测版本、配置位置和绑定状态，不接受任意路径。 |
+| POST /clients/{client}/plan | `{model,version,revision}` 返回脱敏预览、文件指纹关联的计划与兼容性原因；client 为 codex 或 claude。 |
+| POST /clients/{client}/apply | `{plan_id}` 应用未过期计划；配置 revision 或文件变化返回 409。 |
+| POST /clients/{client}/restore | `{}` 恢复工具拥有字段；外部冲突保持可见，成功后撤销绑定 token。 |
 | GET、POST /openai/discovery | GET 读取当前配置版本的有界缓存；POST 使用 `OPTIONS` 请求一次最长 20 秒的刷新。并发刷新可立即返回 `probing`，客户端仅在该状态下有界轮询 GET |
 | POST /openai/migrate | 仅旧版冲突配置可用；`{"source":"openai"}` 或 `{"source":"responses"}` 明确选择现有地址与凭据引用并原子统一 |
 | GET /api-token | 管理员主动请求时读取本地 API token；不返回上游 key |
@@ -61,7 +69,7 @@ OpenAI discovery 返回顶层 `status`、`checked_at`、`expires_at`、`config_r
 
 ## 错误与边界
 
-管理错误形如 `{"error":{"message":"...","type":"proxy_error","code":"management_error",...}}`，400 表示参数或设备业务失败，401/403 为认证/来源拒绝，409 为事务冲突。请求 JSON 上限 64 KiB，诊断只允许已定义动作。串口消息、日志、队列和订阅数量都有限额。
+管理错误形如 `{"error":{"message":"...","type":"proxy_error","code":"management_error",...}}`，400 表示参数或设备业务失败，401/403 为认证/来源拒绝，409 为事务冲突，503 表示模块或存储暂不可用。普通操作请求 JSON 上限 64 KiB；模型目录发布允许最多 4 MiB 加 64 KiB 封装开销，映射自身仍受 4096 条/4 MiB 限制。诊断只允许已定义动作。串口消息、日志、队列和订阅数量都有限额。
 
 API 代理在进入上游前检查路由、token 和容量；三个协议共用四路容量，第五路立即 503、带 Retry-After。生成/上传/任务创建不重放。SSE 中途失败关闭流并记一条不包含正文的错误；不补造 `[DONE]`。上游状态码、端到端头、压缩字节和事件内容透传，逐跳 HTTP 头由 Go HTTP 实现正确处理。TLS 证书按 Windows 信任根验证。
 

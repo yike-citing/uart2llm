@@ -5,10 +5,11 @@ import {EventRecovery} from './recovery';
 import {Obj,Point,activeUplinkLabel,aggregateProtocolStats,bytes,cellularStatus,computerLinkLabel,configurationRequiresNetwork,configuredProtocols,countdown,deviceTelemetryValue,explainError,fmt,formatTokenCount,fresh,knownOutcomeSuccessRate,metricBuckets,metricsPeriods,metricsQuery,metricsQueryKey,number,object,sampleHistory,transport,signalQuality,validateMetricsRange,wifiConnected,wifiStatus} from './model';
 import {Card,Chart,Icon,Stat,hasUnsavedChanges} from './components';
 import {Dashboard} from './dashboard';
+import {UsagePageView} from './usage';
 import {AppsPage,DevicePage,SettingsPage,MaintenancePage,UIContext} from './pages';
 import './style.css';
-const pages=[['overview','总览','grid'],['apps','接入应用','plug'],['device','设备与网络','device'],['settings','服务设置','settings'],['maintenance','诊断与维护','pulse']];
-const subtitles:Obj={overview:'连接、用量与设备健康，一目了然。',apps:'将本机代理连接到你习惯使用的 AI 应用。',device:'管理设备连接和无线网络。',settings:'配置模型服务与请求行为。',maintenance:'检查问题、导出诊断与维护设备。'};
+const pages=[['overview','总览','grid'],['apps','接入应用','plug'],['usage','请求统计','pulse'],['device','设备与网络','device'],['settings','服务设置','settings'],['maintenance','诊断与维护','pulse']];
+const subtitles:Obj={usage:'按服务商、模型与客户端查看请求结果和用量。',overview:'连接、用量与设备健康，一目了然。',apps:'将本机代理连接到你习惯使用的 AI 应用。',device:'管理设备连接和无线网络。',settings:'配置模型服务与请求行为。',maintenance:'检查问题、导出诊断与维护设备。'};
 function espValue(device:Obj,key:string,...aliases:string[]){return deviceTelemetryValue(device,key,...aliases);}
 function cellTransportLabel(value:unknown){const raw=String(value||'');return raw==='uart_ppp'?'UART PPP':raw==='usb_rndis'?'USB RNDIS':'';}
 function App(){
@@ -59,7 +60,7 @@ function App(){
  <div className={'connection-banner '+(statusGood?'ready':'attention')}><div className="banner-icon"><Icon name={statusGood?'check':'plug'}/></div><div><strong>{status}</strong><p>{statusGood?`本机 → ${kind==='USB'?'原生 USB':kind} → ${uplink} · 已配置 ${readyProtocolNames}`:llm.paused?'已有回答继续完成；恢复后接受新请求。':!state.connected?'请在“设备与网络”中选择并连接开发板。':!state.paired?'请完成设备配对，随后配置上行网络。':!isFresh?'当前显示上一次数据，正在等待有效的新快照。':net.connected&&!serviceConfigured?(providerCatalogMode==='mapped'?'请在“模型服务”中添加服务商，并启用至少一条模型映射。':'请在服务设置中至少保存一个已启用协议的地址和有效凭据。'):cellularCapable?'请检查 Wi-Fi 或 4G 设置及设备网络状态。':'请检查 Wi-Fi 网络名称、密码和设备信号。'}</p></div><button disabled={blocked} onClick={()=>action('/proxy/pause',{paused:!llm.paused},llm.paused?'已恢复接收新请求。':'已暂停新请求，已有回答继续完成。')}>{llm.paused?'恢复代理':'暂停代理'}</button></div>
 
   {page==='overview'&&<Dashboard state={state} config={config} llm={llm} device={d} network={net} history={history} metrics={metrics} period={metricsPeriod} setPeriod={setMetricsPeriod} customStart={customStart} customEnd={customEnd} setCustomStart={setCustomStart} setCustomEnd={setCustomEnd} metricsLoading={metricsLoading} metricsError={metricsError} isFresh={isFresh} onRefresh={()=>void run(reload,'仪表盘已刷新。')} onNavigate={navigate}/>}
- {page==='apps'&&<AppsPage ui={ui}/>} {page==='device'&&<DevicePage ui={ui}/>} {page==='settings'&&<SettingsPage ui={ui}/>} {page==='maintenance'&&<MaintenancePage ui={ui}/>}
+ {page==='apps'&&<AppsPage ui={ui}/>} {page==='usage'&&<UsagePageView/>} {page==='device'&&<DevicePage ui={ui}/>} {page==='settings'&&<SettingsPage ui={ui}/>} {page==='maintenance'&&<MaintenancePage ui={ui}/>}
  <footer><span><span className={'status-dot '+(isFresh?'good':'')}/>{feed} · 最近快照 {state.sampled_at?new Date(state.sampled_at).toLocaleTimeString('zh-CN'):'—'}</span><span>关闭页面，代理继续运行</span></footer></>}
  </main></div>;
 }

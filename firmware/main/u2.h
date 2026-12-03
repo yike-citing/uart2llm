@@ -72,6 +72,7 @@ bool u2_network_ready(void);
 void u2_network_cancel(uint8_t channel, uint32_t session, uint32_t sequence);
 void u2_network_abort(uint8_t channel, uint32_t session, uint32_t open_sequence);
 esp_err_t u2_target_set(const char *host, int port);
+esp_err_t u2_targets_set(cJSON *targets);
 cJSON *u2_wifi_scan(void);
 void u2_management_init(void);
 void u2_management_task(void *arg);

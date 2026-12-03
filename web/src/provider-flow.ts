@@ -59,7 +59,32 @@ export function mappingValidation(mappings: Obj[], providers: Obj[]): string {
     return '启用的映射需要选择已启用服务商。';
   }
   if (new Set(enabled.map(mapping => String(mapping.downstream_model))).size !== enabled.length) return '启用的下游模型名必须唯一。';
+  for (const mapping of mappings) {
+    const metadata = mapping.metadata;
+    if (!metadata) continue;
+    if (['context_window','max_output_tokens'].some(key => metadata[key] !== undefined && (!Number.isSafeInteger(metadata[key]) || metadata[key] < 0))) return '上下文窗口和最大输出必须为非负整数；0 表示未知。';
+    if (metadata.context_window > 0 && metadata.max_output_tokens > metadata.context_window) return '最大输出不能超过上下文窗口。';
+  }
   return '';
+}
+
+export function selectedCandidates(candidates: string[], selected: string[]): string[] {
+  return [...new Set(candidates)].filter(model => selected.includes(model));
+}
+
+export async function discoverProviderModels(request: ProviderFlowRequest, providerID: string, revision: number|undefined): Promise<{models:string[];selected:string[];revision:number}> {
+  if (revision === undefined) throw new Error('请先读取配置版本。');
+  const result = await request('/catalog/discover','POST',{provider_id:providerID,revision}) as Obj;
+  if (result.provider_id !== providerID || result.revision !== revision) throw new Error('配置版本已变化，请重新读取后获取候选。');
+  if (!Array.isArray(result.models) || result.models.some(model => typeof model !== 'string')) throw new Error('服务商返回了无效的候选列表，请重试。');
+  return {models:[...new Set<string>(result.models)],selected:[],revision};
+}
+
+export async function publishProviderModels(request: ProviderFlowRequest, providerID: string, revision: number|undefined, candidates: string[], selected: string[]): Promise<ProviderSnapshot> {
+  if (revision === undefined) throw new Error('请先读取配置版本。');
+  const models = selectedCandidates(candidates, selected);
+  if (!models.length) throw new Error('请至少勾选一个候选模型。');
+  return providerSnapshot(await request('/catalog/publish','POST',{provider_id:providerID,revision,models}));
 }
 
 export type ProviderFlowRequest = (path: string, method?: string, body?: unknown) => Promise<unknown>;
@@ -68,12 +93,11 @@ export type ProviderFlowResult = {
   snapshot: ProviderSnapshot;
   savedCredentialIds: string[];
   credentialFailures: string[];
-  discoveryFailures: string[];
   refreshFailures: string[];
 };
 
 /**
- * Commit provider metadata/mappings, then credentials and discovery in CAS
+ * Commit provider metadata/mappings, then credentials in CAS
  * order. The component uses the returned snapshots wholesale so aliases,
  * disabled rows and server ordering cannot be lost to a client-side merge.
  */
@@ -103,7 +127,6 @@ export async function saveProviderFlow(options: {
   let current = initial;
   const savedCredentialIds: string[] = [];
   const credentialFailures: string[] = [];
-  const discoveryFailures: string[] = [];
   const refreshFailures: string[] = [];
   const changed = options.providers.filter(provider => {
     const previous = options.baselineProviders.find(item => item.id === provider.id);
@@ -120,27 +143,16 @@ export async function saveProviderFlow(options: {
         current = providerSnapshot(await options.request('/providers'));
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        // A successful credential write followed by a failed metadata read
-        // cannot safely continue a revisioned discovery request.
+        // Credential writes may have committed even if refreshing their
+        // metadata fails. Do not keep a committed secret in the local draft.
         if (savedCredentialIds.includes(String(provider.id))) refreshFailures.push(`${provider.display_name || provider.id}: ${detail}`);
         else credentialFailures.push(`${provider.display_name || provider.id}: ${detail}`);
         continue;
       }
     }
-    const now = current.providers.find(item => item.id === provider.id) || provider;
-    if (providerConnectionChanged(options.baselineProviders.find(item => item.id === provider.id), provider) || key || now.credential_set) {
-      try {
-        current = providerSnapshot(await options.request('/provider-models','POST',{provider_id:provider.id,revision:current.revision}));
-      } catch (error) {
-        discoveryFailures.push(`${provider.display_name || provider.id}: ${error instanceof Error ? error.message : String(error)}`);
-        // Keep the saved metadata and any unsaved credential draft intact.
-        try { current = providerSnapshot(await options.request('/providers')); } catch { /* preserve original failure */ }
-      }
-    }
   }
-  // Always refresh the parent configuration after a commit or discovery
-  // failure, so readiness badges cannot remain stale.
+  // Refresh readiness even after a partial credential failure.
   try { await options.refreshParent(); }
   catch (error) { refreshFailures.push(error instanceof Error ? error.message : String(error)); }
-  return {snapshot:current,savedCredentialIds,credentialFailures,discoveryFailures,refreshFailures};
+  return {snapshot:current,savedCredentialIds,credentialFailures,refreshFailures};
 }

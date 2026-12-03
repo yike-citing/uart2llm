@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,8 @@ type Manager struct {
 	rpcID       atomic.Uint64
 	recovery    *time.Timer
 	configEpoch uint64
+	linkEpoch   uint64
+	targets     map[string]bool
 }
 
 func New(store credentials.Store) *Manager { return &Manager{store: store} }
@@ -76,6 +79,8 @@ func (m *Manager) Connect(ctx context.Context, name string, baud int, flow bool)
 	m.baud = baud
 	m.flow = flow
 	m.lastError = ""
+	m.targets = map[string]bool{}
+	m.linkEpoch++
 	m.mu.Unlock()
 	return nil
 }
@@ -90,6 +95,8 @@ func (m *Manager) disconnect() {
 	m.l = nil
 	m.s = nil
 	m.p = nil
+	m.targets = nil
+	m.linkEpoch++
 	m.mu.Unlock()
 	if l != nil {
 		_ = l.Close()
@@ -125,6 +132,8 @@ func (m *Manager) Pair(ctx context.Context, username, password string) error {
 	m.mu.Lock()
 	m.s = s
 	m.lastError = ""
+	m.targets = map[string]bool{}
+	m.linkEpoch++
 	m.mu.Unlock()
 	_, e = m.rpc(ctx, "device.self_test", map[string]any{})
 	return e
@@ -151,30 +160,107 @@ func (m *Manager) Status() map[string]any {
 	}
 	return out
 }
-func (m *Manager) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (m *Manager) SessionEpoch() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.linkEpoch
+}
+
+func normalizeTarget(address string) (string, int, string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", 0, "", err
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 || host == "" {
+		return "", 0, "", errors.New("invalid target host or port")
+	}
+	return host, number, net.JoinHostPort(host, strconv.Itoa(number)), nil
+}
+
+// SyncTargets pre-authorizes a set of host:port destinations for the current
+// serial session. Older firmware without targets.set falls back to lazy target.set.
+func (m *Manager) SyncTargets(ctx context.Context, addresses []string) error {
+	seen := make(map[string]bool, len(addresses))
+	items := make([]map[string]any, 0, len(addresses))
+	keys := make([]string, 0, len(addresses))
+	for _, addr := range addresses {
+		host, port, key, err := normalizeTarget(addr)
+		if err != nil || seen[key] {
+			continue
+		}
+		seen[key] = true
+		items = append(items, map[string]any{"host": host, "port": port})
+		keys = append(keys, key)
+		if len(items) >= 32 {
+			break
+		}
+	}
 	m.op.Lock()
+	defer m.op.Unlock()
 	m.mu.RLock()
 	l, s := m.l, m.s
 	m.mu.RUnlock()
+	if s == nil || !s.Ready() {
+		return errors.New("device disconnected or unpaired")
+	}
+	if _, err := m.rpc(ctx, "targets.set", map[string]any{"targets": items}); err != nil {
+		var rejection *RPCRejection
+		if errors.As(err, &rejection) {
+			return nil
+		}
+		return err
+	}
+	m.mu.Lock()
+	if m.l == l && m.s == s {
+		m.targets = make(map[string]bool, len(keys))
+		for _, k := range keys {
+			m.targets[k] = true
+		}
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, number, key, e := normalizeTarget(address)
+	if e != nil {
+		return nil, e
+	}
+	m.mu.RLock()
+	l, s := m.l, m.s
+	cached := m.targets != nil && m.targets[key]
+	m.mu.RUnlock()
 	if l == nil || s == nil || !s.Ready() {
-		m.op.Unlock()
 		return nil, errors.New("device disconnected or unpaired")
 	}
-	host, port, e := net.SplitHostPort(address)
-	if e != nil {
+	if !cached {
+		m.op.Lock()
+		m.mu.RLock()
+		l2, s2 := m.l, m.s
+		cached2 := m.targets != nil && m.targets[key]
+		m.mu.RUnlock()
+		if l2 == nil || s2 == nil || !s2.Ready() {
+			m.op.Unlock()
+			return nil, errors.New("device disconnected or unpaired")
+		}
+		l, s = l2, s2
+		if !cached2 {
+			if _, e = m.rpc(ctx, "target.set", map[string]any{"host": host, "port": number}); e != nil {
+				m.op.Unlock()
+				return nil, e
+			}
+			m.mu.Lock()
+			if m.l == l && m.s == s {
+				if m.targets == nil {
+					m.targets = map[string]bool{}
+				}
+				m.targets[key] = true
+			}
+			m.mu.Unlock()
+		}
 		m.op.Unlock()
-		return nil, e
 	}
-	var number int
-	if _, e = fmt.Sscanf(port, "%d", &number); e != nil {
-		m.op.Unlock()
-		return nil, e
-	}
-	if _, e = m.rpc(ctx, "target.set", map[string]any{"host": host, "port": number}); e != nil {
-		m.op.Unlock()
-		return nil, e
-	}
-	m.op.Unlock()
 	return l.DialContext(ctx, network, address)
 }
 func (m *Manager) RPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
