@@ -384,6 +384,7 @@ type observation struct {
 	outputEstimate                                    uint64
 	estimateRemainder                                 float64
 	estimateSeconds                                   map[int64]uint64
+	toolCalls                                         atomic.Int32
 }
 
 type usage struct {
@@ -1411,12 +1412,16 @@ func (b *usageBody) metadata(data []byte, eventType string) {
 	}
 	estimate := estimateRawOutput(root, b.protocol, eventType)
 	if estimate > 0 && b.o.metrics != nil {
+		b.o.markFirstOutput()
 		estimate += b.o.estimateRemainder
 		whole := uint64(estimate)
 		b.o.estimateRemainder = estimate - float64(whole)
 		if whole > 0 {
 			b.o.metrics.observeEstimated(b.o, whole)
 		}
+	}
+	if calls := countResponseToolCalls(root, b.protocol, eventType, b.sse); calls > 0 {
+		b.o.toolCalls.Add(int32(calls))
 	}
 	usageMap := rawObject(meta, "usage")
 	if usageMap == nil {
@@ -1593,4 +1598,87 @@ func (o *observation) cancelled(failure any, requestErr error) bool {
 		return false
 	}
 	return cancelled
+}
+
+func countResponseToolCalls(root map[string]json.RawMessage, protocol Protocol, eventType string, sse bool) int {
+	switch protocol {
+	case ProtocolChat:
+		var choices []map[string]json.RawMessage
+		if json.Unmarshal(root["choices"], &choices) != nil {
+			return 0
+		}
+		count := 0
+		for _, ch := range choices {
+			if sse {
+				if delta := rawObject(ch, "delta"); delta != nil {
+					var tc []map[string]json.RawMessage
+					if json.Unmarshal(delta["tool_calls"], &tc) == nil {
+						for _, call := range tc {
+							var id string
+							if json.Unmarshal(call["id"], &id) == nil && id != "" {
+								count++
+							}
+						}
+					}
+				}
+			} else if msg := rawObject(ch, "message"); msg != nil {
+				var tc []json.RawMessage
+				if json.Unmarshal(msg["tool_calls"], &tc) == nil {
+					count += len(tc)
+				}
+			}
+		}
+		return count
+	case ProtocolResponses:
+		if sse {
+			if eventType != "response.output_item.added" {
+				return 0
+			}
+			if item := rawObject(root, "item"); item != nil {
+				var typ string
+				if json.Unmarshal(item["type"], &typ) == nil && (typ == "function_call" || typ == "custom_tool_call" || typ == "mcp_call") {
+					return 1
+				}
+			}
+			return 0
+		}
+		var out []map[string]json.RawMessage
+		if json.Unmarshal(root["output"], &out) == nil {
+			count := 0
+			for _, item := range out {
+				var typ string
+				if json.Unmarshal(item["type"], &typ) == nil && (typ == "function_call" || typ == "custom_tool_call" || typ == "mcp_call") {
+					count++
+				}
+			}
+			return count
+		}
+		return 0
+	case ProtocolAnthropic:
+		if sse {
+			if eventType != "content_block_start" {
+				return 0
+			}
+			if block := rawObject(root, "content_block"); block != nil {
+				var typ string
+				if json.Unmarshal(block["type"], &typ) == nil && (typ == "tool_use" || typ == "server_tool_use") {
+					return 1
+				}
+			}
+			return 0
+		}
+		var content []map[string]json.RawMessage
+		if json.Unmarshal(root["content"], &content) == nil {
+			count := 0
+			for _, block := range content {
+				var typ string
+				if json.Unmarshal(block["type"], &typ) == nil && (typ == "tool_use" || typ == "server_tool_use") {
+					count++
+				}
+			}
+			return count
+		}
+		return 0
+	}
+	return 0
 }

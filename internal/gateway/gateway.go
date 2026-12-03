@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"uart2llm/internal/config"
+	"uart2llm/internal/inspector"
 	usageledger "uart2llm/internal/usage"
 )
 
@@ -42,6 +43,7 @@ type Gateway struct {
 	ProviderKey        func(string) (string, error)
 	Token              string
 	UsageLedger        *usageledger.Store
+	Inspector          *inspector.Store
 	ResolveClientToken func(string) (string, bool)
 	TLSConfig          *tls.Config
 	LogFailure         func(string)
@@ -207,6 +209,14 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 	// path, method or transport.
 	o := g.metrics.begin(selected.protocol, selected.generation)
 	ledger := g.beginLedger(r, selected, revision, clientID)
+	var insp *inspectCapture
+	if g.Inspector != nil && g.Inspector.Enabled() {
+		insp = newInspectCapture(r, clientID, selected.upstream)
+		if r.Body != nil {
+			r.Body = &inspectBody{ReadCloser: r.Body, c: insp}
+		}
+		w = &inspectWriter{ResponseWriter: w, c: insp}
+	}
 	w = &observedWriter{ResponseWriter: w, o: o}
 	var observedKey string
 	var observedAlternate bool
@@ -218,6 +228,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		success, _ := o.outcome(cancelled)
 		g.metrics.finish(o, cancelled)
 		g.finishLedger(ledger, o, cancelled)
+		if insp != nil {
+			insp.record(g.Inspector, o, selectedProvider.ID, o.publicModel, upstreamModel, bridged)
+		}
 		if observedKey != "" && selectedProvider.ID == "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
 			g.observeOpenAIRequest(cfg, revision, observedKey, selected.protocol, observedAlternate, o.status, success && o.terminalSeen)
 		}
@@ -1089,3 +1102,138 @@ type buffers struct{}
 
 func (buffers) Get() []byte { return make([]byte, 16*1024) }
 func (buffers) Put([]byte)  {}
+
+type inspectCapture struct {
+	mu            sync.Mutex
+	entry         inspector.Entry
+	reqBuf        bytes.Buffer
+	reqTruncated  bool
+	reqTotal      int
+	respBuf       bytes.Buffer
+	respTruncated bool
+	respTotal     int
+}
+
+func newInspectCapture(r *http.Request, clientID, upstreamPath string) *inspectCapture {
+	return &inspectCapture{
+		entry: inspector.Entry{
+			EntrySummary: inspector.EntrySummary{
+				Timestamp: time.Now().UTC(),
+				ClientID:  clientID,
+				Method:    r.Method,
+				Path:      upstreamPath,
+			},
+			ReqHeaders: inspector.RedactHTTPHeaders(r.Header),
+		},
+	}
+}
+
+func (c *inspectCapture) addReq(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.reqTotal += len(p)
+	if !c.reqTruncated {
+		rem := inspector.MaxBodyBytes - c.reqBuf.Len()
+		if len(p) <= rem {
+			_, _ = c.reqBuf.Write(p)
+		} else {
+			if rem > 0 {
+				_, _ = c.reqBuf.Write(p[:rem])
+			}
+			c.reqTruncated = true
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *inspectCapture) addResp(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	c.mu.Lock()
+	c.respTotal += len(p)
+	if !c.respTruncated {
+		rem := inspector.MaxBodyBytes - c.respBuf.Len()
+		if len(p) <= rem {
+			_, _ = c.respBuf.Write(p)
+		} else {
+			if rem > 0 {
+				_, _ = c.respBuf.Write(p[:rem])
+			}
+			c.respTruncated = true
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *inspectCapture) record(store *inspector.Store, o *observation, providerID, publicModel, sourceModel string, bridged bool) {
+	if store == nil || !store.Enabled() {
+		return
+	}
+	c.mu.Lock()
+	entry := c.entry
+	entry.ProviderID = providerID
+	entry.PublicModel = publicModel
+	entry.SourceModel = sourceModel
+	entry.Bridged = bridged
+	entry.Status = o.status
+	entry.DurationMS = float64(time.Since(o.start)) / float64(time.Millisecond)
+	entry.ReqBytes = c.reqTotal
+	entry.RespBytes = c.respTotal
+	entry.ReqBody = c.reqBuf.String()
+	entry.RespBody = c.respBuf.String()
+	entry.ReqTruncated = c.reqTruncated
+	entry.RespTruncated = c.respTruncated
+	c.mu.Unlock()
+	store.Record(entry)
+}
+
+type inspectBody struct {
+	io.ReadCloser
+	c *inspectCapture
+}
+
+func (b *inspectBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.c.addReq(p[:n])
+	}
+	return n, err
+}
+
+type inspectWriter struct {
+	http.ResponseWriter
+	c       *inspectCapture
+	headers bool
+}
+
+func (w *inspectWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *inspectWriter) WriteHeader(status int) {
+	if !w.headers {
+		w.headers = true
+		w.c.mu.Lock()
+		w.c.entry.RespHeaders = inspector.RedactHTTPHeaders(w.ResponseWriter.Header())
+		w.c.mu.Unlock()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+func (w *inspectWriter) Write(p []byte) (int, error) {
+	if !w.headers {
+		w.headers = true
+		w.c.mu.Lock()
+		w.c.entry.RespHeaders = inspector.RedactHTTPHeaders(w.ResponseWriter.Header())
+		w.c.mu.Unlock()
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 {
+		w.c.addResp(p[:n])
+	}
+	return n, err
+}
+func (w *inspectWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}

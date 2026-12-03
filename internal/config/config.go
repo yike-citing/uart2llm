@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -11,7 +12,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
+
+type ModelPrice struct {
+	ModelPattern   string  `json:"model_pattern"`
+	Currency       string  `json:"currency"`
+	InputPerM      float64 `json:"input_per_m"`
+	OutputPerM     float64 `json:"output_per_m"`
+	CacheReadPerM  float64 `json:"cache_read_per_m,omitempty"`
+	CacheWritePerM float64 `json:"cache_write_per_m,omitempty"`
+}
 
 type Host struct {
 	APIListen       string `json:"api_listen"`
@@ -38,6 +50,7 @@ type Host struct {
 	PoolEnabled        bool            `json:"pool_enabled"`
 	Providers          *[]Provider     `json:"providers,omitempty"`
 	ModelMappings      *[]ModelMapping `json:"model_mappings,omitempty"`
+	Pricing            *[]ModelPrice   `json:"pricing,omitempty"`
 }
 
 const (
@@ -120,6 +133,24 @@ func (h Host) Validate() error {
 	}
 	if h.QueueTimeout < 0 || h.QueueTimeout > 120 {
 		return errors.New("queue_timeout_seconds must be 0..120")
+	}
+	if h.Pricing != nil {
+		if len(*h.Pricing) > 256 {
+			return errors.New("pricing overrides cannot exceed 256 entries")
+		}
+		for _, p := range *h.Pricing {
+			if strings.TrimSpace(p.ModelPattern) == "" || len(p.ModelPattern) > 128 || !utf8.ValidString(p.ModelPattern) || strings.IndexFunc(p.ModelPattern, unicode.IsControl) >= 0 {
+				return errors.New("pricing model_pattern must be non-empty valid text up to 128 bytes")
+			}
+			if p.Currency != "USD" && p.Currency != "CNY" {
+				return errors.New("pricing currency must be USD or CNY")
+			}
+			for _, rate := range []float64{p.InputPerM, p.OutputPerM, p.CacheReadPerM, p.CacheWritePerM} {
+				if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 || rate >= 1e6 {
+					return errors.New("pricing rates must be finite values in [0, 1000000)")
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -264,6 +295,10 @@ func cloneHost(h Host) Host {
 		mappings := cloneMappings(*h.ModelMappings)
 		clone.ModelMappings = &mappings
 	}
+	if h.Pricing != nil {
+		prices := append([]ModelPrice(nil), (*h.Pricing)...)
+		clone.Pricing = &prices
+	}
 	return clone
 }
 
@@ -277,7 +312,7 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 			return cloneHost(s.value), fmt.Errorf("%s cannot be null", k)
 		}
 		if _, ok := m[k]; !ok {
-			if k == "providers" || k == "model_mappings" {
+			if k == "providers" || k == "model_mappings" || k == "pricing" {
 				m[k] = x
 				continue
 			}

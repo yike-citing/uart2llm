@@ -81,3 +81,24 @@ func parseLedgerQuery(values url.Values, now time.Time) (usage.Query, error) {
 	}
 	return q, nil
 }
+
+func parseSeriesQuery(values url.Values, now time.Time) (usage.Query, string, error) {
+	bucket := values.Get("bucket")
+	if bucket != "" && bucket != "minute" && bucket != "hour" && bucket != "day" {
+		return usage.Query{}, "", errors.New("bucket must be minute, hour or day")
+	}
+	if values.Has("bucket") {
+		if len(values["bucket"]) != 1 || values.Get("bucket") == "" {
+			return usage.Query{}, "", errors.New("invalid bucket query parameter")
+		}
+		cloned := make(url.Values, len(values))
+		for k, v := range values {
+			if k != "bucket" {
+				cloned[k] = v
+			}
+		}
+		values = cloned
+	}
+	q, err := parseLedgerQuery(values, now)
+	return q, bucket, err
+}

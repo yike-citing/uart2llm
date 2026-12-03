@@ -93,28 +93,91 @@ type Page struct {
 }
 
 type Summary struct {
-	Total         uint64  `json:"total"`
-	Succeeded     uint64  `json:"succeeded"`
-	Failed        uint64  `json:"failed"`
-	Unknown       uint64  `json:"unknown"`
-	Cancelled     uint64  `json:"cancelled"`
-	Rejected      uint64  `json:"rejected"`
-	UsageReported uint64  `json:"usage_reported"`
-	UsageMissing  uint64  `json:"usage_missing"`
-	Tokens        Tokens  `json:"tokens"`
-	Groups        []Group `json:"groups"`
-	Status        Status  `json:"status"`
+	Total          uint64           `json:"total"`
+	Succeeded      uint64           `json:"succeeded"`
+	Failed         uint64           `json:"failed"`
+	Unknown        uint64           `json:"unknown"`
+	Cancelled      uint64           `json:"cancelled"`
+	Rejected       uint64           `json:"rejected"`
+	UsageReported  uint64           `json:"usage_reported"`
+	UsageMissing   uint64           `json:"usage_missing"`
+	Tokens         Tokens           `json:"tokens"`
+	CostByCurrency map[string]int64 `json:"cost_by_currency,omitempty"`
+	Groups         []Group          `json:"groups"`
+	Status         Status           `json:"status"`
 }
 
 type Group struct {
-	Key           string `json:"key"`
-	Total         uint64 `json:"total"`
-	Succeeded     uint64 `json:"succeeded"`
-	Failed        uint64 `json:"failed"`
-	Unknown       uint64 `json:"unknown"`
-	Cancelled     uint64 `json:"cancelled"`
-	Rejected      uint64 `json:"rejected"`
-	UsageReported uint64 `json:"usage_reported"`
-	UsageMissing  uint64 `json:"usage_missing"`
-	Tokens        Tokens `json:"tokens"`
+	Key            string           `json:"key"`
+	Total          uint64           `json:"total"`
+	Succeeded      uint64           `json:"succeeded"`
+	Failed         uint64           `json:"failed"`
+	Unknown        uint64           `json:"unknown"`
+	Cancelled      uint64           `json:"cancelled"`
+	Rejected       uint64           `json:"rejected"`
+	UsageReported  uint64           `json:"usage_reported"`
+	UsageMissing   uint64           `json:"usage_missing"`
+	Tokens         Tokens           `json:"tokens"`
+	CostByCurrency map[string]int64 `json:"cost_by_currency,omitempty"`
+}
+
+type Facets struct {
+	Providers []string `json:"providers"`
+	Models    []string `json:"models"`
+	Clients   []string `json:"clients"`
+	Protocols []string `json:"protocols"`
+	Outcomes  []string `json:"outcomes"`
+}
+
+type SeriesBucket struct {
+	Start           time.Time        `json:"start"`
+	Requests        uint64           `json:"requests"`
+	Succeeded       uint64           `json:"succeeded"`
+	Failed          uint64           `json:"failed"`
+	InputTokens     uint64           `json:"input_tokens"`
+	CacheReadTokens uint64           `json:"cache_read_tokens"`
+	OutputTokens    uint64           `json:"output_tokens"`
+	TotalTokens     uint64           `json:"total_tokens"`
+	AvgTTFTMS       *float64         `json:"avg_ttft_ms,omitempty"`
+	CostByCurrency  map[string]int64 `json:"cost_by_currency,omitempty"`
+}
+
+type SeriesResult struct {
+	Start   time.Time      `json:"start"`
+	End     time.Time      `json:"end"`
+	Bucket  string         `json:"bucket"`
+	Buckets []SeriesBucket `json:"buckets"`
+}
+
+type SessionSummary struct {
+	SessionID       string           `json:"session_id"`
+	ClientID        string           `json:"client_id"`
+	PrimaryModel    string           `json:"primary_model"`
+	Models          []string         `json:"models"`
+	ProviderNames   []string         `json:"provider_names"`
+	Turns           int              `json:"turns"`
+	ToolCalls       int              `json:"tool_calls"`
+	BridgedCount    int              `json:"bridged_count"`
+	InputTokens     uint64           `json:"input_tokens"`
+	CacheReadTokens uint64           `json:"cache_read_tokens"`
+	OutputTokens    uint64           `json:"output_tokens"`
+	TotalTokens     uint64           `json:"total_tokens"`
+	CostByCurrency  map[string]int64 `json:"cost_by_currency,omitempty"`
+	AvgTTFTMS       *float64         `json:"avg_ttft_ms,omitempty"`
+	StartedAt       time.Time        `json:"started_at"`
+	LastAt          time.Time        `json:"last_at"`
+	ErrorCount      int              `json:"error_count"`
+}
+
+type SessionsPage struct {
+	Items  []SessionSummary `json:"items"`
+	Total  int              `json:"total"`
+	Offset int              `json:"offset"`
+	Limit  int              `json:"limit"`
+	Status Status           `json:"status"`
+}
+
+type SessionDetail struct {
+	Summary SessionSummary `json:"summary"`
+	Records []Record       `json:"records"`
 }

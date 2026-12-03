@@ -11,6 +11,8 @@ import (
 	"uart2llm/internal/config"
 	"uart2llm/internal/credentials"
 	"uart2llm/internal/gateway"
+	"uart2llm/internal/inspector"
+	"uart2llm/internal/sessions"
 	usageledger "uart2llm/internal/usage"
 )
 
@@ -35,8 +37,16 @@ func configureAggregation(c *config.Store, secrets credentials.Store, g *gateway
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize client configuration manager (existing data preserved): %w", err), ledger.Close())
 	}
+	insp := inspector.New()
+	var localSessions *sessions.Scanner
+	if roots != nil {
+		localSessions = sessions.NewScanner(roots["claude"], roots["codex"])
+	} else {
+		localSessions = sessions.NewDefaultScanner()
+	}
 	g.UsageLedger = ledger
+	g.Inspector = insp
 	g.ResolveClientToken = clients.ResolveToken
-	a.Usage, a.Clients = ledger, clients
+	a.Usage, a.Clients, a.Inspector, a.LocalSessions = ledger, clients, insp, localSessions
 	return ledger.Close, nil
 }

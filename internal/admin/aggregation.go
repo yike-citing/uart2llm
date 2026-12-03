@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,9 +14,14 @@ import (
 	"uart2llm/internal/clientconfig"
 	"uart2llm/internal/config"
 	"uart2llm/internal/gateway"
+	"uart2llm/internal/inspector"
 	"uart2llm/internal/presets"
+	"uart2llm/internal/pricing"
+	"uart2llm/internal/sessions"
 	"uart2llm/internal/usage"
 )
+
+var errAggregationNotFound = errors.New("resource not found")
 
 // serveAggregation runs only after the common origin, session, mutation lock
 // and firmware checks in ServeHTTP. Modules are optional for older callers.
@@ -24,6 +30,9 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 	var err error
 	known := path == "/catalog" || strings.HasPrefix(path, "/catalog/") ||
 		path == "/presets" || path == "/providers/import-legacy" ||
+		path == "/pricing" ||
+		path == "/local-sessions" || strings.HasPrefix(path, "/local-sessions/") ||
+		path == "/inspector" || strings.HasPrefix(path, "/inspector/") ||
 		strings.HasPrefix(path, "/usage/") || path == "/clients" || strings.HasPrefix(path, "/clients/")
 	if !known {
 		return false
@@ -157,21 +166,154 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 				result = s.providerSnapshot(updated, updatedRevision)
 			}
 		}
-	case "GET /usage/requests", "GET /usage/summary":
-		var q usage.Query
-		q, err = parseLedgerQuery(query, time.Now().UTC())
+	case "GET /usage/requests", "GET /usage/summary", "GET /usage/facets", "GET /usage/series", "GET /usage/sessions":
+		switch path {
+		case "/usage/requests", "/usage/summary", "/usage/facets", "/usage/sessions":
+			var q usage.Query
+			q, err = parseLedgerQuery(query, time.Now().UTC())
+			if err != nil {
+				break
+			}
+			if s.Usage == nil {
+				err = clientconfig.ErrUnavailable
+				break
+			}
+			switch path {
+			case "/usage/requests":
+				result = s.Usage.Records(q)
+			case "/usage/summary":
+				result = s.Usage.Summary(q)
+			case "/usage/facets":
+				result = s.Usage.Facets(q)
+			case "/usage/sessions":
+				result = s.Usage.Sessions(q)
+			}
+		case "/usage/series":
+			q, bucket, qErr := parseSeriesQuery(query, time.Now().UTC())
+			if qErr != nil {
+				err = qErr
+				break
+			}
+			if s.Usage == nil {
+				err = clientconfig.ErrUnavailable
+				break
+			}
+			result = s.Usage.Series(q, bucket)
+		}
+	case "GET /pricing":
+		if len(query) != 0 {
+			err = errors.New("this endpoint does not accept query parameters")
+			break
+		}
+		h, revision := s.Config.Snapshot()
+		overrides := []config.ModelPrice{}
+		if h.Pricing != nil {
+			overrides = append(overrides, *h.Pricing...)
+		}
+		result = map[string]any{"overrides": overrides, "catalog": pricing.EffectiveCatalog(overrides), "revision": revision}
+	case "PUT /pricing":
+		var in struct {
+			Pricing  []config.ModelPrice `json:"pricing"`
+			Revision *uint64             `json:"revision"`
+		}
+		if decodeAggregation(w, r, &in, 256*1024) != nil || in.Revision == nil {
+			err = errors.New("pricing array and revision are required")
+			break
+		}
+		if in.Pricing == nil {
+			in.Pricing = []config.ModelPrice{}
+		}
+		raw, mErr := json.Marshal(in.Pricing)
+		if mErr != nil {
+			err = mErr
+			break
+		}
+		var updated config.Host
+		updated, err = s.Config.UpdateAtRevision(map[string]json.RawMessage{"pricing": raw}, in.Revision)
+		if err == nil {
+			overrides := []config.ModelPrice{}
+			if updated.Pricing != nil {
+				overrides = append(overrides, *updated.Pricing...)
+			}
+			result = map[string]any{"overrides": overrides, "catalog": pricing.EffectiveCatalog(overrides), "revision": s.Config.Revision()}
+		}
+	case "GET /local-sessions":
+		var clientFilter string
+		limit := 50
+		for key, value := range query {
+			if len(value) != 1 {
+				err = errors.New("invalid local-sessions query")
+				break
+			}
+			switch key {
+			case "client":
+				if value[0] != "" && value[0] != "claude" && value[0] != "codex" {
+					err = errors.New("client must be claude or codex")
+				} else {
+					clientFilter = value[0]
+				}
+			case "limit":
+				n, convErr := strconv.Atoi(value[0])
+				if convErr != nil || n < 1 || n > 200 {
+					err = errors.New("limit must be 1..200")
+				} else {
+					limit = n
+				}
+			default:
+				err = errors.New("unknown local-sessions query parameter")
+			}
+			if err != nil {
+				break
+			}
+		}
 		if err != nil {
 			break
 		}
-		if s.Usage == nil {
+		items := []sessions.LocalSummary{}
+		if s.LocalSessions != nil {
+			items = s.LocalSessions.List(clientFilter, limit)
+		}
+		result = map[string]any{"items": items}
+	case "GET /inspector":
+		if len(query) != 0 {
+			err = errors.New("this endpoint does not accept query parameters")
+			break
+		}
+		if s.Inspector == nil {
+			result = map[string]any{"status": inspector.Status{Capacity: inspector.MaxEntries}, "items": []inspector.EntrySummary{}}
+		} else {
+			items, st := s.Inspector.List()
+			result = map[string]any{"status": st, "items": items}
+		}
+	case "POST /inspector/toggle":
+		if s.Inspector == nil {
 			err = clientconfig.ErrUnavailable
 			break
 		}
-		if path == "/usage/requests" {
-			result = s.Usage.Records(q)
-		} else {
-			result = s.Usage.Summary(q)
+		var in struct {
+			Enabled    bool `json:"enabled"`
+			TTLMinutes int  `json:"ttl_minutes"`
 		}
+		if decodeAggregation(w, r, &in, 16*1024) != nil {
+			err = errors.New("invalid inspector toggle JSON")
+			break
+		}
+		if in.TTLMinutes < 0 || in.TTLMinutes > 60 {
+			err = errors.New("ttl_minutes must be 0..60")
+			break
+		}
+		result = map[string]any{"status": s.Inspector.Toggle(in.Enabled, time.Duration(in.TTLMinutes)*time.Minute)}
+	case "POST /inspector/clear":
+		if s.Inspector == nil {
+			err = clientconfig.ErrUnavailable
+			break
+		}
+		var in struct{}
+		if decodeAggregation(w, r, &in, 16*1024) != nil {
+			err = errors.New("inspector clear requires an empty JSON object")
+			break
+		}
+		result = map[string]any{"status": s.Inspector.Clear()}
 	case "GET /clients":
 		if s.Clients == nil {
 			err = clientconfig.ErrUnavailable
@@ -184,71 +326,140 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 		}
 		result = map[string]any{"clients": clients}
 	default:
-		parts := strings.Split(strings.TrimPrefix(path, "/clients/"), "/")
-		if r.Method != http.MethodPost || !strings.HasPrefix(path, "/clients/") || len(parts) != 2 ||
-			(parts[0] != "codex" && parts[0] != "claude" && parts[0] != "opencode") ||
-			(parts[1] != "plan" && parts[1] != "apply" && parts[1] != "switch" && parts[1] != "restore") {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/usage/sessions/"):
+			if len(query) != 0 {
+				err = errors.New("this endpoint does not accept query parameters")
+				break
+			}
+			if s.Usage == nil {
+				err = clientconfig.ErrUnavailable
+				break
+			}
+			id := strings.TrimPrefix(path, "/usage/sessions/")
+			if id == "" || strings.Contains(id, "/") || !boundedFilter(id, 128) {
+				err = errors.New("invalid session id")
+				break
+			}
+			detail, ok := s.Usage.SessionDetail(id)
+			if !ok {
+				err = errAggregationNotFound
+				break
+			}
+			result = detail
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/local-sessions/"):
+			if len(query) != 0 {
+				err = errors.New("this endpoint does not accept query parameters")
+				break
+			}
+			tail := strings.TrimPrefix(path, "/local-sessions/")
+			parts := strings.Split(tail, "/")
+			if len(parts) != 2 || (parts[0] != "claude" && parts[0] != "codex") || parts[1] == "" || strings.Contains(parts[1], "..") || !boundedFilter(parts[1], 256) {
+				errReply(w, http.StatusNotFound, errors.New("unknown local session endpoint"))
+				return true
+			}
+			if s.LocalSessions == nil {
+				err = errAggregationNotFound
+				break
+			}
+			detail, ok := s.LocalSessions.Get(parts[0], parts[1])
+			if !ok {
+				err = errAggregationNotFound
+				break
+			}
+			result = detail
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/inspector/"):
+			if len(query) != 0 {
+				err = errors.New("this endpoint does not accept query parameters")
+				break
+			}
+			id := strings.TrimPrefix(path, "/inspector/")
+			if id == "" || strings.Contains(id, "/") || !boundedFilter(id, 64) {
+				errReply(w, http.StatusNotFound, errors.New("unknown inspector entry"))
+				return true
+			}
+			if s.Inspector == nil {
+				err = errAggregationNotFound
+				break
+			}
+			entry, ok := s.Inspector.Get(id)
+			if !ok {
+				err = errAggregationNotFound
+				break
+			}
+			result = entry
+		case r.Method == http.MethodPost && strings.HasPrefix(path, "/clients/"):
+			parts := strings.Split(strings.TrimPrefix(path, "/clients/"), "/")
+			if len(parts) != 2 ||
+				(parts[0] != "codex" && parts[0] != "claude" && parts[0] != "opencode") ||
+				(parts[1] != "plan" && parts[1] != "apply" && parts[1] != "switch" && parts[1] != "restore") {
+				errReply(w, http.StatusNotFound, errors.New("unknown administration endpoint or method"))
+				return true
+			}
+			if s.Clients == nil {
+				err = clientconfig.ErrUnavailable
+				break
+			}
+			switch parts[1] {
+			case "plan":
+				var in struct {
+					Model       string  `json:"model"`
+					FastModel   string  `json:"fast_model"`
+					WireAPI     string  `json:"wire_api"`
+					Switchboard bool    `json:"switchboard"`
+					Version     string  `json:"version"`
+					Revision    *uint64 `json:"revision"`
+				}
+				if decodeAggregation(w, r, &in, 64*1024) != nil {
+					err = errors.New("invalid client plan JSON")
+					break
+				}
+				if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) || in.Revision == nil {
+					err = errors.New("a valid model and configuration revision are required")
+					break
+				}
+				result, err = s.Clients.Plan(parts[0], clientconfig.PlanRequest{Model: in.Model, FastModel: in.FastModel, WireAPI: in.WireAPI, Switchboard: in.Switchboard, Version: in.Version, Revision: *in.Revision})
+			case "switch":
+				var in clientconfig.SwitchRequest
+				if decodeAggregation(w, r, &in, 64*1024) != nil {
+					err = errors.New("invalid client switch JSON")
+					break
+				}
+				if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) {
+					err = errors.New("a valid model is required")
+					break
+				}
+				result, err = s.Clients.Switch(parts[0], in)
+			case "apply":
+				var in clientconfig.ApplyRequest
+				if decodeAggregation(w, r, &in, 64*1024) != nil {
+					err = errors.New("invalid client apply JSON")
+					break
+				}
+				if in.PlanID == "" || !boundedFilter(in.PlanID, 256) {
+					err = errors.New("a valid plan_id is required")
+					break
+				}
+				result, err = s.Clients.Apply(parts[0], in)
+			case "restore":
+				var in struct{}
+				if decodeAggregation(w, r, &in, 64*1024) != nil {
+					err = errors.New("restore requires an empty JSON object")
+					break
+				}
+				result, err = s.Clients.Restore(parts[0])
+			}
+		default:
 			errReply(w, http.StatusNotFound, errors.New("unknown administration endpoint or method"))
 			return true
-		}
-		if s.Clients == nil {
-			err = clientconfig.ErrUnavailable
-			break
-		}
-		switch parts[1] {
-		case "plan":
-			var in struct {
-				Model       string  `json:"model"`
-				FastModel   string  `json:"fast_model"`
-				WireAPI     string  `json:"wire_api"`
-				Switchboard bool    `json:"switchboard"`
-				Version     string  `json:"version"`
-				Revision    *uint64 `json:"revision"`
-			}
-			if decodeAggregation(w, r, &in, 64*1024) != nil {
-				err = errors.New("invalid client plan JSON")
-				break
-			}
-			if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) || in.Revision == nil {
-				err = errors.New("a valid model and configuration revision are required")
-				break
-			}
-			result, err = s.Clients.Plan(parts[0], clientconfig.PlanRequest{Model: in.Model, FastModel: in.FastModel, WireAPI: in.WireAPI, Switchboard: in.Switchboard, Version: in.Version, Revision: *in.Revision})
-		case "switch":
-			var in clientconfig.SwitchRequest
-			if decodeAggregation(w, r, &in, 64*1024) != nil {
-				err = errors.New("invalid client switch JSON")
-				break
-			}
-			if in.Model == "" || !boundedFilter(in.Model, 256) || !boundedFilter(in.FastModel, 256) || (in.WireAPI != "" && in.WireAPI != "responses" && in.WireAPI != "chat") || !boundedFilter(in.Version, 128) {
-				err = errors.New("a valid model is required")
-				break
-			}
-			result, err = s.Clients.Switch(parts[0], in)
-		case "apply":
-			var in clientconfig.ApplyRequest
-			if decodeAggregation(w, r, &in, 64*1024) != nil {
-				err = errors.New("invalid client apply JSON")
-				break
-			}
-			if in.PlanID == "" || !boundedFilter(in.PlanID, 256) {
-				err = errors.New("a valid plan_id is required")
-				break
-			}
-			result, err = s.Clients.Apply(parts[0], in)
-		case "restore":
-			var in struct{}
-			if decodeAggregation(w, r, &in, 64*1024) != nil {
-				err = errors.New("restore requires an empty JSON object")
-				break
-			}
-			result, err = s.Clients.Restore(parts[0])
 		}
 	}
 	if err != nil {
 		status := http.StatusBadRequest
 		var upstream *gateway.CatalogError
 		switch {
+		case errors.Is(err, errAggregationNotFound):
+			status = http.StatusNotFound
 		case errors.Is(err, clientconfig.ErrConflict), strings.Contains(err.Error(), "revision conflict"):
 			status = http.StatusConflict
 		case errors.Is(err, clientconfig.ErrUnavailable):

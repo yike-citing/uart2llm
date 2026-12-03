@@ -19,6 +19,7 @@ import (
 	"uart2llm/internal/clientconfig"
 	"uart2llm/internal/config"
 	"uart2llm/internal/gateway"
+	"uart2llm/internal/inspector"
 	"uart2llm/internal/usage"
 )
 
@@ -530,5 +531,63 @@ func TestM2PresetsSwitchboardOpenCodeAndLegacyImport(t *testing.T) {
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"active"`) {
 			t.Fatalf("switch %s failed: %d %s", client, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestM3PricingAnalyticsSessionsAndInspector(t *testing.T) {
+	s := testAdmin(t)
+	s.Usage, _ = usage.Open(filepath.Join(t.TempDir(), "usage.json"))
+	defer s.Usage.Close()
+
+	// Pricing GET + PUT
+	w := callAdmin(s, "GET", "/pricing", "", "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "deepseek-chat") {
+		t.Fatalf("GET /pricing failed: %d %s", w.Code, w.Body.String())
+	}
+	rev := s.Config.Revision()
+	w = callAdmin(s, "PUT", "/pricing", fmt.Sprintf(`{"revision":%d,"pricing":[{"model_pattern":"custom-*","currency":"USD","input_per_m":1.5,"output_per_m":3.0}]}`, rev), "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "custom-*") {
+		t.Fatalf("PUT /pricing failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Usage facets, series, sessions
+	now := time.Now().UTC()
+	cost := int64(500)
+	s.Usage.Append(usage.Record{
+		ID: "req-1", StartedAt: now.Add(-2 * time.Second), FinishedAt: now,
+		ProviderID: "ds", ProviderName: "DeepSeek", ClientID: "claude", Protocol: "anthropic",
+		Endpoint: "/anthropic/v1/messages", PublicModel: "deepseek-chat", SourceModel: "deepseek-chat",
+		Outcome: "succeeded", HTTPStatus: 200, DurationMS: 1000, SessionID: "sess-ui-1",
+		CostMicros: &cost, Currency: "CNY",
+		Tokens: &usage.Tokens{Input: 100, FreshInput: 100, Output: 50, Total: 150},
+	})
+	for _, path := range []string{"/usage/facets", "/usage/series?bucket=hour", "/usage/sessions", "/usage/sessions/sess-ui-1"} {
+		if w := callAdmin(s, "GET", path, "", "admin-secret", ""); w.Code != 200 {
+			t.Fatalf("GET %s status=%d body=%s", path, w.Code, w.Body.String())
+		}
+	}
+	if w := callAdmin(s, "GET", "/usage/sessions/missing", "", "admin-secret", ""); w.Code != 404 {
+		t.Fatalf("missing session status=%d", w.Code)
+	}
+
+	// Local sessions empty/read-only safe
+	w = callAdmin(s, "GET", "/local-sessions?limit=10", "", "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"items"`) {
+		t.Fatalf("GET /local-sessions failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Inspector toggle/clear without nil Inspector -> 503 then wired -> 200
+	if w := callAdmin(s, "POST", "/inspector/toggle", `{"enabled":true}`, "admin-secret", ""); w.Code != 503 {
+		t.Fatalf("unwired inspector status=%d", w.Code)
+	}
+	s.Inspector = inspector.New()
+	if w := callAdmin(s, "POST", "/inspector/toggle", `{"enabled":true,"ttl_minutes":5}`, "admin-secret", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":true`) {
+		t.Fatalf("inspector toggle failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := callAdmin(s, "GET", "/inspector", "", "admin-secret", ""); w.Code != 200 {
+		t.Fatalf("inspector list failed: %d", w.Code)
+	}
+	if w := callAdmin(s, "POST", "/inspector/clear", `{}`, "admin-secret", ""); w.Code != 200 {
+		t.Fatalf("inspector clear failed: %d", w.Code)
 	}
 }

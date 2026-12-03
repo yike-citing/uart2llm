@@ -1,10 +1,15 @@
 package gateway
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"uart2llm/internal/config"
+	"uart2llm/internal/pricing"
 	usageledger "uart2llm/internal/usage"
 )
 
@@ -26,6 +32,7 @@ type requestLedger struct {
 	mapped    bool
 	forwarded bool
 	toolCalls atomic.Int32
+	pricing   []config.ModelPrice
 }
 
 type requestMetadata struct {
@@ -59,6 +66,17 @@ func (b *ledgerRequestBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func extractHeaderSessionID(r *http.Request) string {
+	for _, h := range []string{"X-Claude-Code-Session-Id", "X-Codex-Session-Id", "Session_id", "X-Session-Id"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			if clean := ledgerText(v, 128); clean != "" {
+				return clean
+			}
+		}
+	}
+	return ""
+}
+
 func (g *Gateway) beginLedger(r *http.Request, selected route, revision uint64, clientID string) *requestLedger {
 	if g.UsageLedger == nil {
 		return nil
@@ -66,6 +84,7 @@ func (g *Gateway) beginLedger(r *http.Request, selected route, revision uint64, 
 	l := &requestLedger{store: g.UsageLedger, record: usageledger.Record{
 		ID: rand.Text(), ConfigRevision: revision, ClientID: clientID,
 		Protocol: string(selected.protocol), Endpoint: ledgerEndpoint(selected),
+		SessionID: extractHeaderSessionID(r),
 	}}
 	if routeUsesModelMapping(selected) && r.Body != nil {
 		r.Body = &ledgerRequestBody{ReadCloser: r.Body, metadata: &l.request}
@@ -100,6 +119,9 @@ func ledgerEndpoint(selected route) string {
 }
 
 func (l *requestLedger) route(cfg config.Host, selected route, provider config.Provider, source string, mapped bool, r *http.Request) {
+	if cfg.Pricing != nil {
+		l.pricing = append([]config.ModelPrice(nil), (*cfg.Pricing)...)
+	}
 	l.mapped = mapped
 	if !mapped {
 		return
@@ -154,10 +176,23 @@ func (g *Gateway) finishLedger(l *requestLedger, o *observation, cancelled bool)
 		ms := float64(o.firstByte) / float64(time.Millisecond)
 		r.FirstByteMS = &ms
 	}
+	if o.firstOutput > 0 {
+		ttft := float64(o.firstOutput) / float64(time.Millisecond)
+		r.TTFTMS = &ttft
+	} else if r.FirstByteMS != nil && o.generation && o.upstreamAttempted {
+		ttft := *r.FirstByteMS
+		r.TTFTMS = &ttft
+	}
 	l.request.mu.Lock()
 	var metadata struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
+		Model          string            `json:"model"`
+		Stream         bool              `json:"stream"`
+		PromptCacheKey string            `json:"prompt_cache_key"`
+		Messages       []json.RawMessage `json:"messages"`
+		Input          json.RawMessage   `json:"input"`
+		Metadata       struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
 	}
 	if !l.request.exhausted && json.Unmarshal(l.request.buffer, &metadata) == nil {
 		if r.PublicModel == "" {
@@ -167,6 +202,31 @@ func (g *Gateway) finishLedger(l *requestLedger, o *observation, cancelled bool)
 			r.SourceModel = r.PublicModel
 		}
 		r.Streaming = r.Streaming || metadata.Stream
+		if r.MessageTurns == 0 {
+			if len(metadata.Messages) > 0 {
+				r.MessageTurns = len(metadata.Messages)
+			} else if rawIn := bytes.TrimSpace(metadata.Input); len(rawIn) > 0 {
+				if rawIn[0] == '[' {
+					var items []json.RawMessage
+					if json.Unmarshal(rawIn, &items) == nil {
+						r.MessageTurns = len(items)
+					}
+				} else if rawIn[0] == '"' {
+					r.MessageTurns = 1
+				}
+			}
+		}
+		if r.SessionID == "" {
+			if uid := strings.TrimSpace(metadata.Metadata.UserID); uid != "" {
+				if idx := strings.LastIndex(uid, "_session_"); idx >= 0 && idx+9 < len(uid) {
+					r.SessionID = ledgerText(uid[idx+9:], 128)
+				} else {
+					r.SessionID = ledgerText(uid, 128)
+				}
+			} else if metadata.PromptCacheKey != "" {
+				r.SessionID = ledgerText(strings.TrimSpace(metadata.PromptCacheKey), 128)
+			}
+		}
 	}
 	l.request.buffer = nil
 	l.request.exhausted = true
@@ -183,6 +243,11 @@ func (g *Gateway) finishLedger(l *requestLedger, o *observation, cancelled bool)
 		r.Outcome = "unknown"
 	default:
 		r.Outcome = "failed"
+	}
+	if r.SessionID == "" && o.generation && r.Outcome != "rejected" && r.ClientID != "" {
+		bucket := strconv.FormatInt(r.FinishedAt.Unix()/1800, 10)
+		sum := sha256.Sum256([]byte(r.ClientID + "|" + r.PublicModel + "|" + bucket))
+		r.SessionID = "auto-" + hex.EncodeToString(sum[:6])
 	}
 	if r.ErrorCode == "" {
 		r.ErrorCode = o.errorCode
@@ -210,6 +275,27 @@ func (g *Gateway) finishLedger(l *requestLedger, o *observation, cancelled bool)
 			Input: actual.Input, FreshInput: actual.FreshInput, CacheRead: actual.CacheRead,
 			CacheWrite: actual.CacheWrite, Output: actual.Output, Reasoning: actual.Reasoning, Total: actual.Total,
 		}
+		if actual.Output > 0 && r.DurationMS > 0 {
+			decodeMS := r.DurationMS
+			if r.TTFTMS != nil && r.DurationMS > *r.TTFTMS {
+				decodeMS = r.DurationMS - *r.TTFTMS
+			}
+			decodeSec := decodeMS / 1000.0
+			if decodeSec > 0.0005 {
+				tps := float64(actual.Output) / decodeSec
+				if !math.IsNaN(tps) && !math.IsInf(tps, 0) && tps > 0 {
+					r.TPS = &tps
+				}
+			}
+		}
+		overrides := l.pricing
+		if len(overrides) == 0 && g.Config != nil {
+			if p := g.Config().Pricing; p != nil {
+				overrides = *p
+			}
+		}
+		r.CostMicros, r.Currency = pricing.Calculate(r.PublicModel, r.SourceModel, r.Tokens, overrides)
 	}
+	r.ToolCalls = int(l.toolCalls.Load()) + int(o.toolCalls.Load())
 	l.store.Append(r)
 }

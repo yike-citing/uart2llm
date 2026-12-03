@@ -29,7 +29,9 @@ import (
 	"uart2llm/internal/credentials"
 	"uart2llm/internal/device"
 	"uart2llm/internal/gateway"
+	"uart2llm/internal/inspector"
 	"uart2llm/internal/serialport"
+	"uart2llm/internal/sessions"
 	"uart2llm/internal/usage"
 )
 
@@ -43,13 +45,15 @@ type Device interface {
 	StageApply(context.Context, map[string]any) (json.RawMessage, error)
 }
 type Server struct {
-	Config      *config.Store
-	Secrets     credentials.Store
-	Device      Device
-	Gateway     *gateway.Gateway
-	Usage       *usage.Store
-	Clients     *clientconfig.Manager
-	Token       string
+	Config        *config.Store
+	Secrets       credentials.Store
+	Device        Device
+	Gateway       *gateway.Gateway
+	Usage         *usage.Store
+	Clients       *clientconfig.Manager
+	Inspector     *inspector.Store
+	LocalSessions *sessions.Scanner
+	Token         string
 	Shutdown    func()
 	mu          sync.RWMutex
 	snapshot    map[string]any
