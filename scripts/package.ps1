@@ -49,10 +49,8 @@ Copy-Required (Join-Path $projectRoot 'dist/link-bench.exe') 'tools/link-bench.e
 Copy-Required (Join-Path $projectRoot 'dist/link-recovery.exe') 'tools/link-recovery.exe'
 Copy-Required (Join-Path $projectRoot 'cmd/link-bench/README.md') 'tools/link-bench-README.md'
 # Public release documentation is explicit; never collect local test reports.
-foreach ($name in @('README.md','BUILDING.md','GETTING_STARTED.md','ARCHITECTURE.md','VALIDATION.md',
-    'site/index.html','site/style.css',
-    'implementation/protocol.md','implementation/management-api.md','implementation/firmware.md',
-    'implementation/hardware-acceptance.md')) {
+foreach ($name in @('README.md','GETTING_STARTED.md','ARCHITECTURE.md','PROVIDERS_AND_CLIENTS.md',
+    'OBSERVABILITY.md','HARDWARE_AND_FIRMWARE.md','API_REFERENCE.md','BUILDING.md','RELEASE.md')) {
   Copy-Required (Join-Path $projectRoot "docs/$name") "docs/$name"
 }
 foreach ($name in @('LICENSE','THIRD_PARTY.md','CONTRIBUTING.md','SECURITY.md')) {

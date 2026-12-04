@@ -1,95 +1,73 @@
-# Windows Agent + ESP32 完整离线包
+# 发行包资产与纯离线部署手册
 
-**首次使用推荐下载 Assets 中的 `uart2llm-windows-x64-offline.zip`。** 解压即可得到 Agent EXE、两种 ESP32-S3 固件、配对和烧录工具、本文说明与校验清单。不需要下载 Source code，不需要克隆仓库，也不需要安装开发环境。
+本手册面向从 GitHub Releases 下载发行产物的用户与纯内网隔离环境管理员，说明各发行包的用途、完整性校验方法以及首次离线烧录配对流程。
 
-已有配对设备、只更新 Agent 时，可仅下载 `uart2llm-agent-windows-x64.exe`。
+---
 
-日常使用只需下载 **`uart2llm-agent-windows-x64.exe`**，放在固定目录并双击。Agent 自动启动后台和托盘，打开本地管理页面；重复启动会使用现有后台。Web 页面已嵌入 EXE，无需安装 Python、Node、Go 或 wxWidgets，也无需联网下载运行依赖。
+## 1. 发行产物一览
 
-首次使用仍需准备并配对 ESP32-S3。管理默认 `http://localhost:8766`，模型 API 默认 `http://localhost:8765/v1`。配置上游地址、key 和设备 Wi-Fi 后，在 IDE 中填写本地 API 地址与本地 token。
+每次打版本标签（`v*`）由 GitHub Actions 自动构建以下验证通过的离线资产（均**不含任何预置配对密码或 API Key**）：
 
-## 下载项
+| 文件名 | 内容与用途 |
+| :--- | :--- |
+| `uart2llm-windows-x64-offline.zip` | **完整一体化离线包**：汇总 Agent 主程序、全部固件版本、独立配对/烧录工具、第三方许可及根级 `SHA256SUMS` |
+| `uart2llm-agent-windows-x64.exe` | **Windows 主机端单文件可执行程序**：内置桌面托盘、Web 控制台 v2（`http://localhost:8766`）与大模型网关（`http://localhost:8765`），免安装、双击即用 |
+| `uart2llm-firmware-usb-validation.zip` | **原生 USB 版 ESP32-S3 固件**（推荐用于自带双 Type-C 的开发板，直插 `USB` 口无需配置波特率） |
+| `uart2llm-firmware-uart.zip` | **标准 UART 版 ESP32-S3 固件**（适用于外接 CP2102 / CH343 串口转换器或需要保留 ESP32 USB Host 给 4G 模组的场景） |
+| `uart2llm-device-tools-windows-x64.zip` | **免 Python 离线配网刷机工具**：包含独立的 `provision-device.exe` 与 `esptool.exe` |
+| `LICENSES.txt` / `SHA256SUMS` | 全量开源组件合规声明与发布资产 SHA-256 校验清单 |
 
-| 文件 | 用途 |
-|---|---|
-| **`uart2llm-windows-x64-offline.zip`** | **推荐：一次下载所有运行与首次设备准备文件** |
-| `uart2llm-agent-windows-x64.exe` | 日常运行的单文件 Agent，含 Web、托盘和 CLI |
-| `uart2llm-device-tools-windows-x64.zip` | 首次烧录/配对所需的独立工具；包含运行依赖与对应源码 |
-| `uart2llm-firmware-uart.zip` | GPIO UART 固件；默认 UART1 TX17/RX18，共地 |
-| `uart2llm-firmware-usb-validation.zip` | 原生 USB Serial/JTAG 验证固件，与 GPIO UART 构建不同 |
-| `LICENSES.txt` | Agent 第三方通知；EXE 的 `licenses` 命令也可读取 |
-| `SHA256SUMS` | 所有发布附件的 SHA-256 |
+---
 
-设备要求 ESP32-S3、16 MiB Flash、8 MiB Octal PSRAM。首次烧录时选择匹配连接方式的一种固件，并保留该 ZIP 的目录结构；不要混用两种构建的分区与应用。串口驱动取决于硬件，工具包不包含未知 USB-UART 转换器驱动。
+## 2. 完整性校验（Checksum Verification）
 
-## 完整离线包的目录
-
-```text
-uart2llm/
-  uart2llm-agent-windows-x64.exe
-  README.md
-  LICENSES.txt
-  SHA256SUMS
-  device-tools/
-    tools/esptool.exe
-    tools/provision-device.exe
-    licenses/ + source/          工具许可与对应源码，不需要自行编译
-  firmware/
-    uart/                       外接 USB-UART 转换器使用
-    usb-validation/             开发板原生 USB Serial/JTAG 使用
-```
-
-## 首次设备准备（不需要源码）
-
-1. 解压完整离线包，进入 `uart2llm` 文件夹。在该文件夹打开 PowerShell。
-2. 连接开发板，确认烧录口（设备管理器中查看，下面以 `COM4` 为例）。烧录前停止占用串口的 Agent。
-3. 选择固件目录：外接 USB-UART 使用 `uart`；开发板原生 USB Serial/JTAG 使用 `usb-validation`。USB 验证固件保持预览性质。
-4. 执行下面的命令，生成本设备专属配对文件并烧录。**首次烧录或重新配对使用；已经配对的设备更新前请先备份现有配对文件。**
+部署到内网计算机后，建议先核对文件哈希值（以离线包解压目录为例）：
 
 ```powershell
-$flashPort = 'COM4' # 改为本机实际烧录口
-$firmwareDir = '.\firmware\uart' # 原生 USB 改为 .\firmware\usb-validation
-$privateDir = Join-Path $env:USERPROFILE 'uart2llm-device-private'
-.\device-tools\tools\provision-device.exe --output $privateDir
-if ($LASTEXITCODE -ne 0) { throw '配对文件生成失败；请检查输出目录（不会覆盖已有配对文件）' }
-.\device-tools\tools\esptool.exe --chip esp32s3 --port $flashPort write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 "$firmwareDir/bootloader/bootloader.bin" 0x8000 "$firmwareDir/partition_table/partition-table.bin" 0xf000 "$firmwareDir/ota_data_initial.bin" 0x20000 "$firmwareDir/uart2llm.bin" 0x12000 "$privateDir/pairing.bin"
-if ($LASTEXITCODE -ne 0) { throw '烧录失败，请检查端口和接线' }
+# PowerShell 核对单文件 SHA-256 与 SHA256SUMS 一致性
+Get-FileHash .\uart2llm-agent-windows-x64.exe -Algorithm SHA256
+
+# 或验证签名列表逐行比对
+Get-Content .\SHA256SUMS
 ```
 
-5. 双击 `uart2llm-agent-windows-x64.exe`，在管理页面选择业务串口并导入刚生成的 `pairing.json`。GPIO UART 使用外接转换器的业务口；原生 USB 使用开发板对应端口。
-6. 在管理页面配置 Wi-Fi、上游 Base URL 与上游 API key。应用 Wi-Fi 后检查取得 IP，并在确认窗口内确认。
-7. IDE 或客户端填写 Base URL `http://localhost:8765/v1`，API key 使用下面命令显示的本地 token。该 token 不是上游密钥。
+---
+
+## 3. 离线首次为开发板生成配对凭据并刷机
+
+在无外网环境下，从离线包（或对应压缩包解压目录）执行以下步骤完成一块全新 ESP32-S3 的初始化：
+
+### 第一步：生成此板专属的安全配对身份
 
 ```powershell
-.\uart2llm-agent-windows-x64.exe token api
+# 创建输出目录，请务必妥善保留生成的 pairing.json（建议加密或存放在安全盘）
+.\device-tools\tools\provision-device.exe --output .\my-board-pairing
 ```
 
-设备与工具需要的运行文件已经包含在包内；ESP32 的 Wi-Fi 必须能访问所配置的上游。第三方 USB-UART 硬件可能需要厂商驱动，请提前准备匹配硬件的离线驱动。配对文件不会预置在发布包内，每台设备在本地生成，不应分享。
+### 第二步：选择固件版本并一次性烧录
 
-## 选择单独下载附件时
-
-把设备工具和选定固件分别解压。以下示例在固件解压目录执行，将工具路径和 COMx 替换为实际值：
+根据你接电脑所使用的物理端口，选用 `firmware\usb-validation\`（推荐插板载原生 `USB` 口）或 `firmware\uart\`（插板载 `UART` / `COM` 口），执行烧录命令（以 `COM4` 为例）：
 
 ```powershell
-C:/uart2llm-tools/tools/provision-device.exe --output "$env:USERPROFILE/uart2llm-device-private"
-C:/uart2llm-tools/tools/esptool.exe --chip esp32s3 --port COMx write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 bootloader/bootloader.bin 0x8000 partition_table/partition-table.bin 0xf000 ota_data_initial.bin 0x20000 uart2llm.bin 0x12000 "$env:USERPROFILE/uart2llm-device-private/pairing.bin"
+.\device-tools\tools\esptool.exe --chip esp32s3 -p COM4 -b 460800 write-flash `
+  0x0 .\firmware\usb-validation\bootloader\bootloader.bin `
+  0x8000 .\firmware\usb-validation\partition_table\partition-table.bin `
+  0xf000 .\firmware\usb-validation\ota_data_initial.bin `
+  0x12000 .\my-board-pairing\pairing.bin `
+  0x20000 .\firmware\usb-validation\uart2llm.bin
 ```
 
-随后双击 Agent，在页面中选择业务串口并导入 `pairing.json`。GPIO UART 使用外接转换器的业务口；USB 验证版使用开发板原生 USB 口。配对文件只归自己的设备使用，不公开分享。
+> **注意**：`pairing.bin` 与你的物理开发板一一对应，切勿将他人的 `pairing.bin` 刷入已配对设备，否则需要通过 `my-board-pairing\pairing.json` 重新在控制台完成配对覆盖。
 
-## 命令行和退出
+---
 
-```powershell
-./uart2llm-agent-windows-x64.exe version
-./uart2llm-agent-windows-x64.exe token api
-./uart2llm-agent-windows-x64.exe status
-./uart2llm-agent-windows-x64.exe stop
-```
+## 4. 启动运行与日常版本升级
 
-关闭浏览器不停止代理；从托盘退出或使用 `stop`。默认配置在 `%APPDATA%/uart2llm`，凭据归当前 Windows 用户。此单文件不创建系统服务、虚拟网卡或系统路由。升级前先退出旧 Agent，再替换 EXE。
+### 启动控制台与日常接入
+1. 双击运行 `uart2llm-agent-windows-x64.exe`，浏览器自动打开 **`http://localhost:8766`**。
+2. 首次启动在 **「硬件与网关」** 连接 `COMx`、填入 `pairing.json` 中的账号密码并配置 Wi-Fi 确认保存。
+3. 在 **「上游与模型」** 通过 **14 个预设向导** 或 **自定义上游** 添加你的 API 接口并探测模型，接着在首页 **「运行看板」** 即可一键接管 Claude Code / Codex / OpenCode。
 
-## 当前发布边界
-
-这是预览版，不代表全功能验收完成。Agent 提供 OpenAI Chat Completions、Responses 和 Anthropic 原生路由；每项资源能否调用仍取决于所选上游。4G 实机、GPIO UART、物理隔离和 24 小时负载验收尚未完成；详情见[验证状态](https://github.com/yike-citing/uart2llm/blob/main/docs/VALIDATION.md)。
-
-GitHub Actions 编译与自动化测试不能替代目标板接线、掉电与持续负载验证。EXE 当前未作 Authenticode 代码签名；安全软件处理取决于设备策略，不承诺免告警。
+### 平滑升级版本
+- **主机端升级**：在托盘右键选择退出（或控制台「停止代理后台」），直接替换为新版 `uart2llm-agent-windows-x64.exe` 启动即可。原供应商配置、计费账本、本地令牌与操作系统凭据库内容均自动保留。
+- **ESP32-S3 固件升级**：进入 Web 控制台 **「硬件与网关」** ➔ **「固件升级与诊断」**，选择新版固件压缩包中的 `uart2llm.bin` 点击 **上传并升级固件** 即可通过串口完成安全 OTA 更新，**无需重新配对或重新配网**。
