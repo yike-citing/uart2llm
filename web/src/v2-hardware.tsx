@@ -300,59 +300,72 @@ export function V2Hardware({
               </div>
             </div>
 
-            {/* Security-2 Pairing */}
+            {/* Auto Security-2 Encryption Channel */}
             <div className="u2-panel">
               <div className="u2-panel-head">
                 <div>
                   <h2 className="u2-panel-title">
-                    Security-2 设备配对
-                    <Badge tone={u.state.paired ? 'ok' : 'warn'} dot>
-                      {u.state.paired ? '凭据已验证' : '等待配对'}
+                    自动加密通道绑定
+                    <Badge tone={u.state.paired ? 'ok' : 'neutral'} dot>
+                      {u.state.paired ? '已自动完成绑定' : '连接后自动完成'}
                     </Badge>
                   </h2>
-                  <p className="u2-panel-sub">输入首次烧录时生成的设备配对账号与密码，通过后自动保存至系统凭据库。</p>
+                  <p className="u2-panel-sub">
+                    首次连接开发板时自动协商生成高强度 SRP-3072 会话密钥并加密保存，无需生成或手动输入配对码。
+                  </p>
                 </div>
               </div>
 
-              <form
-                style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void u.run(async () => {
-                    await request('/pair', 'POST', { username, password });
-                    setPassword('');
-                    await u.reload();
-                    notify('ok', '设备配对认证成功');
-                  }, '设备已安全配对。');
-                }}
-              >
-                <div className="u2-form-grid">
-                  <div className="u2-field">
-                    <label>配对用户名</label>
-                    <input className="u2-input mono" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
+              <div className={`u2-alert ${u.state.paired ? 'ok' : 'warn'}`}>
+                <span>
+                  {u.state.paired
+                    ? '当前电脑与 ESP32-S3 小板之间的串口隧道已建立端到端 AES-GCM 加密认证。'
+                    : '插上小板并点击左侧「连接开发板」后，后台将全自动完成加密协商。'}
+                </span>
+              </div>
+
+              <details className="u2-advanced">
+                <summary>高级选项：手动输入企业预置配对凭据（锁定固件场景）</summary>
+                <form
+                  style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void u.run(async () => {
+                      await request('/pair', 'POST', { username, password });
+                      setPassword('');
+                      await u.reload();
+                      notify('ok', '设备配对认证成功');
+                    }, '设备已安全配对。');
+                  }}
+                >
+                  <div className="u2-form-grid">
+                    <div className="u2-field">
+                      <label>配对用户名</label>
+                      <input className="u2-input mono" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
+                    </div>
+                    <div className="u2-field">
+                      <label>配对密码</label>
+                      <input
+                        className="u2-input mono"
+                        type="password"
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                      />
+                    </div>
                   </div>
-                  <div className="u2-field">
-                    <label>配对密码</label>
-                    <input
-                      className="u2-input mono"
-                      type="password"
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
+                  <div>
+                    <button
+                      type="submit"
+                      className="u2-btn primary sm"
+                      disabled={u.blocked || !u.state.connected || !username || !password}
+                    >
+                      <V2Icon name="shield" size={14} />
+                      使用预置凭据配对
+                    </button>
                   </div>
-                </div>
-                <div>
-                  <button
-                    type="submit"
-                    className="u2-btn primary"
-                    disabled={u.blocked || !u.state.connected || !username || !password}
-                  >
-                    <V2Icon name="shield" size={14} />
-                    验证并配对
-                  </button>
-                </div>
-              </form>
+                </form>
+              </details>
             </div>
           </section>
 

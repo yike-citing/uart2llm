@@ -1,73 +1,64 @@
-# 发行包资产与纯离线部署手册
+# 下载包选择与一键刷机说明
 
-本手册面向从 GitHub Releases 下载发行产物的用户与纯内网隔离环境管理员，说明各发行包的用途、完整性校验方法以及首次离线烧录配对流程。
+本指南帮助一般使用者快速确认“应该下载哪一个文件”，以及如何一次性完成 ESP32-S3 小板的固件刷写与日后一键升级。
 
 ---
 
-## 1. 发行产物一览
+## 一、GitHub Releases 下载资产怎么选？
 
-每次打版本标签（`v*`）由 GitHub Actions 自动构建以下验证通过的离线资产（均**不含任何预置配对密码或 API Key**）：
+前往项目的 GitHub Releases 页面时，你会看到以下几类打包文件（全部**不含任何固定出厂密码或私钥**，请按需下载）：
 
-| 文件名 | 内容与用途 |
+| 你需要做什么 | 应该下载哪个压缩包 / 文件 |
 | :--- | :--- |
-| `uart2llm-windows-x64-offline.zip` | **完整一体化离线包**：汇总 Agent 主程序、全部固件版本、独立配对/烧录工具、第三方许可及根级 `SHA256SUMS` |
-| `uart2llm-agent-windows-x64.exe` | **Windows 主机端单文件可执行程序**：内置桌面托盘、Web 控制台 v2（`http://localhost:8766`）与大模型网关（`http://localhost:8765`），免安装、双击即用 |
-| `uart2llm-firmware-usb-validation.zip` | **原生 USB 版 ESP32-S3 固件**（推荐用于自带双 Type-C 的开发板，直插 `USB` 口无需配置波特率） |
-| `uart2llm-firmware-uart.zip` | **标准 UART 版 ESP32-S3 固件**（适用于外接 CP2102 / CH343 串口转换器或需要保留 ESP32 USB Host 给 4G 模组的场景） |
-| `uart2llm-device-tools-windows-x64.zip` | **免 Python 离线配网刷机工具**：包含独立的 `provision-device.exe` 与 `esptool.exe` |
-| `LICENSES.txt` / `SHA256SUMS` | 全量开源组件合规声明与发布资产 SHA-256 校验清单 |
+| **日常办公 / 纯离线带走全部资料（最推荐）** | **`uart2llm-windows-x64-offline.zip`**：一份包里包含 Windows 桌面程序、双版本固件、免 Python 烧录工具与说明，拷到内网电脑就能直接用 |
+| **只更新电脑上的桌面管理软件** | **`uart2llm-agent-windows-x64.exe`**：单文件绿色桌面程序，无需安装，双击即可运行托盘和浏览器控制台 |
+| **给常见双 Type-C ESP32-S3 刷机（接板子原生 `USB` 口）** | **`uart2llm-firmware-usb-validation.zip`**：原生 USB 版固件（免调波特率、延迟低、稳定性最佳，推荐优先使用） |
+| **使用外接 USB 转串口板（如 CP2102/CH343）或需要 4G USB RNDIS** | **`uart2llm-firmware-uart.zip`**：标准 UART 版固件 |
+| **没有安装 Python 环境想在 Windows 刷机** | **`uart2llm-device-tools-windows-x64.zip`**：内含独立 `esptool.exe`，无需装 Python |
 
 ---
 
-## 2. 完整性校验（Checksum Verification）
+## 二、首次拿到新开发板：一条命令刷好固件（无需生成配对文件）
 
-部署到内网计算机后，建议先核对文件哈希值（以离线包解压目录为例）：
+新版本已实现**主机首次连接时全自动协商加密密钥（SRP-3072 TOFU）**，**不再需要**预先运行脚本去生成 `pairing.json` 或 `pairing.bin`！
 
-```powershell
-# PowerShell 核对单文件 SHA-256 与 SHA256SUMS 一致性
-Get-FileHash .\uart2llm-agent-windows-x64.exe -Algorithm SHA256
-
-# 或验证签名列表逐行比对
-Get-Content .\SHA256SUMS
-```
-
----
-
-## 3. 离线首次为开发板生成配对凭据并刷机
-
-在无外网环境下，从离线包（或对应压缩包解压目录）执行以下步骤完成一块全新 ESP32-S3 的初始化：
-
-### 第一步：生成此板专属的安全配对身份
+以从 `uart2llm-windows-x64-offline.zip` 解压目录出发（假设开发板接在 `COM4`、使用原生 `USB` 口推荐固件）：
 
 ```powershell
-# 创建输出目录，请务必妥善保留生成的 pairing.json（建议加密或存放在安全盘）
-.\device-tools\tools\provision-device.exe --output .\my-board-pairing
-```
-
-### 第二步：选择固件版本并一次性烧录
-
-根据你接电脑所使用的物理端口，选用 `firmware\usb-validation\`（推荐插板载原生 `USB` 口）或 `firmware\uart\`（插板载 `UART` / `COM` 口），执行烧录命令（以 `COM4` 为例）：
-
-```powershell
+# 一条命令将启动引导、分区表与主固件写入芯片（端口号 COM4 按电脑设备管理器实际显示修改）
 .\device-tools\tools\esptool.exe --chip esp32s3 -p COM4 -b 460800 write-flash `
   0x0 .\firmware\usb-validation\bootloader\bootloader.bin `
   0x8000 .\firmware\usb-validation\partition_table\partition-table.bin `
   0xf000 .\firmware\usb-validation\ota_data_initial.bin `
-  0x12000 .\my-board-pairing\pairing.bin `
   0x20000 .\firmware\usb-validation\uart2llm.bin
 ```
 
-> **注意**：`pairing.bin` 与你的物理开发板一一对应，切勿将他人的 `pairing.bin` 刷入已配对设备，否则需要通过 `my-board-pairing\pairing.json` 重新在控制台完成配对覆盖。
+刷写完成后**直接双击启动 `uart2llm-agent-windows-x64.exe`**，在控制台首页点击 **`一键连接 COM4`** 即可全自动完成安全绑定！
+
+> （仅企业严格管控场景需要出厂锁死固定设备密码时，可额外参考 [硬件细节与企业锁板配对附录](HARDWARE_AND_FIRMWARE.md)。）
 
 ---
 
-## 4. 启动运行与日常版本升级
+## 三、日常如何升级软件和固件（保留全部历史数据）
 
-### 启动控制台与日常接入
-1. 双击运行 `uart2llm-agent-windows-x64.exe`，浏览器自动打开 **`http://localhost:8766`**。
-2. 首次启动在 **「硬件与网关」** 连接 `COMx`、填入 `pairing.json` 中的账号密码并配置 Wi-Fi 确认保存。
-3. 在 **「上游与模型」** 通过 **14 个预设向导** 或 **自定义上游** 添加你的 API 接口并探测模型，接着在首页 **「运行看板」** 即可一键接管 Claude Code / Codex / OpenCode。
+### 1. 升级电脑桌面端程序
+1. 右键点击电脑右下角系统托盘图标选择 **退出**（或在控制台「串口与网络 ➔ 固件升级与诊断」点 **停止代理后台**）；
+2. 将旧的 `uart2llm-agent-windows-x64.exe` 替换为新版文件，直接双击启动；
+3. 原来的模型预设、API Key、串口绑定身份、Wi-Fi 设置和历史计费账单全部自动保留。
 
-### 平滑升级版本
-- **主机端升级**：在托盘右键选择退出（或控制台「停止代理后台」），直接替换为新版 `uart2llm-agent-windows-x64.exe` 启动即可。原供应商配置、计费账本、本地令牌与操作系统凭据库内容均自动保留。
-- **ESP32-S3 固件升级**：进入 Web 控制台 **「硬件与网关」** ➔ **「固件升级与诊断」**，选择新版固件压缩包中的 `uart2llm.bin` 点击 **上传并升级固件** 即可通过串口完成安全 OTA 更新，**无需重新配对或重新配网**。
+### 2. 在图形界面里一键升级 ESP32-S3 固件（OTA）
+无需重新拔插进入下载模式，也不用再找刷机命令：
+1. 打开网页控制台 **`http://localhost:8766`** ➔ 左侧 **`串口与网络`** ➔ 切换到 **`固件升级与诊断`** 标签；
+2. 点击选择新版固件包解压出来的 **`uart2llm.bin`** 文件；
+3. 点击 **`上传并升级固件`**，等待进度条走完，开发板自动重启进入新固件并保持原有 Wi-Fi 与安全绑定状态。
+
+---
+
+## 附：校验下载包完整性（可选）
+
+如果需要在内网导入前核对下载文件未被篡改，可在 PowerShell 中核对哈希值是否与 `SHA256SUMS` 一致：
+
+```powershell
+Get-FileHash .\uart2llm-agent-windows-x64.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS
+```

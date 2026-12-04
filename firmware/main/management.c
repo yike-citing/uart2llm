@@ -65,6 +65,7 @@ static protocomm_t *pc;
 static protocomm_security2_params_t sec_params;
 static uint8_t salt[16], verifier[384];
 static bool provisioned;
+static bool auto_claimed;
 static uint32_t security_session;
 typedef struct {
     uint64_t id, time;
@@ -1312,6 +1313,55 @@ static esp_err_t rpc_handler(uint32_t session, const uint8_t *input, ssize_t len
     *outlen = strlen(json);
     return ESP_OK;
 }
+static esp_err_t claim_pairing_credentials(const uint8_t *new_salt, const uint8_t *new_verifier) {
+    esp_err_t err = nvs_flash_init_partition("pairing");
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase_partition("pairing"));
+        err = nvs_flash_init_partition("pairing");
+    }
+    if (err != ESP_OK)
+        return err;
+    nvs_handle_t pair;
+    err = nvs_open_from_partition("pairing", "security", NVS_READWRITE, &pair);
+    if (err != ESP_OK)
+        return err;
+    err = nvs_set_blob(pair, "salt", new_salt, sizeof(salt));
+    if (err == ESP_OK)
+        err = nvs_set_blob(pair, "verifier", new_verifier, sizeof(verifier));
+    if (err == ESP_OK)
+        err = nvs_set_u8(pair, "auto", 1);
+    if (err == ESP_OK)
+        err = nvs_commit(pair);
+    nvs_close(pair);
+    if (err != ESP_OK)
+        return err;
+
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+    memcpy(salt, new_salt, sizeof(salt));
+    memcpy(verifier, new_verifier, sizeof(verifier));
+    sec_params = (protocomm_security2_params_t){.salt = (const char *)salt,
+                                                .salt_len = sizeof(salt),
+                                                .verifier = (const char *)verifier,
+                                                .verifier_len = sizeof(verifier)};
+    if (pc) {
+        if (security_session) {
+            protocomm_close_session(pc, security_session);
+            security_session = 0;
+        }
+        protocomm_delete(pc);
+        pc = NULL;
+    }
+    pc = protocomm_new();
+    configASSERT(pc);
+    ESP_ERROR_CHECK(protocomm_set_security(pc, "sec-session", &protocomm_security2, &sec_params));
+    ESP_ERROR_CHECK(protocomm_add_endpoint(pc, "rpc", rpc_handler, NULL));
+    provisioned = true;
+    auto_claimed = true;
+    u2_authenticated = false;
+    xSemaphoreGiveRecursive(lock);
+    u2_log("device.claimed", "Auto-negotiated SRP-3072 credentials");
+    return ESP_OK;
+}
 void u2_management_task(void *unused) {
     u2_message *m = u2_buffer_alloc(sizeof(*m));
     configASSERT(m);
@@ -1335,6 +1385,44 @@ void u2_management_task(void *unused) {
         }
         if (m->session != u2_session || m->kind != U2_RPC || m->len < 5)
             continue;
+        uint8_t namelen = m->data[4];
+        if (!namelen || namelen > 40 || 5 + namelen > m->len)
+            continue;
+        char endpoint[41];
+        memcpy(endpoint, m->data + 5, namelen);
+        endpoint[namelen] = 0;
+        if (!strcmp(endpoint, "sec-claim")) {
+            size_t plen = m->len - 5 - namelen;
+            memcpy(reply, m->data, 4);
+            if (m->channel != 0 || plen != (sizeof(salt) + sizeof(verifier))) {
+                reply[4] = 1;
+                const char *msg = "invalid claim payload";
+                memcpy(reply + 5, msg, strlen(msg));
+                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+                continue;
+            }
+            if (u2_authenticated || (provisioned && !auto_claimed)) {
+                reply[4] = 1;
+                const char *msg = "Device pairing is locked to pre-provisioned credentials";
+                memcpy(reply + 5, msg, strlen(msg));
+                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+                continue;
+            }
+            esp_err_t ce = claim_pairing_credentials(m->data + 5 + namelen,
+                                                     m->data + 5 + namelen + sizeof(salt));
+            if (ce == ESP_OK) {
+                reply[4] = 0;
+                const char *ok = "claimed";
+                memcpy(reply + 5, ok, strlen(ok));
+                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(ok), m->session);
+            } else {
+                reply[4] = 1;
+                const char *msg = esp_err_to_name(ce);
+                memcpy(reply + 5, msg, strlen(msg));
+                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+            }
+            continue;
+        }
         if (!provisioned) {
             memcpy(reply, m->data, 4);
             reply[4] = 1;
@@ -1350,12 +1438,6 @@ void u2_management_task(void *unused) {
             protocomm_open_session(pc, security_session);
             u2_authenticated = false;
         }
-        uint8_t namelen = m->data[4];
-        if (!namelen || namelen > 40 || 5 + namelen > m->len)
-            continue;
-        char endpoint[41];
-        memcpy(endpoint, m->data + 5, namelen);
-        endpoint[namelen] = 0;
         uint8_t *out = NULL;
         ssize_t n = 0;
         esp_err_t err = !strcmp(endpoint, "sec-session") && m->channel != 0
@@ -1458,9 +1540,12 @@ void u2_management_init(void) {
     if (nvs_flash_init_partition("pairing") == ESP_OK &&
         nvs_open_from_partition("pairing", "security", NVS_READONLY, &pair) == ESP_OK) {
         size_t sn = sizeof(salt), vn = sizeof(verifier);
+        uint8_t auto_flag = 0;
         provisioned = nvs_get_blob(pair, "salt", salt, &sn) == ESP_OK && sn == sizeof(salt) &&
                       nvs_get_blob(pair, "verifier", verifier, &vn) == ESP_OK &&
                       vn == sizeof(verifier);
+        if (provisioned && nvs_get_u8(pair, "auto", &auto_flag) == ESP_OK && auto_flag == 1)
+            auto_claimed = true;
         nvs_close(pair);
     }
     if (provisioned) {

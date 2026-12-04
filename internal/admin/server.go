@@ -992,6 +992,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.streamEvents(w, r)
 		return
 	}
+	if path == "/playground/chat" && r.Method == "POST" {
+		s.servePlaygroundChat(w, r)
+		return
+	}
 	refreshesDiscovery := r.Method == "POST" && path == "/openai/discovery"
 	if r.Method != "GET" && !refreshesDiscovery {
 		if !s.changes.TryLock() {
@@ -1736,6 +1740,63 @@ func (s *Server) crashExport(ctx context.Context) (any, error) {
 		}
 	}
 	return nil, errors.New("crash data exceeds diagnostic partition")
+}
+
+func (s *Server) servePlaygroundChat(w http.ResponseWriter, r *http.Request) {
+	kind, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if e != nil || kind != "application/json" {
+		errReply(w, http.StatusUnsupportedMediaType, errors.New("playground chat requires application/json"))
+		return
+	}
+	if s.upload.Load() {
+		errReply(w, http.StatusConflict, errors.New("gateway is busy with firmware maintenance"))
+		return
+	}
+	if s.Gateway == nil || s.Gateway.Token == "" {
+		errReply(w, http.StatusServiceUnavailable, errors.New("gateway is not ready"))
+		return
+	}
+	var in struct {
+		Model     string `json:"model"`
+		System    string `json:"system"`
+		MaxTokens int    `json:"max_tokens"`
+		Messages  []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if e = decodeLimit(w, r, &in, 1<<20); e != nil {
+		errReply(w, http.StatusBadRequest, e)
+		return
+	}
+	if strings.TrimSpace(in.Model) == "" || len(in.Messages) == 0 {
+		errReply(w, http.StatusBadRequest, errors.New("model and at least one message are required"))
+		return
+	}
+	maxTokens := in.MaxTokens
+	if maxTokens <= 0 || maxTokens > 32768 {
+		maxTokens = 4096
+	}
+	body, e := json.Marshal(map[string]any{
+		"model":      strings.TrimSpace(in.Model),
+		"system":     in.System,
+		"max_tokens": maxTokens,
+		"stream":     true,
+		"messages":   in.Messages,
+	})
+	if e != nil {
+		errReply(w, http.StatusInternalServerError, e)
+		return
+	}
+	upReq, e := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://localhost/anthropic/v1/messages", bytes.NewReader(body))
+	if e != nil {
+		errReply(w, http.StatusInternalServerError, e)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	upReq.Header.Set("anthropic-version", "2023-06-01")
+	upReq.Header.Set("x-api-key", s.Gateway.Token)
+	s.Gateway.ServeHTTP(w, upReq)
 }
 
 func hostStateSchema() []map[string]any {

@@ -1,31 +1,36 @@
 # UART2LLM 文档中心
 
-本目录提供 `UART2LLM` 从零硬件烧录、Web 控制台 v2 操作、多供应商协议桥接、AI 编程工具一键路由，到底层串口协议、HTTP API 与离线发行构建的完整技术文档。
+这里是 `UART2LLM` 串口大模型代理的全部使用文档导航。我们把**普通用户和日常开发者常用的图形界面操作**放在最前面，把**命令行、接口开发与底层原理**作为补充附录放在后面，方便按需取用。
 
 ---
 
-## 全站文档索引
+## 一、日常图形界面（GUI）使用主线（推荐优先阅读）
 
-| 文档 | 核心主题 | 适用对象 |
-| :--- | :--- | :--- |
-| [快速部署与使用指南](GETTING_STARTED.md) | 硬件选购建议、单板配对生成与烧录、桌面运行、Wi-Fi 配网、14 个预设接入与客户端一键切换 | 首次上手用户 / 运维部署 |
-| [系统架构与数据流](ARCHITECTURE.md) | 数据面/控制面/串口隧道三平面设计、并发准入与连接池、Go 后端模块与前端 SSE 架构、NVS 两阶段事务 | 架构师 / 核心开发者 |
-| [多供应商与客户端路由](PROVIDERS_AND_CLIENTS.md) | 64 上游路由模型、根地址目录兼容、Anthropic⇄OpenAI 双向桥接、Claude Code / Codex / OpenCode 适配原理 | AI 编程重度用户 / 集成者 |
-| [遥测看板、计费与调试](OBSERVABILITY.md) | 首页看板指标口径、Token/TTFT/TPS 核算、USD/CNY 单价覆盖、会话瀑布流、本机历史与 Inspector 抓包 | 成本审计 / 调优与排障 |
-| [硬件规范、串口协议与固件](HARDWARE_AND_FIRMWARE.md) | ESP32-S3 Flash 分区表、Native USB vs UART 比较、二进制帧多路复用、4G PPP/RNDIS 与 OTA 升级 | 嵌入式开发者 / 硬件工程师 |
-| [HTTP API 参考手册](API_REFERENCE.md) | 网关代理面（`:8765`）协议端点、管理控制面（`:8766/admin/v1`）鉴权与全部 REST 端点详解 | 自动化脚本 / 插件开发者 |
-| [源码构建与验证指南](BUILDING.md) | 前端构建嵌入、Go 单文件编译、ESP-IDF 多配置固件编译、全部 Go/Vitest/Python/压测检查 | 贡献者 / CI 构建工程师 |
-| [发行包与离线部署手册](RELEASE.md) | 发行包资产列表、SHA-256 校验、纯离线环境烧录与配对工具使用、平滑升级流程 | 纯内网隔离环境管理员 |
+| 文档 | 你能在这里看到什么 |
+| :--- | :--- |
+| [图形界面新手上手教程](GETTING_STARTED.md) | 买哪块 ESP32-S3 小板、先刷哪一个固件、双击打开软件后如何点三下连上外网并开始 AI 对话，以及常见问题解答 |
+| [大模型配置与软件一键接入](PROVIDERS_AND_CLIENTS.md) | 如何在网页「AI 对话」写周报/翻译/问答，如何配置 14 个预设或自定义中转，以及如何一键自动接入 Claude Code / Codex / OpenCode / Cherry Studio |
+| [下载包选择与一键刷机说明](RELEASE.md) | GitHub Release 各下载文件的区别、单步 USB 刷机指南，以及日后如何在网页中点一下升级软件与固件 |
 
 ---
 
-## 按角色推荐阅读路径
+## 二、补充与进阶技术文档（选读）
 
-- **我希望 5 分钟在断网办公机上用上 Claude Code / Codex**：
-  直接阅读 [快速部署与使用指南](GETTING_STARTED.md) ➔ [多供应商与客户端路由](PROVIDERS_AND_CLIENTS.md)。
-- **我负责企业安全评估与网络准入审计**：
-  重点查看 [安全架构与威胁模型](../SECURITY.md) ➔ [系统架构与数据流](ARCHITECTURE.md) ➔ [硬件规范、串口协议与固件](HARDWARE_AND_FIRMWARE.md)。
-- **我需要自建 NewAPI / DeepSeek 中转并监控每日花费**：
-  重点查看 [多供应商与客户端路由](PROVIDERS_AND_CLIENTS.md) ➔ [遥测看板、计费与调试](OBSERVABILITY.md)。
-- **我需要在无外网 GitHub Runner 外手工编译固件或调试硬件链路**：
-  参考 [源码构建与验证指南](BUILDING.md) ➔ [串口压测工具说明](../cmd/link-bench/README.md) ➔ [发行包与离线部署手册](RELEASE.md)。
+> 以下文档主要面向习惯用命令行脚本控制、需要对接本地 HTTP API、开展安全评估或从源码自行编译的开发者：
+
+| 文档 | 内容说明 |
+| :--- | :--- |
+| [补充：命令行 (CLI) 与 HTTP 接口参考](CLI_AND_API.md) | `uart2llm` 命令行参数速查、本地代理地址与 `/admin/v1/*` HTTP REST 接口清单 |
+| [补充：串口过网原理与安全架构](ARCHITECTURE.md) | 数据转发面 / 管理控制面 / 串口多路复用帧三层架构、自动 SRP-3072 协商流程与防失联事务机制 |
+| [补充：看板指标、费用账单与抓包调试](OBSERVABILITY.md) | 首页遥测看板指标口径、Token/TTFT/TPS 账本、USD/CNY 单价规则覆盖及 15 分钟实时抓包 |
+| [补充：硬件细节、4G 模块与源码架构](HARDWARE_AND_FIRMWARE.md) | ESP32-S3 Flash 分区规划、Native USB 与 UART 区别、4G 蜂窝备份及企业预置锁板配对模式 |
+| [补充：源码编译与自动化测试](BUILDING.md) | 编译前端界面、Go 主程序、ESP-IDF v6.0.1 固件矩阵与运行全套测试回归 |
+
+---
+
+## 其他组件资料
+
+- [串口隧道压测工具说明 (link-bench)](../cmd/link-bench/README.md)
+- [Codex CLI 集成说明](../integrations/codex/README.md)
+- [DeepSeek Harness 调度插件](../integrations/deepseek-harness/README.md)
+- [离线打包资源目录说明](../packaging/README.md)

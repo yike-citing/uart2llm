@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -51,6 +52,24 @@ func New(username, password string) (*Client, error) {
 	secret[0] |= 0x80
 	a := new(big.Int).SetBytes(secret)
 	return &Client{username: username, password: password, a: a, A: new(big.Int).Exp(generator, a, prime)}, nil
+}
+
+// GenerateCredentials creates a unique SRP-3072 identity, 16-byte salt, and
+// 384-byte verifier for zero-touch automatic device claiming.
+func GenerateCredentials() (username, password string, salt, verifier []byte, err error) {
+	ub := make([]byte, 8)
+	pb := make([]byte, 24)
+	salt = make([]byte, 16)
+	for _, b := range [][]byte{ub, pb, salt} {
+		if _, err = rand.Read(b); err != nil {
+			return "", "", nil, nil, err
+		}
+	}
+	username = "u2-" + hex.EncodeToString(ub)
+	password = hex.EncodeToString(pb)
+	x := integer(hash(salt, hash([]byte(username+":"+password))))
+	verifier = padded(new(big.Int).Exp(generator, x, prime))
+	return username, password, salt, verifier, nil
 }
 func hash(parts ...[]byte) []byte {
 	h := sha512.New()

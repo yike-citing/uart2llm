@@ -23,6 +23,7 @@ import {
 } from './model';
 import { EventRecovery } from './recovery';
 import './style.css';
+import { V2Chat } from './v2-chat';
 import { V2Clients } from './v2-clients';
 import { V2Dashboard } from './v2-dashboard';
 import { V2Hardware } from './v2-hardware';
@@ -32,15 +33,17 @@ import { V2Providers } from './v2-providers';
 
 export const V2_PAGES = [
   { id: 'dashboard', label: '运行看板', icon: 'dashboard', tag: 'HOME' },
-  { id: 'clients', label: '客户端路由', icon: 'route' },
-  { id: 'providers', label: '上游与模型', icon: 'layers' },
-  { id: 'observability', label: '账单与调试', icon: 'chart' },
-  { id: 'hardware', label: '硬件与网关', icon: 'cpu' },
+  { id: 'chat', label: 'AI 对话', icon: 'spark' },
+  { id: 'clients', label: '软件一键接入', icon: 'route' },
+  { id: 'providers', label: '模型与接口', icon: 'layers' },
+  { id: 'observability', label: '用量与账单', icon: 'chart' },
+  { id: 'hardware', label: '串口与网络', icon: 'cpu' },
 ] as const;
 
 const HASH_ALIASES: Record<string, string> = {
   overview: 'dashboard',
   home: 'dashboard',
+  playground: 'chat',
   switchboard: 'clients',
   apps: 'clients',
   usage: 'observability',
@@ -643,6 +646,7 @@ function App() {
               )}
 
               {page === 'dashboard' && <V2Dashboard ui={ui} history={history} notify={notify} onNavigate={navigate} />}
+              {page === 'chat' && <V2Chat ui={ui} notify={notify} onNavigate={navigate} />}
               {page === 'clients' && <V2Clients ui={ui} notify={notify} />}
               {page === 'providers' && <V2Providers ui={ui} notify={notify} />}
               {page === 'observability' && <V2Observability notify={notify} />}

@@ -210,8 +210,8 @@ export function V2Clients({
     <>
       <header className="u2-page-head">
         <div>
-          <h1>客户端自动路由中心</h1>
-          <p>一键接管 Claude Code / Codex / OpenCode 配置文件并写入专属本机令牌，支持 Diff 预览与无损备份还原。</p>
+          <h1>软件一键接入（自动完成凭据配置）</h1>
+          <p>全自动为 Claude Code / Codex / OpenCode 写入配置并生成专属安全令牌，无需手动生成或复制任何密钥。</p>
         </div>
         <div className="u2-page-actions">
           <button type="button" className="u2-btn" disabled={loading} onClick={() => void loadAll()}>
@@ -347,90 +347,93 @@ export function V2Clients({
       </section>
 
       {/* Manual SDK / Custom App Endpoints & Token */}
-      <section className="u2-panel">
-        <div className="u2-panel-head">
-          <div>
-            <h2 className="u2-panel-title">第三方工具 & SDK 手动接入参数</h2>
-            <p className="u2-panel-sub">任意支持自定义 Base URL 的 IDE、Agent 或 Python/TS 脚本均可复用下方本机回环入口与令牌。</p>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className="u2-btn primary sm"
-              disabled={u.blocked}
-              onClick={() =>
-                void u.run(async () => {
-                  const res = object(await request('/api-token'));
-                  await copyText(String(res.token || ''));
-                  notify('ok', '本机 API Key 已复制到剪贴板');
-                }, '本机 API Key 已复制。')
-              }
-            >
-              <V2Icon name="copy" size={14} />
-              复制本机 API Key
-            </button>
-            <button
-              type="button"
-              className="u2-btn sm"
-              disabled={u.blocked}
-              onClick={() =>
-                void u.run(async () => {
-                  const res = object(await request('/api-token'));
-                  setToken(String(res.token || ''));
-                }, '令牌将在 30 秒后自动隐藏。')
-              }
-            >
-              <V2Icon name="eye" size={14} />
-              临时显示 30s
-            </button>
-          </div>
-        </div>
-
-        {token && (
-          <div className="u2-alert ok">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
-              <span className="u2-hint">本机 API Key：</span>
-              <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {token}
-              </code>
+      <details className="u2-advanced">
+        <summary>进阶：接入 Cherry Studio / Chatbox / Cursor 或 Python SDK（手动填写入口与令牌）</summary>
+        <section className="u2-panel" style={{ border: 'none', padding: '6px 0 0', boxShadow: 'none', background: 'transparent' }}>
+          <div className="u2-panel-head">
+            <div>
+              <h2 className="u2-panel-title">第三方工具 &amp; SDK 本地入口参数</h2>
+              <p className="u2-panel-sub">如果使用除 Claude Code / Codex / OpenCode 以外的工具，可将下方本机入口与自动生成的令牌填入软件的自定义接口栏。</p>
             </div>
-            <button type="button" className="u2-btn sm" onClick={() => setToken('')}>
-              隐藏
-            </button>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="u2-btn primary sm"
+                disabled={u.blocked}
+                onClick={() =>
+                  void u.run(async () => {
+                    const res = object(await request('/api-token'));
+                    await copyText(String(res.token || ''));
+                    notify('ok', '本机 API Key 已复制到剪贴板');
+                  }, '本机 API Key 已复制。')
+                }
+              >
+                <V2Icon name="copy" size={14} />
+                复制本机 API Key
+              </button>
+              <button
+                type="button"
+                className="u2-btn sm"
+                disabled={u.blocked}
+                onClick={() =>
+                  void u.run(async () => {
+                    const res = object(await request('/api-token'));
+                    setToken(String(res.token || ''));
+                  }, '令牌将在 30 秒后自动隐藏。')
+                }
+              >
+                <V2Icon name="eye" size={14} />
+                临时显示 30s
+              </button>
+            </div>
           </div>
-        )}
 
-        <div className="u2-grid-3">
-          {[
-            { label: 'OpenAI 统一入口 (/v1)', val: urls.openai, hint: '自动分流 Chat Completions 与 Responses' },
-            { label: 'Anthropic SDK Base URL', val: urls.anthropicSDK, hint: 'Claude SDK / Cursor 填入此处（不含 /v1）' },
-            { label: 'Anthropic HTTP 完整前缀', val: urls.anthropicHTTP, hint: '直接调用 /messages 等 REST 端点' },
-          ].map((item) => (
-            <div className="u2-kv" key={item.label}>
-              <span>{item.label}</span>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
-                <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                  {item.val || '等待监听地址…'}
+          {token && (
+            <div className="u2-alert ok">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+                <span className="u2-hint">本机 API Key：</span>
+                <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {token}
                 </code>
-                <button
-                  type="button"
-                  className="u2-btn sm icon-only"
-                  aria-label={`复制 ${item.label}`}
-                  disabled={!item.val}
-                  onClick={() =>
-                    void copyText(item.val)
-                      .then(() => notify('ok', `已复制 ${item.label}`))
-                      .catch((e) => notify('bad', operationError(e)))
-                  }
-                >
-                  <V2Icon name="copy" size={14} />
-                </button>
               </div>
-              <span style={{ marginTop: 4 }}>{item.hint}</span>
+              <button type="button" className="u2-btn sm" onClick={() => setToken('')}>
+                隐藏
+              </button>
             </div>
-          ))}
-        </div>
-      </section>
+          )}
+
+          <div className="u2-grid-3">
+            {[
+              { label: 'OpenAI 统一入口 (/v1)', val: urls.openai, hint: '自动分流 Chat Completions 与 Responses' },
+              { label: 'Anthropic SDK Base URL', val: urls.anthropicSDK, hint: 'Claude SDK / Cursor 填入此处（不含 /v1）' },
+              { label: 'Anthropic HTTP 完整前缀', val: urls.anthropicHTTP, hint: '直接调用 /messages 等 REST 端点' },
+            ].map((item) => (
+              <div className="u2-kv" key={item.label}>
+                <span>{item.label}</span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
+                  <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                    {item.val || '等待监听地址…'}
+                  </code>
+                  <button
+                    type="button"
+                    className="u2-btn sm icon-only"
+                    aria-label={`复制 ${item.label}`}
+                    disabled={!item.val}
+                    onClick={() =>
+                      void copyText(item.val)
+                        .then(() => notify('ok', `已复制 ${item.label}`))
+                        .catch((e) => notify('bad', operationError(e)))
+                    }
+                  >
+                    <V2Icon name="copy" size={14} />
+                  </button>
+                </div>
+                <span style={{ marginTop: 4 }}>{item.hint}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </details>
 
       <Drawer
         open={Boolean(plan)}

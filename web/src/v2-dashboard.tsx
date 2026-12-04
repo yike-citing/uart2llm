@@ -73,6 +73,7 @@ export function V2Dashboard({
   });
   const [selectedModel, setSelectedModel] = useState<Record<string, string>>({});
   const [switchingClient, setSwitchingClient] = useState('');
+  const [ports, setPorts] = useState<Obj[]>([]);
   const [loading, setLoading] = useState(false);
 
   const loadTelemetry = useCallback(async () => {
@@ -149,6 +150,19 @@ export function V2Dashboard({
     }, 8000);
     return () => clearInterval(timer);
   }, [loadTelemetry, u.config.revision]);
+
+  useEffect(() => {
+    if (u.state.connected) return;
+    let alive = true;
+    void request('/ports')
+      .then((res) => {
+        if (alive && Array.isArray(res)) setPorts(res as Obj[]);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [u.state.connected]);
 
   const d = object(u.state.device);
   const net = object(d.network);
@@ -259,12 +273,101 @@ export function V2Dashboard({
             <V2Icon name="refresh" size={15} />
             {loading ? '同步中' : '刷新看板'}
           </button>
+          <button type="button" className="u2-btn" onClick={() => onNavigate('chat')}>
+            <V2Icon name="spark" size={15} />
+            打开 AI 对话
+          </button>
           <button type="button" className="u2-btn primary" onClick={() => onNavigate('providers')}>
             <V2Icon name="plus" size={15} />
-            配置上游供应商
+            配置大模型
           </button>
         </div>
       </header>
+
+      {!u.statusGood && (
+        <section className="u2-panel" aria-label="三步快速开始">
+          <div className="u2-panel-head">
+            <div>
+              <h2 className="u2-panel-title">三步快速开始（全自动协商加密，无需手动复制密钥）</h2>
+              <p className="u2-panel-sub">面向办公电脑联网隔离环境：仅使用 USB 串口驱动外部 ESP32-S3 小板联网，不安装虚拟网卡或修改代理。</p>
+            </div>
+          </div>
+          <div className="u2-onboarding-grid">
+            <div className={`u2-step-card ${u.state.connected && u.state.paired ? 'done' : ''}`}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>① 插上串口小板并连接</strong>
+                <Badge tone={u.state.connected && u.state.paired ? 'ok' : 'warn'}>
+                  {u.state.connected && u.state.paired ? '已连接并加密绑定' : '待连接'}
+                </Badge>
+              </div>
+              <span className="u2-hint">点击下方端口即自动握手并协商加密密钥，无需手动输入配对码。</span>
+              {!u.state.connected || !u.state.paired ? (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {ports.slice(0, 4).map((p) => (
+                    <button
+                      type="button"
+                      key={String(p.name)}
+                      className="u2-btn primary sm"
+                      disabled={u.blocked}
+                      onClick={() =>
+                        u.action(
+                          '/connect',
+                          { port: String(p.name), baud: 115200, flow_control: false },
+                          `已连接 ${String(p.name)} 并自动完成安全绑定。`,
+                        )
+                      }
+                    >
+                      一键连接 {String(p.name)}
+                    </button>
+                  ))}
+                  <button type="button" className="u2-btn sm" onClick={() => onNavigate('hardware')}>
+                    手动选择端口
+                  </button>
+                </div>
+              ) : (
+                <span className="mono" style={{ fontSize: 12 }}>
+                  当前端口：{String(link.port || 'COM')}
+                </span>
+              )}
+            </div>
+
+            <div className={`u2-step-card ${u.isFresh && net.connected ? 'done' : ''}`}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>② 连接 Wi-Fi / 手机热点</strong>
+                <Badge tone={u.isFresh && net.connected ? 'ok' : 'neutral'}>
+                  {u.isFresh && net.connected ? '已联网' : '未联网'}
+                </Badge>
+              </div>
+              <span className="u2-hint">让桌面外的 ESP32-S3 小板独立连上 Wi-Fi 或手机热点，计算机保持完全隔离。</span>
+              <div>
+                <button type="button" className="u2-btn sm" onClick={() => onNavigate('hardware')}>
+                  {u.isFresh && net.connected ? `已连接 ${String(net.ssid || activeUplinkLabel(net))}` : '去选择 Wi-Fi 网络 →'}
+                </button>
+              </div>
+            </div>
+
+            <div className={`u2-step-card ${providerCount.models > 0 ? 'done' : ''}`}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>③ 添加模型服务商并对话</strong>
+                <Badge tone={providerCount.models > 0 ? 'ok' : 'neutral'}>
+                  {providerCount.models > 0 ? `${providerCount.models} 个可用模型` : '待添加'}
+                </Badge>
+              </div>
+              <span className="u2-hint">选用内置 14 个预设之一填入 API Key，即可在网页「AI 对话」或编程软件中使用。</span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button type="button" className="u2-btn primary sm" onClick={() => onNavigate('providers')}>
+                  {providerCount.models > 0 ? '管理模型' : '选择预设 / 添加模型 →'}
+                </button>
+                {providerCount.models > 0 && (
+                  <button type="button" className="u2-btn sm" onClick={() => onNavigate('chat')}>
+                    开始 AI 对话
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Row 1: 5-Stage End-to-End Pipeline Topology */}
       <section className="u2-topology" aria-label="硬件安全代理全链路拓扑">

@@ -1,71 +1,44 @@
 # 开发者与贡献指南 (Contributing Guide)
 
-欢迎参与 `UART2LLM` 的开发、测试与硬件适配工作。在提交 Pull Request 前，请仔细阅读以下目录结构、架构约束与门禁要求。
+感谢你帮助改进 `UART2LLM`！无论是一般易用性改进、前端交互优化、新增厂商预设还是固件稳定性增强，都欢迎提交 Pull Request。
 
 ---
 
-## 1. 仓库结构
+## 1. 目录结构一览
 
 | 目录 | 说明 |
 | :--- | :--- |
-| `cmd/uart2llm/` | 主机守护进程、CLI 子命令、系统托盘启动与 Windows GUI 入口 |
-| `cmd/link-bench/` | 串口 TCP 隧道吞吐量、SHA-256 完整性与并发取消压测工具 |
-| `cmd/link-recovery/` | 串口链路断线重连与异常恢复测试工具 |
-| `cmd/test-upstream/` | 本地 HTTPS 模拟大模型上游服务器（离线全链路验收使用） |
-| `internal/link/` | 主机侧串口二进制帧同步、CRC、重传与多路复用会话协议 |
-| `internal/device/` | 设备连接管理、Protocomm Security-2 握手、`DialContext` 隧道与目标白名单同步 |
-| `internal/gateway/` | 本地 HTTP API 网关、Anthropic⇄OpenAI 桥接器、HTTP/2 连接池、排队准入与模型路径发现 |
-| `internal/presets/` & `internal/catalog/` | 14 个内置供应商预设、模型能力推断与 Codex 目录生成器 |
-| `internal/clientconfig/` | Claude Code、Codex、OpenCode 配置文件读写、Plan Diff、Apply 与 Restore |
-| `internal/pricing/` & `internal/usage/` | USD/CNY 单价结算、持久化请求账本、时序聚合与多轮会话视图 |
-| `internal/sessions/` & `internal/inspector/` | 本机 CLI 会话安全扫描器与 15 分钟内存抓包环形缓冲区 |
-| `internal/admin/` | 本机管理控制面 API、同源 CSRF/Origin 校验、SSE 实时遥测与 OpenAPI 描述 |
-| `firmware/` | ESP-IDF v6.0.1 C 固件工程、分区表、多传输/4G 构建配置与主机侧单元测试 |
-| `web/` | React + TypeScript + Vite 前端 v2 控制台（构建后嵌入 `internal/ui/assets/`） |
-| `integrations/` | DeepSeek Harness 并发调度器、Codex 接入说明等外部生态集成 |
-| `scripts/` & `packaging/` | 构建打包脚本、配对生成工具、源码安全扫描与 NSIS 离线安装脚本 |
+| `cmd/uart2llm/` | 桌面 GUI 启动器、系统托盘、后台守护服务与命令行辅助子命令 |
+| `internal/device/` & `internal/link/` | 串口帧多路复用、SRP-3072 自动认领与重连、32 目标白名单同步 |
+| `internal/gateway/` | 本机网关（`:8765`）、Anthropic⇄OpenAI 桥接器、HTTP/2 连接池与模型目录探测 |
+| `internal/presets/` & `internal/catalog/` | 14 个主流服务商预设、模型参数推断与 Codex 目录生成器 |
+| `internal/clientconfig/` | Claude Code / Codex / OpenCode 自动配置与备份还原 |
+| `internal/pricing/` & `internal/usage/` | USD/CNY 费用计算、持久化账本与会话汇总 |
+| `internal/admin/` | 本机管理界面服务（`:8766`）、`/admin/v1/playground/chat` 内置对话代理与 SSE 实时遥测 |
+| `firmware/` | ESP-IDF v6.0.1 C 固件工程与宿主机回归校验脚本 |
+| `web/` | React + TypeScript + Vite 前端 v2 控制台（离线嵌入 `internal/ui/assets/`） |
+| `scripts/` & `packaging/` | 打包脚本、离线烧录工具封装、源码合规扫描 |
 
 ---
 
-## 2. 本地开发环境要求
+## 2. 必须遵守的开发原则
 
-- **Go**: `1.26` 及以上版本（`go.mod` 仅允许极简第三方依赖 `github.com/pelletier/go-toml/v2` 与 `golang.org/x/*` 标准扩展库，新增依赖需充分评估）
-- **Node.js & npm**: Node `22+`（用于构建 `web/` 前端及运行 Vitest / 调度器单测）
-- **Python**: `3.11+`（用于运行源码检查、固件宿主机测试、配对生成器测试）
-- **ESP-IDF**（如需编译或烧录固件）: `v6.0.1`（需先激活 IDF 环境）
-
----
-
-## 3. 核心架构约束（红线）
-
-开发任何新功能或修改代码时，请务必遵守以下原则：
-
-1. **禁止绕过串口隧道发起直连**：网关与管理后台对云端模型或供应商目录的所有 TCP/HTTPS 访问，必须通过注入的 `DialContext`（即 `device.Manager` / 测试替身）建立连接，不得在默认传输层直接发起直连外网请求。
-2. **禁止添加非回环监听**：`api_listen` 与 `admin_listen` 必须保留回环地址约束。
-3. **前端零外网依赖**：`web/` 下严禁引入 Google Fonts、CDN JS/CSS、外链图标库或在线统计脚本，确保构建产物可在完全断网的纯内网主机正常运行。
-4. **保持并发安全与乐观锁 CAS**：涉及多供应商、模型映射、计价覆盖或客户端配置的写接口必须检查 `revision`（发生并发修改时返回 `409 Conflict`），涉及开发板网络参数必须走两阶段 `pending` -> `confirm` / `rollback` 事务流程。
-5. **零密钥入库**：测试与文档中的示例密钥不得触发 `scripts/check-source.py` 中的敏感模式，不得保留个人本机路径（如含个人用户名的路径）。
+1. **普通用户友好优先**：涉及连接、配网、对话或切换客户端的新增功能，应当可在图形界面（Web 控制台 v2）中点选自动完成，尽量避免强迫用户手写配置文件或复制粘贴长令牌。
+2. **禁止绕过串口隧道**：主网关与目录探测的所有外部请求必须严格走注入的 `DialContext`。
+3. **前端纯离线运行**：禁止引入任何外部 CDN 字体、样式、脚本或图标请求。
+4. **状态修订乐观锁 & 事务回滚**：配置修改检查 `revision` 并发冲突；开发板网络参数变更走两阶段生效+确认机制。
+5. **源码净洁安全**：不得写入真实密钥或本机个人目录路径。
 
 ---
 
-## 4. 提交前必过校验命令
+## 3. 提交前验证命令
 
-在推送分支或发起 PR 之前，请在仓库根目录执行全部以下验证并确保 100% 通过（详见 [构建与验证指南](docs/BUILDING.md)）：
+提交代码前请在根目录运行（详见 [源码编译与自动化测试](docs/BUILDING.md)）：
 
 ```powershell
-# 1. 编译 Web 控制台 v2、同步到 Go 嵌入目录并运行 Vitest（跳过联网 npm ci 可加 -SkipInstall）
 .\scripts\build-ui.ps1 -SkipInstall
-
-# 2. Go 静态检查与全部单元测试
 go vet ./...
 go test -count=1 ./...
-
-# 3. 源码合规、内部 Markdown 断链与敏感信息扫描
 python -B scripts/check-source.py
-
-# 4. Python 打包工具测试 & 固件宿主机逻辑校验
 python -m unittest discover -s scripts -p "*test*.py"
-node --test integrations/deepseek-harness/scheduler.test.mjs
 ```
-
-如需构建单个发布的桌面端安装包或排查实机 ESP32-S3，请分别参阅 [文档中心总索引](docs/README.md) 与 [硬件规范与固件手册](docs/HARDWARE_AND_FIRMWARE.md)。

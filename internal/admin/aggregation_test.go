@@ -591,3 +591,44 @@ func TestM3PricingAnalyticsSessionsAndInspector(t *testing.T) {
 		t.Fatalf("inspector clear failed: %d", w.Code)
 	}
 }
+
+func TestPlaygroundChatEndpointRoutesThroughGateway(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"HELLO_PG\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+
+	s := testAdmin(t)
+	providers := []config.Provider{{ID: "p1", DisplayName: "P1", Protocol: "openai", BaseURL: upstream.URL + "/v1", CredentialRef: "provider-p1", Enabled: true}}
+	mappings := []config.ModelMapping{{SourceProvider: "p1", SourceModel: "gpt-test", DownstreamModel: "gpt-test", Enabled: true}}
+	pb, _ := json.Marshal(providers)
+	mb, _ := json.Marshal(mappings)
+	if _, err := s.Config.Update(map[string]json.RawMessage{"providers": pb, "model_mappings": mb}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Secrets.Set("provider-p1", "synthetic-provider-secret"); err != nil {
+		t.Fatal(err)
+	}
+	s.Gateway = &gateway.Gateway{
+		Config:         s.Config.Get,
+		ConfigRevision: s.Config.Revision,
+		ConfigSnapshot: s.Config.Snapshot,
+		Dialer:         &netDialer{},
+		ProviderKey:    s.Secrets.Get,
+		Token:          "local-gw-token",
+		TLSConfig:      &tls.Config{RootCAs: roots},
+	}
+
+	if w := callAdmin(s, "POST", "/playground/chat", `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}`, "", ""); w.Code != 401 {
+		t.Fatalf("unauthenticated playground chat status=%d", w.Code)
+	}
+	w := callAdmin(s, "POST", "/playground/chat", `{"model":"gpt-test","messages":[{"role":"user","content":"hi"}]}`, "admin-secret", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "HELLO_PG") || !strings.Contains(w.Body.String(), "message_stop") {
+		t.Fatalf("playground chat status=%d body=%s", w.Code, w.Body.String())
+	}
+}

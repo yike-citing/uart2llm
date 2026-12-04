@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"sync"
 	"testing"
@@ -173,6 +174,27 @@ func TestRejectsUnsafeChallenges(t *testing.T) {
 		if _, _, _, e := c.challenge([]byte{1}, b); e == nil {
 			t.Fatal("unsafe SRP key accepted")
 		}
+	}
+}
+func TestGenerateCredentialsMatchesChallengeFormula(t *testing.T) {
+	u, p, salt, verifier, err := GenerateCredentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u) == 0 || len(p) == 0 || len(salt) != 16 || len(verifier) != 384 {
+		t.Fatalf("unexpected generated credential lengths: u=%d p=%d salt=%d verifier=%d", len(u), len(p), len(salt), len(verifier))
+	}
+	c, err := New(u, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := integer(hash(salt, hash([]byte(u+":"+p))))
+	expectedVerifier := padded(new(big.Int).Exp(generator, x, prime))
+	if !bytes.Equal(verifier, expectedVerifier) {
+		t.Fatal("generated SRP-3072 verifier mismatch")
+	}
+	if len(c.A.Bytes()) == 0 {
+		t.Fatal("missing SRP public key")
 	}
 }
 func FuzzProtobufParser(f *testing.F) {

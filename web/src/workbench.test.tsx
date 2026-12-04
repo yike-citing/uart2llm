@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMicrosCost, formatSingleCost } from './aggregation';
 import { resolveV2Page } from './main';
+import { V2Chat } from './v2-chat';
 import { V2Clients } from './v2-clients';
 import { V2Dashboard } from './v2-dashboard';
 import { V2Hardware } from './v2-hardware';
@@ -56,6 +57,8 @@ describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
   it('defaults root route to the telemetry dashboard and maps legacy hashes', () => {
     expect(resolveV2Page('')).toBe('dashboard');
     expect(resolveV2Page('#overview')).toBe('dashboard');
+    expect(resolveV2Page('#chat')).toBe('chat');
+    expect(resolveV2Page('#playground')).toBe('chat');
     expect(resolveV2Page('#switchboard')).toBe('clients');
     expect(resolveV2Page('#usage')).toBe('observability');
     expect(resolveV2Page('#sessions')).toBe('observability');
@@ -102,9 +105,13 @@ describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
     expect(dash).toContain('快捷客户端切换台');
     expect(dash).toContain('实时请求流水');
 
+    const chat = renderToStaticMarkup(<V2Chat ui={stubUI} notify={noopNotify} onNavigate={() => {}} />);
+    expect(chat).toContain('AI 对话助手');
+    expect(chat).toContain('免复制密钥');
+
     const cli = renderToStaticMarkup(<V2Clients ui={stubUI} notify={noopNotify} />);
-    expect(cli).toContain('客户端自动路由中心');
-    expect(cli).toContain('第三方工具 &amp; SDK 手动接入参数');
+    expect(cli).toContain('软件一键接入');
+    expect(cli).toContain('第三方工具 &amp; SDK 本地入口参数');
 
     const prov = renderToStaticMarkup(<V2Providers ui={stubUI} notify={noopNotify} />);
     expect(prov).toContain('上游供应商与模型目录');
@@ -116,7 +123,7 @@ describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
 
     const hwLink = renderToStaticMarkup(<V2Hardware ui={stubUI} notify={noopNotify} />);
     expect(hwLink).toContain('ESP32-S3 硬件与网关设置');
-    expect(hwLink).toContain('Security-2 设备配对');
+    expect(hwLink).toContain('自动加密通道绑定');
 
     const hwRuntime = renderToStaticMarkup(<V2Hardware ui={stubUI} initialTab="runtime" notify={noopNotify} />);
     expect(hwRuntime).toContain('HTTP/2 连接池与并发队列');

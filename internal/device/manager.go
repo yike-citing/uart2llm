@@ -138,16 +138,47 @@ func (m *Manager) Pair(ctx context.Context, username, password string) error {
 	_, e = m.rpc(ctx, "device.self_test", map[string]any{})
 	return e
 }
+func (m *Manager) autoClaim(ctx context.Context) error {
+	m.mu.RLock()
+	l := m.l
+	m.mu.RUnlock()
+	if l == nil {
+		return errors.New("device disconnected")
+	}
+	username, password, salt, verifier, err := security.GenerateCredentials()
+	if err != nil {
+		return err
+	}
+	payload := make([]byte, len(salt)+len(verifier))
+	copy(payload, salt)
+	copy(payload[len(salt):], verifier)
+	m.op.Lock()
+	_, err = l.RPC(ctx, "sec-claim", payload)
+	m.op.Unlock()
+	if err != nil {
+		return err
+	}
+	return m.Pair(ctx, username, password)
+}
 func (m *Manager) AutoPair(ctx context.Context) error {
-	u, e := m.store.Get("device-username")
-	if e != nil {
-		return e
+	status := m.Status()
+	port, _ := status["port"].(string)
+	baud, _ := status["baud"].(int)
+	flow, _ := status["flow_control"].(bool)
+	u, uErr := m.store.Get("device-username")
+	p, pErr := m.store.Get("device-password")
+	if uErr == nil && pErr == nil {
+		if err := m.Pair(ctx, u, p); err == nil {
+			return nil
+		}
+		// m.Pair disconnects on mismatch/rejection; reconnect before trying auto-claim.
+		if port != "" {
+			if ce := m.Connect(ctx, port, baud, flow); ce != nil {
+				return ce
+			}
+		}
 	}
-	p, e := m.store.Get("device-password")
-	if e != nil {
-		return e
-	}
-	return m.Pair(ctx, u, p)
+	return m.autoClaim(ctx)
 }
 func (m *Manager) Status() map[string]any {
 	m.mu.RLock()
