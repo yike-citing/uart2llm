@@ -114,7 +114,17 @@ func New(c *config.Store, s credentials.Store, d Device, g *gateway.Gateway, tok
 	if g.ProviderKey == nil {
 		g.ProviderKey = s.Get
 	}
-	x := &Server{Config: c, Secrets: s, Device: d, Gateway: g, Token: token, started: time.Now(), snapshot: map[string]any{}, ActualAdmin: c.Get().AdminListen, ActualAPI: c.Get().APIListen}
+	x := &Server{
+		Config:      c,
+		Secrets:     s,
+		Device:      d,
+		Gateway:     g,
+		Token:       token,
+		started:     time.Now(),
+		snapshot:    map[string]any{"connected": false, "paired": false},
+		ActualAdmin: c.Get().AdminListen,
+		ActualAPI:   c.Get().APIListen,
+	}
 	x.Reconnect.Store(c.Get().SerialPort != "")
 	return x
 }
@@ -206,6 +216,9 @@ func (s *Server) Log(level, message string) {
 	if len(s.logs) > 256 {
 		s.logs = s.logs[len(s.logs)-256:]
 	}
+}
+func (s *Server) RefreshOnce(ctx context.Context) {
+	s.refresh(ctx)
 }
 func (s *Server) Poll(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
@@ -879,6 +892,27 @@ func (s *Server) Snapshot() map[string]any {
 
 func (s *Server) liveSnapshot() map[string]any {
 	out := s.Snapshot()
+	if _, ok := out["link"]; ok {
+		if _, hasConn := out["connection"]; !hasConn {
+			out["connection"] = out["link"]
+		}
+	} else if _, hasConn := out["connection"]; !hasConn {
+		if s.Device != nil {
+			st := s.Device.Status()
+			out["connection"] = st
+			out["link"] = st
+		}
+	}
+	if _, ok := out["connected"]; !ok {
+		if s.Device != nil {
+			st := s.Device.Status()
+			out["connected"] = st["connected"]
+			out["paired"] = st["paired"]
+		} else {
+			out["connected"] = false
+			out["paired"] = false
+		}
+	}
 	out["llm"] = s.Gateway.Statistics()
 	out["llm_sampled_at"] = time.Now().UTC()
 	return out
@@ -966,6 +1000,8 @@ type flashPresetInfo struct {
 	ID                   string   `json:"id"`
 	Label                string   `json:"label"`
 	Available            bool     `json:"available"`
+	Builtin              bool     `json:"builtin,omitempty"`
+	Version              string   `json:"version,omitempty"`
 	Segments             int      `json:"segments"`
 	TotalBytes           int      `json:"total_bytes"`
 	RecommendedPortKinds []string `json:"recommended_port_kinds"`
@@ -1020,6 +1056,26 @@ func (s *Server) resolvePresetBundle(id string) (string, *espflash.Bundle, error
 }
 
 func (s *Server) flashBlankPresets(w http.ResponseWriter, r *http.Request) {
+	if s.FirmwarePresetDirs == nil {
+		item := flashPresetInfo{
+			ID:                   "universal",
+			Label:                "内置通用双模固件（原生 USB + UART 自动识别）",
+			Builtin:              true,
+			RecommendedPortKinds: []string{"esp32_native_usb", "usb_uart_bridge"},
+		}
+		if b, meta, err := espflash.LoadEmbeddedBundle(); err == nil {
+			item.Available = true
+			item.Version = meta.Version
+			item.Segments = len(b.Segments)
+			for _, seg := range b.Segments {
+				item.TotalBytes += len(seg.Data)
+			}
+		} else {
+			item.MissingReason = err.Error()
+		}
+		send(w, 200, map[string]any{"presets": []flashPresetInfo{item}})
+		return
+	}
 	presets := []struct {
 		id    string
 		label string
@@ -1049,6 +1105,22 @@ func (s *Server) flashBlankPresets(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, map[string]any{"presets": out})
 }
 
+func detectUSBResetForPort(portName, preset string) bool {
+	if list, err := serialport.List(); err == nil {
+		for _, p := range list {
+			if strings.EqualFold(strings.TrimSpace(p.Name), strings.TrimSpace(portName)) {
+				switch p.Kind {
+				case "esp32_native_usb":
+					return true
+				case "usb_uart_bridge":
+					return false
+				}
+			}
+		}
+	}
+	return preset != "uart"
+}
+
 func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Port        string `json:"port"`
@@ -1066,13 +1138,19 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 	}
 	preset := strings.TrimSpace(strings.ToLower(in.Preset))
 	if preset == "" {
-		preset = "usb"
+		preset = "universal"
 	}
-	if preset != "usb" && preset != "uart" {
-		errReply(w, 400, errors.New("preset must be 'usb' or 'uart'"))
+	if preset != "universal" && preset != "usb" && preset != "uart" {
+		errReply(w, 400, errors.New("preset must be 'universal', 'usb' or 'uart'"))
 		return
 	}
-	_, bundle, err := s.resolvePresetBundle(preset)
+	var bundle *espflash.Bundle
+	var err error
+	if s.FirmwarePresetDirs == nil {
+		bundle, _, err = espflash.LoadEmbeddedBundle()
+	} else {
+		_, bundle, err = s.resolvePresetBundle(preset)
+	}
 	if err != nil {
 		errReply(w, 404, fmt.Errorf("未找到 %s 固件产物：%w", preset, err))
 		return
@@ -1113,7 +1191,8 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	fl := espflash.New(port, portName, preset == "usb")
+	fl := espflash.New(port, portName, detectUSBResetForPort(portName, preset))
+	fl.AutoFallbackReset = s.FlashPortOpener == nil
 	fl.Opener = opener
 	if s.FlashPortOpener != nil {
 		fl.Sleep = func(time.Duration) {}
@@ -1294,6 +1373,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/firmware" && r.Method == "POST" {
 		s.firmware(w, r)
+		return
+	}
+	if path == "/firmware/builtin" && r.Method == "POST" {
+		s.firmwareBuiltin(w, r)
 		return
 	}
 	if path == "/flash-blank/presets" && r.Method == "GET" {
@@ -1941,6 +2024,30 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) firmware(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength <= 0 || r.ContentLength > 4*1024*1024 {
+		errReply(w, 400, errors.New("firmware requires Content-Length between 1 and 4194304"))
+		return
+	}
+	rc := http.NewResponseController(w)
+	s.applyFirmwareImage(w, r, r.Body, r.ContentLength, func() {
+		_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
+	})
+}
+
+func (s *Server) firmwareBuiltin(w http.ResponseWriter, r *http.Request) {
+	img, _, err := espflash.LoadEmbeddedAppImage()
+	if err != nil {
+		errReply(w, 404, err)
+		return
+	}
+	if int64(len(img)) > 4*1024*1024 {
+		errReply(w, 400, errors.New("embedded firmware image exceeds 4194304 bytes"))
+		return
+	}
+	s.applyFirmwareImage(w, r, bytes.NewReader(img), int64(len(img)), nil)
+}
+
+func (s *Server) applyFirmwareImage(w http.ResponseWriter, r *http.Request, image io.Reader, totalSize int64, beforeRead func()) {
 	if !s.upload.CompareAndSwap(false, true) {
 		errReply(w, 409, errors.New("firmware update in progress"))
 		return
@@ -1951,12 +2058,8 @@ func (s *Server) firmware(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.Gateway.Resume()
-	if r.ContentLength <= 0 || r.ContentLength > 4*1024*1024 {
-		errReply(w, 400, errors.New("firmware requires Content-Length between 1 and 4194304"))
-		return
-	}
 	ctx := r.Context()
-	if _, e := s.firmwareRPC(ctx, "ota.begin", map[string]any{"size": r.ContentLength}); e != nil {
+	if _, e := s.firmwareRPC(ctx, "ota.begin", map[string]any{"size": totalSize}); e != nil {
 		errReply(w, 400, e)
 		return
 	}
@@ -1971,12 +2074,13 @@ func (s *Server) firmware(w http.ResponseWriter, r *http.Request) {
 	h := sha256.New()
 	buf := make([]byte, 1024)
 	offset := int64(0)
-	rc := http.NewResponseController(w)
 	for {
-		_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
-		n, re := r.Body.Read(buf)
+		if beforeRead != nil {
+			beforeRead()
+		}
+		n, re := image.Read(buf)
 		if n > 0 {
-			if offset+int64(n) > r.ContentLength {
+			if offset+int64(n) > totalSize {
 				errReply(w, 400, errors.New("firmware length mismatch"))
 				return
 			}
@@ -1995,7 +2099,7 @@ func (s *Server) firmware(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if offset != r.ContentLength {
+	if offset != totalSize {
 		errReply(w, 400, errors.New("firmware length mismatch"))
 		return
 	}

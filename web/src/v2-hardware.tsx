@@ -32,8 +32,9 @@ export function V2Hardware({
   // Wi-Fi form
   const [scanList, setScanList] = useState<Obj[]>([]);
   const [scanned, setScanned] = useState(false);
-  const [ssid, setSSID] = useState(String(u.deviceConfig['wifi.ssid'] || ''));
-  const [pwMode, setPwMode] = useState<'keep' | 'replace' | 'open'>('keep');
+  const savedSSID = String(u.deviceConfig['wifi.ssid'] || '');
+  const [ssid, setSSID] = useState(savedSSID);
+  const [pwMode, setPwMode] = useState<'keep' | 'replace' | 'open'>(savedSSID ? 'keep' : 'replace');
   const [wifiPass, setWifiPass] = useState('');
   const [dhcp, setDhcp] = useState(u.deviceConfig['ip.dhcp'] !== false);
   const [ipAddr, setIpAddr] = useState(String(u.deviceConfig['ip.address'] || ''));
@@ -66,11 +67,10 @@ export function V2Hardware({
   const [tasks, setTasks] = useState<unknown>(null);
   const [presets, setPresets] = useState<Obj[]>([]);
   const [flashPort, setFlashPort] = useState('');
-  const [flashPreset, setFlashPreset] = useState<'usb' | 'uart'>('usb');
   const [flashing, setFlashing] = useState(false);
   const [flashProgress, setFlashProgress] = useState<{ percent: number; detail: string; stage: string } | null>(null);
 
-  useUnsavedChanges(Boolean(password) || pwMode !== 'keep');
+  useUnsavedChanges(Boolean(password) || Boolean(wifiPass) || (Boolean(savedSSID) && pwMode === 'open'));
 
   useEffect(() => {
     setTab(initialTab);
@@ -83,7 +83,9 @@ export function V2Hardware({
   }, [u.config.host?.serial_port, u.config.host?.baud, u.config.host?.flow_control]);
 
   useEffect(() => {
-    setSSID(String(u.deviceConfig['wifi.ssid'] || ''));
+    const nextSSID = String(u.deviceConfig['wifi.ssid'] || '');
+    setSSID(nextSSID);
+    setPwMode((prev) => (!nextSSID ? (prev === 'open' ? 'open' : 'replace') : 'keep'));
     setDhcp(u.deviceConfig['ip.dhcp'] !== false);
     setIpAddr(String(u.deviceConfig['ip.address'] || ''));
     setIpGw(String(u.deviceConfig['ip.gateway'] || ''));
@@ -108,6 +110,24 @@ export function V2Hardware({
     setAdminListen(String(h.admin_listen || 'localhost:8766'));
   }, [u.config.host]);
 
+  const refreshPorts = async (silent = false) => {
+    try {
+      const res = await request('/ports');
+      if (Array.isArray(res)) {
+        const sorted = sortPortsRecommended(res as Obj[]);
+        setPorts(sorted);
+        const rec = sorted.find((p) => p.recommended) || sorted[0];
+        if (rec?.name) {
+          setPort((prev) => prev || String(rec.name));
+          setFlashPort((prev) => prev || String(rec.name));
+        }
+      }
+      if (!silent) notify('ok', '串口列表已更新');
+    } catch (caught) {
+      if (!silent) notify('bad', String(caught instanceof Error ? caught.message : caught));
+    }
+  };
+
   useEffect(() => {
     let alive = true;
     void request('/ports')
@@ -119,9 +139,6 @@ export function V2Hardware({
         if (rec?.name) {
           setPort((prev) => prev || String(rec.name));
           setFlashPort((prev) => prev || String(rec.name));
-          if (rec.kind === 'usb_uart_bridge') {
-            setFlashPreset('uart');
-          }
         }
       })
       .catch(() => {});
@@ -190,6 +207,34 @@ export function V2Hardware({
     setLogs({ ...v, device: [...merged.values()].slice(-128), _session: d.session });
   };
 
+  useEffect(() => {
+    if (tab !== 'firmware') return;
+    void request('/logs?after=0')
+      .then((res) => {
+        const v = object(res);
+        setLogs({ ...v, device: Array.isArray(v.device) ? (v.device as Obj[]).slice(-128) : [], _session: d.session });
+      })
+      .catch(() => {});
+  }, [tab, d.session]);
+
+  const activePortName = u.state.connected ? String(link.port || '').trim().toUpperCase() : '';
+  const connectToPort = (targetPort: string, overrideBaud?: number, overrideFlow?: boolean) => {
+    const clean = targetPort.trim();
+    if (!clean) return;
+    if (u.active > 0 && !window.confirm(`当前有 ${u.active} 个活动请求，切换或重连串口将中断它们。确定继续？`)) return;
+    setPort(clean);
+    u.action(
+      '/connect',
+      {
+        port: clean,
+        baud: overrideBaud ?? 115200,
+        flow_control: overrideFlow ?? false,
+      },
+      `已切换至 ${clean} 并完成通信连接。`,
+    );
+  };
+  const universalPreset = presets.find((p) => String(p.id) === 'universal') || presets[0];
+
   const downloadJSON = (data: unknown, name: string) => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
@@ -234,48 +279,86 @@ export function V2Hardware({
                     </Badge>
                   </h2>
                   <p className="u2-panel-sub">
-                    {usb ? '原生 USB Serial/JTAG（高速无须调整波特率）' : uart ? '外接 UART 串口' : '选择端口号建立物理通信'} · 当前 {link.port || '—'}
+                    {usb ? '原生 USB Serial/JTAG（高速无须调整波特率）' : uart ? '外接 UART 串口' : '点击下方检测到的任意端口即可一键连接或切换'} · 当前 {link.port || '—'}
                   </p>
                 </div>
                 <button
                   type="button"
                   className="u2-btn sm"
                   disabled={u.blocked}
-                  onClick={() =>
-                    void u.run(async () => {
-                      const list = await request('/ports');
-                      setPorts(Array.isArray(list) ? (list as Obj[]) : []);
-                      notify('ok', '串口列表已更新');
-                    }, '端口扫描完成。')
-                  }
+                  onClick={() => void u.run(() => refreshPorts(true), '端口扫描完成。')}
                 >
                   <V2Icon name="refresh" size={14} />
                   扫描端口
                 </button>
               </div>
 
+              {!u.state.connected && (
+                <div className="u2-alert ok" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                  <span>新拆封或未烧录过固件的 ESP32-S3 开发板，无需安装驱动或命令行：</span>
+                  <button type="button" className="u2-btn sm primary" onClick={() => setTab('firmware')}>
+                    空板一键刷入内置固件 →
+                  </button>
+                </div>
+              )}
+
               <div className="u2-field">
-                <label>目标串口设备</label>
-                <input
-                  className="u2-input mono"
-                  list="u2-port-list"
-                  placeholder="例如 COM4 或 /dev/ttyACM0"
-                  value={port}
-                  onChange={(e) => setPort(e.target.value)}
-                />
-                <datalist id="u2-port-list">
-                  {ports.map((p) => (
-                    <option key={String(p.name)} value={String(p.name)}>
-                      {String(p.description || '')}
-                    </option>
-                  ))}
-                </datalist>
+                <label>已检测到的串口设备（共 {ports.length} 个 · 支持一键切换）</label>
+                {ports.length === 0 ? (
+                  <div className="u2-chart-empty" style={{ height: 84 }}>
+                    <span>暂未检测到串口设备，请确认 USB 数据线已插稳后点击右上角「扫描端口」。</span>
+                  </div>
+                ) : (
+                  <div className="u2-port-list" role="list">
+                    {ports.map((p) => {
+                      const pName = String(p.name || '');
+                      const isCurrent = Boolean(activePortName) && pName.toUpperCase() === activePortName;
+                      return (
+                        <div key={pName} className={`u2-port-card ${isCurrent ? 'active' : ''}`} role="listitem">
+                          <div className="u2-port-card-info">
+                            <div className="u2-port-card-title">
+                              <strong className="mono">{pName}</strong>
+                              <Badge tone="accent">{portKindLabel(p)}</Badge>
+                              {p.recommended && <Badge tone="ok">推荐</Badge>}
+                              {isCurrent && (
+                                <Badge tone="ok" dot>
+                                  当前已连接
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="u2-hint" style={{ fontSize: 12 }}>
+                              {String(p.friendly_name || p.description || pName)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`u2-btn sm ${isCurrent && u.state.paired ? '' : 'primary'}`}
+                            disabled={u.blocked}
+                            onClick={() => connectToPort(pName)}
+                          >
+                            {isCurrent ? (u.state.paired ? '重新握手' : '连接并配对') : u.state.connected ? '切换至此端口' : '连接此端口'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
-              {!usb && (
-                <>
+              <details className="u2-advanced">
+                <summary>高级：手动输入端口路径 / 自定义 UART 波特率与流控</summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div className="u2-field">
+                    <label>手动指定端口路径</label>
+                    <input
+                      className="u2-input mono"
+                      placeholder="例如 COM5 或 /dev/ttyACM0"
+                      value={port}
+                      onChange={(e) => setPort(e.target.value)}
+                    />
+                  </div>
                   <ToggleSwitch
-                    label="外接 UART 转换器参数（高级）"
+                    label="启用外接 UART 波特率与 RTS/CTS 硬件流控参数"
                     checked={uart || manualUART}
                     onChange={setManualUART}
                   />
@@ -295,34 +378,37 @@ export function V2Hardware({
                       </div>
                     </div>
                   )}
-                </>
-              )}
+                  <div>
+                    <button
+                      type="button"
+                      className="u2-btn primary sm"
+                      disabled={u.blocked || !port.trim()}
+                      onClick={() =>
+                        connectToPort(
+                          port,
+                          manualUART || uart ? baud : 115200,
+                          manualUART || uart ? flow : false,
+                        )
+                      }
+                    >
+                      使用手动参数连接
+                    </button>
+                  </div>
+                </div>
+              </details>
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="u2-btn primary"
-                  disabled={u.blocked || !port.trim()}
-                  onClick={() => {
-                    if (u.active > 0 && !window.confirm(`当前有 ${u.active} 个活动请求，重连将中断它们。确定继续？`)) return;
-                    u.action(
-                      '/connect',
-                      { port: port.trim(), baud: usb || (!manualUART && !uart) ? 115200 : baud, flow_control: usb ? false : flow },
-                      '开发板连接指令已发送。',
-                    );
-                  }}
-                >
-                  连接开发板
-                </button>
-                <button
-                  type="button"
-                  className="u2-btn danger"
-                  disabled={u.blocked || !u.state.connected}
-                  onClick={() => u.action('/disconnect', undefined, '已断开串口连接。')}
-                >
-                  断开连接
-                </button>
-              </div>
+              {u.state.connected && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="u2-btn danger sm"
+                    disabled={u.blocked}
+                    onClick={() => u.action('/disconnect', undefined, '已断开串口连接。')}
+                  >
+                    断开当前串口连接
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Auto Security-2 Encryption Channel */}
@@ -400,8 +486,12 @@ export function V2Hardware({
               <div>
                 <h2 className="u2-panel-title">
                   ESP32-S3 Wi-Fi 上行网络
-                  <Badge tone={u.isFresh && wifiConnected(net) ? 'ok' : 'neutral'} dot>
-                    {u.isFresh && wifiConnected(net) ? `${net.ssid || '已连接'} · ${fmt(net.rssi_dbm)} dBm` : '未连接'}
+                  <Badge tone={u.isFresh && net.connected && wifiConnected(net) ? 'ok' : u.isFresh && wifiConnected(net) ? 'warn' : 'neutral'} dot>
+                    {u.isFresh && net.connected && wifiConnected(net)
+                      ? `${net.ssid || '已连接'} · ${fmt(net.rssi_dbm)} dBm`
+                      : u.isFresh && wifiConnected(net)
+                        ? `${net.ssid || 'Wi-Fi'} · 待获取 IP`
+                        : '未连接'}
                   </Badge>
                 </h2>
                 <p className="u2-panel-sub">提交后将在顶部触发事务确认条；若新网络不可达，开发板将在倒计时结束时自动回滚。</p>
@@ -413,7 +503,17 @@ export function V2Hardware({
                 onClick={() =>
                   void u.run(async () => {
                     const res = object(await request('/diagnostics', 'POST', { action: 'wifi_scan' }));
-                    setScanList(Array.isArray(res.networks) ? (res.networks as Obj[]) : []);
+                    const rawList = Array.isArray(res.networks) ? (res.networks as Obj[]) : [];
+                    const dedup = new Map<string, Obj>();
+                    for (const item of rawList) {
+                      const s = String(item.ssid || '').trim();
+                      if (!s) continue;
+                      const prev = dedup.get(s);
+                      if (!prev || Number(item.rssi_dbm ?? -999) > Number(prev.rssi_dbm ?? -999)) {
+                        dedup.set(s, item);
+                      }
+                    }
+                    setScanList(Array.from(dedup.values()).sort((a, b) => Number(b.rssi_dbm ?? -999) - Number(a.rssi_dbm ?? -999)));
                     setScanned(true);
                   }, 'Wi-Fi 扫描已完成，点击信号即可自动填入。')
                 }
@@ -452,7 +552,13 @@ export function V2Hardware({
                     key={i}
                     className="u2-btn sm"
                     disabled={!n.ssid}
-                    onClick={() => setSSID(String(n.ssid || ''))}
+                    onClick={() => {
+                      const picked = String(n.ssid || '');
+                      setSSID(picked);
+                      if (!savedSSID || picked !== savedSSID) {
+                        setPwMode(n.auth === 'open' || n.authmode === 0 ? 'open' : 'replace');
+                      }
+                    }}
                   >
                     {String(n.ssid || '隐藏网络')} ({fmt(n.rssi_dbm)} dBm)
                   </button>
@@ -474,18 +580,19 @@ export function V2Hardware({
                     value={pwMode}
                     onChange={(e) => setPwMode(e.target.value as 'keep' | 'replace' | 'open')}
                   >
-                    <option value="keep">保持设备已保存密码</option>
-                    <option value="replace">更换新密码</option>
+                    {savedSSID && <option value="keep">保持设备已保存密码</option>}
+                    <option value="replace">{savedSSID ? '更换新密码' : '输入 Wi-Fi 密码'}</option>
                     <option value="open">开放网络（无密码）</option>
                   </select>
                 </div>
                 {pwMode === 'replace' && (
                   <div className="u2-field">
-                    <label>新 Wi-Fi 密码</label>
+                    <label>{savedSSID ? '新 Wi-Fi 密码' : 'Wi-Fi 密码'}</label>
                     <input
                       className="u2-input mono"
                       type="password"
                       autoComplete="new-password"
+                      placeholder="至少 8 位 WPA/WPA2 密码"
                       value={wifiPass}
                       onChange={(e) => setWifiPass(e.target.value)}
                     />
@@ -692,146 +799,117 @@ export function V2Hardware({
               <div>
                 <h2 className="u2-panel-title">全新空板一键刷机向导（免装 esptool / Python）</h2>
                 <p className="u2-panel-sub">
-                  插入全新的 ESP32-S3 开发板后，直接通过内置 ROM 协议一键写入初始固件并自动握手配对，无需任何命令行工具。
+                  程序已内置通用双模 ESP32-S3 固件，插入任意 USB 口或 CH340/CP210x 串口均可直接写入并自动完成加密配对。
                 </p>
               </div>
-              <Badge tone="accent">USB / UART 双固件</Badge>
+              <Badge tone={universalPreset?.available !== false ? 'ok' : 'warn'}>
+                {universalPreset?.version ? `内置通用固件 v${String(universalPreset.version)}` : 'USB + UART 双模合一'}
+              </Badge>
             </div>
             <div className="u2-form-grid">
               <div className="u2-field">
-                <label>1. 选择开发板串口（自动识别芯片）</label>
-                <select
-                  className="u2-select mono"
-                  value={flashPort}
-                  disabled={flashing}
-                  onChange={(e) => {
-                    const nextPort = e.target.value;
-                    setFlashPort(nextPort);
-                    const info = ports.find((p) => String(p.name) === nextPort);
-                    if (info?.kind === 'usb_uart_bridge') setFlashPreset('uart');
-                    else if (info?.kind === 'esp32_native_usb') setFlashPreset('usb');
-                  }}
-                >
-                  <option value="">请选择 COM 端口...</option>
-                  {ports.map((p) => (
-                    <option key={String(p.name)} value={String(p.name)}>
-                      {String(p.name)} · {portKindLabel(p)}
-                      {p.recommended ? ' [推荐]' : ''} · {String(p.friendly_name || p.description || '')}
-                    </option>
-                  ))}
-                </select>
+                <label>选择开发板串口（自动识别芯片与下载时序）</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <select
+                    className="u2-select mono"
+                    style={{ flex: 1 }}
+                    value={flashPort}
+                    disabled={flashing}
+                    onChange={(e) => setFlashPort(e.target.value)}
+                  >
+                    <option value="">请选择 COM 端口...</option>
+                    {ports.map((p) => (
+                      <option key={String(p.name)} value={String(p.name)}>
+                        {String(p.name)} · {portKindLabel(p)}
+                        {p.recommended ? ' [推荐]' : ''} · {String(p.friendly_name || p.description || '')}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="u2-btn sm"
+                    disabled={flashing}
+                    onClick={() => void refreshPorts()}
+                  >
+                    <V2Icon name="refresh" size={14} />
+                    刷新端口
+                  </button>
+                </div>
               </div>
               <div className="u2-field">
-                <label>2. 选择固件传输模式</label>
-                <select
-                  className="u2-select"
-                  value={flashPreset}
-                  disabled={flashing}
-                  onChange={(e) => setFlashPreset(e.target.value === 'uart' ? 'uart' : 'usb')}
-                >
-                  {(presets.length
-                    ? presets
-                    : [
-                        { id: 'usb', label: '原生 USB 固件（ESP32-S3 USB 口直连 · 推荐）', available: true },
-                        { id: 'uart', label: 'UART 串口桥接固件（CH340 / CP210x）', available: true },
-                      ]
-                  ).map((pr) => (
-                    <option key={String(pr.id)} value={String(pr.id)} disabled={pr.available === false}>
-                      {String(pr.label)}
-                      {pr.available === false ? '（未找到构建产物）' : pr.total_bytes ? ` (${bytes(pr.total_bytes)})` : ''}
-                    </option>
-                  ))}
-                </select>
+                <label>内置目标固件状态</label>
+                <div className={`u2-alert ${universalPreset?.available !== false ? 'ok' : 'warn'}`} style={{ margin: 0 }}>
+                  <span>
+                    {universalPreset?.available === false
+                      ? `内置固件不可用：${String(universalPreset.missing_reason || '请重新构建程序')}`
+                      : `内置通用双模固件已就绪${universalPreset?.total_bytes ? ` (${bytes(universalPreset.total_bytes)})` : ''} · 同时支持原生 USB 与 UART 自动识别`}
+                  </span>
+                </div>
               </div>
             </div>
-            {(() => {
-              const selPort = ports.find((p) => String(p.name) === flashPort);
-              const kindMismatch =
-                (selPort?.kind === 'esp32_native_usb' && flashPreset === 'uart') ||
-                (selPort?.kind === 'usb_uart_bridge' && flashPreset === 'usb');
-              const selectedPreset = presets.find((p) => String(p.id) === flashPreset);
-              const presetMissing = selectedPreset && selectedPreset.available === false;
-              return (
-                <>
-                  {kindMismatch && (
-                    <div className="u2-alert warn">
-                      <span>
-                        端口提示：{String(selPort?.name)} 识别为「{portKindLabel(selPort || {})}」，建议选择对应的「
-                        {selPort?.kind === 'esp32_native_usb' ? '原生 USB 固件' : 'UART 串口桥接固件'}」，否则刷入后可能无法通过同一接口通信。
-                      </span>
-                    </div>
-                  )}
-                  {presetMissing && (
-                    <div className="u2-alert warn">
-                      <span>未检测到该模式对应的本地固件产物（{String(selectedPreset?.missing_reason || '缺少 flasher_args.json')}）。</span>
-                    </div>
-                  )}
-                  {flashProgress && (
-                    <div style={{ display: 'grid', gap: 6 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                        <span>{flashProgress.detail}</span>
-                        <span className="mono">{flashProgress.percent}%</span>
-                      </div>
-                      <div className="u2-progress" role="progressbar" aria-valuenow={flashProgress.percent} aria-valuemin={0} aria-valuemax={100}>
-                        <div className="u2-progress-fill" style={{ width: `${Math.min(100, Math.max(0, flashProgress.percent))}%` }} />
-                      </div>
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="u2-btn primary"
-                      disabled={flashing || !flashPort || Boolean(presetMissing)}
-                      onClick={async () => {
-                        setFlashing(true);
-                        setFlashProgress({ percent: 0, stage: 'starting', detail: '正在准备串口并切换至下载模式...' });
-                        try {
-                          const res = await streamRequest('/flash-blank', {
-                            port: flashPort,
-                            preset: flashPreset,
-                            auto_connect: true,
-                          });
-                          const reader = res.body?.getReader();
-                          const decoder = new TextDecoder();
-                          let buf = '';
-                          let doneEvent: Obj | null = null;
-                          while (reader) {
-                            const { value, done } = await reader.read();
-                            if (done) break;
-                            buf += decoder.decode(value, { stream: true });
-                            const lines = buf.split('\n');
-                            buf = lines.pop() || '';
-                            for (const line of lines) {
-                              if (!line.trim()) continue;
-                              const ev = JSON.parse(line) as Obj;
-                              if (ev.stage === 'error') {
-                                throw new Error(String(ev.error || ev.detail || '烧录失败'));
-                              }
-                              setFlashProgress({
-                                percent: Number(ev.percent ?? 0),
-                                stage: String(ev.stage || ''),
-                                detail: String(ev.detail || ev.file || '正在烧录...'),
-                              });
-                              if (ev.stage === 'done') doneEvent = ev;
-                            }
-                          }
-                          notify('ok', doneEvent?.connected ? '空板刷机完成并已自动连接开发板！' : '空板固件烧录完成，请稍候或点击连接。');
-                          await u.reload();
-                        } catch (caught) {
-                          notify('bad', caught instanceof Error ? caught.message : String(caught));
-                        } finally {
-                          setFlashing(false);
+            {flashProgress && (
+              <div style={{ display: 'grid', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                  <span>{flashProgress.detail}</span>
+                  <span className="mono">{flashProgress.percent}%</span>
+                </div>
+                <div className="u2-progress" role="progressbar" aria-valuenow={flashProgress.percent} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="u2-progress-fill" style={{ width: `${Math.min(100, Math.max(0, flashProgress.percent))}%` }} />
+                </div>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="u2-btn primary"
+                disabled={flashing || !flashPort || universalPreset?.available === false}
+                onClick={async () => {
+                  setFlashing(true);
+                  setFlashProgress({ percent: 0, stage: 'starting', detail: '正在准备串口并切换至下载模式...' });
+                  try {
+                    const res = await streamRequest('/flash-blank', {
+                      port: flashPort,
+                      preset: String(universalPreset?.id || 'universal'),
+                      auto_connect: true,
+                    });
+                    const reader = res.body?.getReader();
+                    const decoder = new TextDecoder();
+                    let buf = '';
+                    let doneEvent: Obj | null = null;
+                    while (reader) {
+                      const { value, done } = await reader.read();
+                      if (done) break;
+                      buf += decoder.decode(value, { stream: true });
+                      const lines = buf.split('\n');
+                      buf = lines.pop() || '';
+                      for (const line of lines) {
+                        if (!line.trim()) continue;
+                        const ev = JSON.parse(line) as Obj;
+                        if (ev.stage === 'error') {
+                          throw new Error(String(ev.error || ev.detail || '烧录失败'));
                         }
-                      }}
-                    >
-                      <V2Icon name="bolt" size={15} />
-                      {flashing ? '正在烧录中，请勿拔线...' : '开始一键刷写固件'}
-                    </button>
-                    <span className="u2-hint">若提示串口同步超时，可按住开发板 BOOT 键不放再点击一次「开始一键刷写固件」。</span>
-                  </div>
-                </>
-              );
-            })()}
+                        setFlashProgress({
+                          percent: Number(ev.percent ?? 0),
+                          stage: String(ev.stage || ''),
+                          detail: String(ev.detail || ev.file || '正在烧录...'),
+                        });
+                        if (ev.stage === 'done') doneEvent = ev;
+                      }
+                    }
+                    notify('ok', doneEvent?.connected ? '空板刷机完成并已自动连接开发板！' : '空板固件烧录完成，请稍候或点击连接。');
+                    await u.reload();
+                  } catch (caught) {
+                    notify('bad', caught instanceof Error ? caught.message : String(caught));
+                  } finally {
+                    setFlashing(false);
+                  }
+                }}
+              >
+                <V2Icon name="bolt" size={15} />
+                {flashing ? '正在烧录中，请勿拔线...' : '开始一键刷写内置固件'}
+              </button>
+              <span className="u2-hint">支持任意 USB 口或 UART 口接入，刷入后无需重启电脑即可立即使用。</span>
+            </div>
           </section>
 
           <section className="u2-grid-2">
@@ -860,30 +938,51 @@ export function V2Hardware({
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  type="file"
-                  accept=".bin,application/octet-stream"
-                  aria-label="选择固件 .bin 文件"
-                  onChange={(e) => setFwFile(e.target.files?.[0])}
-                />
                 <button
                   type="button"
                   className="u2-btn primary"
-                  disabled={u.blocked || !ready || u.pending || u.active > 0 || !fwFile}
+                  disabled={u.blocked || !ready || u.pending || u.active > 0 || universalPreset?.available === false}
                   onClick={() => {
-                    if (!fwFile) return;
-                    if (!window.confirm(`确认将 ${fwFile.name} (${bytes(fwFile.size)}) 刷入 ESP32-S3 并重启吗？`)) return;
+                    const verText = universalPreset?.version ? ` v${String(universalPreset.version)}` : '';
+                    if (!window.confirm(`确认通过串口向已连接的 ESP32-S3 推送内置通用固件${verText}并自动重启升级吗？`)) return;
                     void u.run(async () => {
-                      await request('/firmware', 'POST', fwFile);
-                      setFwFile(undefined);
+                      await request('/firmware/builtin', 'POST');
                       await u.reload();
-                    }, '固件上传完成，等待开发板重启并确认新镜像。');
+                    }, '内置固件 OTA 升级已推送，开发板正在重启验证。');
                   }}
                 >
-                  <V2Icon name="upload" size={14} />
-                  上传并升级固件
+                  <V2Icon name="bolt" size={14} />
+                  一键升级至内置固件{universalPreset?.version ? ` (v${String(universalPreset.version)})` : ''}
                 </button>
               </div>
+              <details className="u2-advanced">
+                <summary>高级：手动上传本地自定义 .bin 固件文件</summary>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="file"
+                    accept=".bin,application/octet-stream"
+                    aria-label="选择固件 .bin 文件"
+                    onChange={(e) => setFwFile(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    className="u2-btn sm primary"
+                    disabled={u.blocked || !ready || u.pending || u.active > 0 || !fwFile}
+                    onClick={() => {
+                      if (!fwFile) return;
+                      if (!window.confirm(`确认将 ${fwFile.name} (${bytes(fwFile.size)}) 刷入 ESP32-S3 并重启吗？`)) return;
+                      void u.run(async () => {
+                        await request('/firmware', 'POST', fwFile);
+                        setFwFile(undefined);
+                        await u.reload();
+                      }, '固件上传完成，等待开发板重启并确认新镜像。');
+                    }}
+                  >
+                    <V2Icon name="upload" size={14} />
+                    上传并升级固件
+                  </button>
+                </div>
+              </details>
               {(u.state.host?.firmware_upload || d.ota?.active) && (
                 <div className="u2-bar-track">
                   <div
@@ -979,13 +1078,23 @@ export function V2Hardware({
                   </tr>
                 </thead>
                 <tbody>
-                  {([
-                    ...(Array.isArray(logs.host) ? logs.host.map((x: Obj) => ({ ...x, _src: '主机' }) as Obj) : []),
-                    ...(Array.isArray(logs.device) ? logs.device.map((x: Obj) => ({ ...x, _src: 'ESP32' }) as Obj) : []),
-                  ] as Obj[])
-                    .slice(-60)
-                    .reverse()
-                    .map((entry: Obj, idx) => (
+                  {(() => {
+                    const combined = [
+                      ...(Array.isArray(logs.host) ? logs.host.map((x: Obj) => ({ ...x, _src: '主机' }) as Obj) : []),
+                      ...(Array.isArray(logs.device) ? logs.device.map((x: Obj) => ({ ...x, _src: 'ESP32' }) as Obj) : []),
+                    ]
+                      .slice(-60)
+                      .reverse();
+                    if (combined.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={3} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 18 }}>
+                            暂无运行日志，连接开发板后将自动捕获并展示最近日志。
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return combined.map((entry: Obj, idx) => (
                       <tr key={idx}>
                         <td className="mono">
                           <Badge tone={entry._src === 'ESP32' ? 'accent' : 'neutral'}>{String(entry._src)}</Badge>{' '}
@@ -994,7 +1103,8 @@ export function V2Hardware({
                         <td className="mono">{String(entry.level || entry.event || 'info')}</td>
                         <td>{String(entry.message || entry.detail || '—')}</td>
                       </tr>
-                    ))}
+                    ));
+                  })()}
                 </tbody>
               </table>
             </div>

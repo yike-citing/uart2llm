@@ -233,6 +233,11 @@ export function V2Chat({
       notify('bad', '暂无可用模型，请先在「模型与接口」中添加供应商并探测/启用模型。');
       return;
     }
+    const devNet = u.state.device?.network;
+    if (!u.state.connected || !u.state.paired || !u.isFresh || !devNet?.connected) {
+      notify('bad', !u.state.connected ? '开发板未连接，请先在「串口与网络」连接开发板。' : '开发板尚未连接 Wi-Fi 外网，请先联网后再对话。');
+      return;
+    }
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', content: text };
     const assistantId = `a-${Date.now() + 1}`;
@@ -334,7 +339,13 @@ export function V2Chat({
         </div>
         <div className="u2-page-actions">
           <Badge tone={u.statusGood ? 'ok' : 'warn'} dot>
-            {u.statusGood ? '串口隧道就绪' : '请先完成设备与模型配置'}
+            {u.statusGood
+              ? '串口隧道就绪'
+              : !u.state.connected
+                ? '开发板未连接'
+                : !u.state.device?.network?.connected
+                  ? '待开发板连接 Wi-Fi'
+                  : '待启用模型'}
           </Badge>
           <button
             type="button"

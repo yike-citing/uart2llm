@@ -80,7 +80,7 @@ export function V2Providers({
 
   useUnsavedChanges(dirty);
 
-  const loadProviders = useCallback(async () => {
+  const loadProviders = useCallback(async (): Promise<number> => {
     setLoading(true);
     try {
       const [provRes, preRes] = await Promise.all([
@@ -88,16 +88,19 @@ export function V2Providers({
         withDeadline((s) => request('/presets', 'GET', undefined, s)).catch(() => null),
       ]);
       const snap = providerSnapshot(provRes);
+      const rev = Number(snap.revision || 0);
       setProviders(snap.providers);
       setBaselineProviders(snap.providers);
       setMappings(snap.model_mappings);
-      setRevision(Number(snap.revision || 0));
+      setRevision(rev);
       setDirty(false);
       if (preRes && Array.isArray((preRes as { presets?: ProviderPreset[] }).presets)) {
         setPresets((preRes as { presets: ProviderPreset[] }).presets);
       }
+      return rev;
     } catch (caught) {
       notify('bad', operationError(caught));
+      return revision;
     } finally {
       setLoading(false);
     }
@@ -112,7 +115,7 @@ export function V2Providers({
     nextMappings: Obj[],
     credDraft: Record<string, string> = {},
     successText = '配置已保存并同步至 ESP32 多目标白名单',
-  ) => {
+  ): Promise<{ ok: boolean; revision: number }> => {
     setSaving(true);
     try {
       const result = await saveProviderFlow({
@@ -131,11 +134,11 @@ export function V2Providers({
       } else {
         notify('ok', successText);
       }
-      await loadProviders();
-      return true;
+      const nextRev = await loadProviders();
+      return { ok: true, revision: nextRev };
     } catch (caught) {
       notify('bad', operationError(caught));
-      return false;
+      return { ok: false, revision };
     } finally {
       setSaving(false);
     }
@@ -200,7 +203,7 @@ export function V2Providers({
         ...(pm?.metadata ? { metadata: pm.metadata } : {}),
       };
     });
-    const ok = await commitProviders(
+    const { ok } = await commitProviders(
       [...providers, nextProvider],
       [...mappings, ...newMappings],
       wizKey.trim() ? { [identity.id]: wizKey.trim() } : {},
@@ -227,7 +230,7 @@ export function V2Providers({
     setProvDrawerOpen(true);
   };
 
-  const submitProviderDrawer = async () => {
+  const submitProviderDrawer = async (andDiscover = false) => {
     const urlErr = validateNamespaceURL(pURL);
     if (urlErr) {
       notify('bad', urlErr);
@@ -238,24 +241,25 @@ export function V2Providers({
       return;
     }
     if (editProvId) {
-      const next = providers.map((p) =>
-        p.id === editProvId
-          ? {
-              ...p,
-              display_name: pName.trim(),
-              base_url: pURL.trim(),
-              protocol: pProto,
-              timeout_seconds: Math.max(5, Math.min(600, pTimeout || 60)),
-            }
-          : p,
-      );
-      const ok = await commitProviders(
+      const updatedProv = {
+        ...providers.find((p) => p.id === editProvId),
+        id: editProvId,
+        display_name: pName.trim(),
+        base_url: pURL.trim(),
+        protocol: pProto,
+        timeout_seconds: Math.max(5, Math.min(600, pTimeout || 60)),
+      };
+      const next = providers.map((p) => (p.id === editProvId ? updatedProv : p));
+      const { ok, revision: freshRev } = await commitProviders(
         next,
         mappings,
         pKey.trim() ? { [editProvId]: pKey.trim() } : {},
         `供应商「${pName.trim()}」已更新`,
       );
-      if (ok) setProvDrawerOpen(false);
+      if (ok) {
+        setProvDrawerOpen(false);
+        if (andDiscover) void discoverModels(updatedProv, freshRev);
+      }
     } else {
       const identity = providerIdentity(providers);
       const created: Obj = {
@@ -268,17 +272,20 @@ export function V2Providers({
         timeout_seconds: Math.max(5, Math.min(600, pTimeout || 60)),
         headers: {},
       };
-      const ok = await commitProviders(
+      const { ok, revision: freshRev } = await commitProviders(
         [...providers, created],
         mappings,
         pKey.trim() ? { [identity.id]: pKey.trim() } : {},
         `已创建供应商「${pName.trim()}」`,
       );
-      if (ok) setProvDrawerOpen(false);
+      if (ok) {
+        setProvDrawerOpen(false);
+        if (andDiscover) void discoverModels(created, freshRev);
+      }
     }
   };
 
-  const discoverModels = async (p: Obj) => {
+  const discoverModels = async (p: Obj, revOverride?: number) => {
     setDiscProvider(p);
     setDiscCandidates([]);
     setDiscSelected([]);
@@ -288,7 +295,11 @@ export function V2Providers({
     setDiscOpen(true);
     try {
       const res = object(
-        await withDeadline((s) => request('/catalog/discover', 'POST', { provider_id: p.id, revision }, s), undefined, 25000),
+        await withDeadline(
+          (s) => request('/catalog/discover', 'POST', { provider_id: p.id, revision: revOverride ?? revision }, s),
+          undefined,
+          25000,
+        ),
       );
       const models = Array.isArray(res.models) ? res.models.map(String) : [];
       setDiscCandidates(models);
@@ -791,8 +802,11 @@ export function V2Providers({
             <button type="button" className="u2-btn" onClick={() => setProvDrawerOpen(false)}>
               取消
             </button>
-            <button type="button" className="u2-btn primary" disabled={saving} onClick={() => void submitProviderDrawer()}>
-              {saving ? '保存中…' : '保存配置'}
+            <button type="button" className="u2-btn" disabled={saving} onClick={() => void submitProviderDrawer(false)}>
+              {saving ? '保存中…' : '仅保存配置'}
+            </button>
+            <button type="button" className="u2-btn primary" disabled={saving} onClick={() => void submitProviderDrawer(true)}>
+              {saving ? '保存中…' : '保存并探测模型'}
             </button>
           </>
         }
@@ -959,7 +973,7 @@ export function V2Providers({
                     order: mappings.length,
                   },
                 ];
-                const ok = await commitProviders(providers, next, {}, `已添加模型映射 ${alias}`);
+                const { ok } = await commitProviders(providers, next, {}, `已添加模型映射 ${alias}`);
                 if (ok) setManualOpen(false);
               }}
             >

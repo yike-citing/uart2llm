@@ -29,7 +29,8 @@ def main():
             r = subprocess.run([str(exe), *command], env=env, capture_output=True,
                                encoding='utf-8', timeout=35)
             if r.returncode:
-                raise RuntimeError('CLI command failed: ' + command[0])
+                detail = (r.stderr or r.stdout or '').strip()
+                raise RuntimeError(f'CLI command failed ({r.returncode}): {command[0]}: {detail}')
             return r.stdout.strip()
         assert cli('version') == args.version
         assert 'MIT License' in cli('licenses')
@@ -60,12 +61,24 @@ def main():
             state = json.loads(cli('status'))
             assert not state['connected']
             assert cli('token', 'api')
+            presets = json.loads(cli('admin', 'GET', '/flash-blank/presets'))
+            assert any(p.get('id') == 'universal' and p.get('available') and p.get('builtin') for p in presets.get('presets', []))
             print(json.dumps({'single_exe':True,'version':args.version,
                 'embedded_ui_assets':len(assets),'daemon_reused':True,
                 'management_authenticated':True,'device_not_required':True,
                 'sha256':hashlib.sha256(exe.read_bytes()).hexdigest()}))
         finally:
-            if started: cli('stop')
+            if started:
+                try:
+                    cli('stop')
+                finally:
+                    # Wait briefly on Windows for deferred file handles (usage.json) to release.
+                    rt = Path(tmp) / 'runtime.json'
+                    for _ in range(40):
+                        if not rt.exists():
+                            break
+                        import time
+                        time.sleep(0.1)
     return 0
 
 

@@ -11,6 +11,7 @@ class SourceManifestTest(unittest.TestCase):
             "firmware/sdkconfig.usb-validation",
             "firmware/sdkconfig.cellular-ppp-native-usb",
             "firmware/sdkconfig.cellular-rndis-uart",
+            "internal/espflash/assets/esp32s3-universal.tar.gz",
         }
         self.assertEqual(set(), expected - exported)
 

@@ -154,7 +154,6 @@ export function V2Dashboard({
   }, [loadTelemetry, u.config.revision]);
 
   useEffect(() => {
-    if (u.state.connected) return;
     let alive = true;
     void request('/ports')
       .then((res) => {
@@ -164,7 +163,7 @@ export function V2Dashboard({
     return () => {
       alive = false;
     };
-  }, [u.state.connected]);
+  }, [u.state.connected, u.state.connection?.port]);
 
   const d = object(u.state.device);
   const net = object(d.network);
@@ -324,13 +323,21 @@ export function V2Dashboard({
                     </button>
                   ))}
                   <button type="button" className="u2-btn sm" onClick={() => onNavigate('hardware')}>
-                    手动选择端口 / 空板刷机
+                    查看全部串口 / 切换端口
+                  </button>
+                  <button type="button" className="u2-btn sm" onClick={() => onNavigate('firmware')}>
+                    空板一键刷机 →
                   </button>
                 </div>
               ) : (
-                <span className="mono" style={{ fontSize: 12 }}>
-                  当前端口：{String(link.port || 'COM')}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    当前端口：{String(link.port || 'COM')}
+                  </span>
+                  <button type="button" className="u2-btn sm" onClick={() => onNavigate('hardware')}>
+                    切换其他端口
+                  </button>
+                </div>
               )}
             </div>
 
@@ -459,7 +466,7 @@ export function V2Dashboard({
           </div>
           <div className="u2-kpi-value mono">{summary ? `${summary.total}` : fmt(llm.requests)}</div>
           <div className="u2-kpi-sub">
-            <span>成功 {summary ? usageSuccessRate(summary) : '—'}</span>
+            <span>成功 {summary && summary.total > 0 ? usageSuccessRate(summary) : '—'}</span>
             <span className="mono">{summary ? `失败 ${summary.failed}` : ''}</span>
           </div>
         </div>
@@ -713,7 +720,7 @@ export function V2Dashboard({
                         </Badge>
                       </td>
                       <td className="mono">
-                        <div>{r.ttft_ms != null ? `${r.ttft_ms} ms` : `${r.duration_ms} ms`}</div>
+                        <div>{r.ttft_ms != null ? `${Math.round(r.ttft_ms)} ms` : `${Math.round(r.duration_ms)} ms`}</div>
                         <div className="u2-hint">{r.tps != null ? `${r.tps.toFixed(1)} tok/s` : '—'}</div>
                       </td>
                       <td className="mono">

@@ -1,4 +1,5 @@
 #include "u2.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdlib.h>
 #include "driver/uart.h"
@@ -10,12 +11,12 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 
-#if CONFIG_U2_USB_VALIDATION
+#if CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
 #if !CONFIG_ESP_CONSOLE_NONE
-#error "USB validation transport requires ESP_CONSOLE_NONE; console output corrupts binary frames"
+#error "Native USB transport requires ESP_CONSOLE_NONE; console output corrupts binary frames"
 #endif
 #if CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG
-#error "USB validation transport requires ESP_CONSOLE_SECONDARY_NONE"
+#error "Native USB transport requires ESP_CONSOLE_SECONDARY_NONE"
 #endif
 #endif
 
@@ -35,7 +36,7 @@ _Static_assert(CONFIG_U2_UART_CTS == -1 || (CONFIG_U2_UART_CTS != CONFIG_U2_UART
                                             CONFIG_U2_UART_CTS != CONFIG_U2_UART_TX &&
                                             CONFIG_U2_UART_CTS != CONFIG_U2_UART_RTS),
                "CTS conflict");
-#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_U2_USB_VALIDATION
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
 _Static_assert(CONFIG_U2_UART_TX != 19 && CONFIG_U2_UART_TX != 20 && CONFIG_U2_UART_RX != 19 &&
                    CONFIG_U2_UART_RX != 20,
                "USB console pin conflict");
@@ -70,7 +71,7 @@ _Static_assert(CONFIG_U2_SPI_MISO == -1 ||
                "SPI MISO conflict or input-only pin");
 _Static_assert(CONFIG_U2_SPI_CLK == -1 || CONFIG_U2_SPI_CLK != CONFIG_U2_SPI_CS,
                "SPI clock/chip-select conflict");
-#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_U2_USB_VALIDATION
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
 _Static_assert(CONFIG_U2_UART_RTS != 19 && CONFIG_U2_UART_RTS != 20 && CONFIG_U2_UART_CTS != 19 &&
                    CONFIG_U2_UART_CTS != 20 && CONFIG_U2_SPI_MOSI != 19 &&
                    CONFIG_U2_SPI_MOSI != 20 && CONFIG_U2_SPI_MISO != 19 &&
@@ -78,6 +79,36 @@ _Static_assert(CONFIG_U2_UART_RTS != 19 && CONFIG_U2_UART_RTS != 20 && CONFIG_U2
                    CONFIG_U2_SPI_CS != 19 && CONFIG_U2_SPI_CS != 20,
                "USB console pin conflict with flow-control/SPI");
 #endif
+
+enum {
+    U2_WIRE_USB = 1,
+    U2_WIRE_UART = 2,
+};
+#if CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
+static atomic_int active_wire = ATOMIC_VAR_INIT(U2_WIRE_USB);
+#else
+static atomic_int active_wire = ATOMIC_VAR_INIT(U2_WIRE_UART);
+#endif
+
+const char *u2_transport_name(void) {
+#if CONFIG_U2_USB_VALIDATION
+    return "usb_serial_jtag_validation";
+#elif CONFIG_U2_DUAL_TRANSPORT
+    return atomic_load(&active_wire) == U2_WIRE_UART ? "uart" : "usb_serial_jtag";
+#else
+    return "uart";
+#endif
+}
+
+bool u2_uart_active(void) {
+#if CONFIG_U2_USB_VALIDATION
+    return false;
+#elif CONFIG_U2_DUAL_TRANSPORT
+    return atomic_load(&active_wire) == U2_WIRE_UART;
+#else
+    return true;
+#endif
+}
 
 volatile uint32_t u2_session;
 volatile bool u2_authenticated;
@@ -102,9 +133,6 @@ static uint32_t rx_next[U2_CHANNELS], tx_next[U2_CHANNELS];
 static volatile uint32_t ack_seq[U2_CHANNELS];
 static volatile uint32_t busy_seq[U2_CHANNELS];
 static volatile bool tx_active[U2_CHANNELS];
-// Only the UART receive task sends unsequenced controls. Keep the full-size
-// message off its stack; nested 4 KiB structs would overflow the task stack.
-static u2_message *rx_control;
 static int active_baud = 115200;
 static QueueHandle_t psram_queue(unsigned count) {
     StaticQueue_t *control =
@@ -136,7 +164,7 @@ static void put32(uint8_t *p, uint32_t v) {
     put16(p + 2, v >> 16);
 }
 
-static void wire_send(const u2_message *m) {
+static void wire_send_on(int wire, const u2_message *m) {
     uint8_t *raw = u2_buffer_alloc(22 + m->len),
             *out = u2_buffer_alloc(24 + m->len + (m->len + 22) / 254);
     if (!raw || !out) {
@@ -175,13 +203,20 @@ static void wire_send(const u2_message *m) {
     xSemaphoreTake(uart_lock, portMAX_DELAY);
     // Never block indefinitely on missing CTS. A failed flow-control change must
     // leave the maintenance task able to restore the fixed recovery settings.
-    int64_t deadline = esp_timer_get_time() + 1000000 + (int64_t)w * 10000000 / active_baud;
+    int effective_baud = (wire == U2_WIRE_USB) ? 115200 : active_baud;
+    int64_t deadline = esp_timer_get_time() + 1000000 + (int64_t)w * 10000000 / effective_baud;
     size_t sent = 0;
     while (sent < w && esp_timer_get_time() < deadline) {
-#if CONFIG_U2_USB_VALIDATION
-        int n = usb_serial_jtag_write_bytes(out + sent, w - sent, pdMS_TO_TICKS(20));
-#else
-        int n = uart_tx_chars(CONFIG_U2_UART_NUM, (const char *)out + sent, w - sent);
+        int n = 0;
+#if CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
+        if (wire == U2_WIRE_USB) {
+            n = usb_serial_jtag_write_bytes(out + sent, w - sent, pdMS_TO_TICKS(20));
+        }
+#endif
+#if !CONFIG_U2_USB_VALIDATION
+        if (wire == U2_WIRE_UART) {
+            n = uart_tx_chars(CONFIG_U2_UART_NUM, (const char *)out + sent, w - sent);
+        }
 #endif
         if (n > 0)
             sent += n;
@@ -194,16 +229,20 @@ static void wire_send(const u2_message *m) {
     free(raw);
     free(out);
 }
-static void control_send(uint8_t kind, uint8_t channel, uint32_t session, uint32_t seq) {
-    rx_control->kind = kind;
-    rx_control->channel = channel;
-    rx_control->session = session;
-    rx_control->seq = seq;
-    rx_control->len = 0;
-    wire_send(rx_control);
+static void wire_send(const u2_message *m) {
+    wire_send_on(atomic_load(&active_wire), m);
+}
+static void control_send_on(int wire, u2_message *ctrl, uint8_t kind, uint8_t channel,
+                            uint32_t session, uint32_t seq) {
+    ctrl->kind = kind;
+    ctrl->channel = channel;
+    ctrl->session = session;
+    ctrl->seq = seq;
+    ctrl->len = 0;
+    wire_send_on(wire, ctrl);
 }
 
-static void reset_session(uint32_t expected, uint32_t replacement) {
+static void reset_session_on(uint32_t expected, uint32_t replacement, int new_wire) {
     xSemaphoreTake(reset_lock, portMAX_DELAY);
     if (expected && expected != u2_session) {
         xSemaphoreGive(reset_lock);
@@ -215,6 +254,20 @@ static void reset_session(uint32_t expected, uint32_t replacement) {
     u2_authenticated = false;
     stats_add(&u2_stats.resets, 1);
     u2_network_reset();
+    if (new_wire != 0) {
+        atomic_store(&active_wire, new_wire);
+#if CONFIG_U2_DUAL_TRANSPORT
+        if (new_wire == U2_WIRE_UART) {
+            xSemaphoreTake(uart_lock, portMAX_DELAY);
+            if (active_baud != 115200) {
+                uart_set_hw_flow_ctrl(CONFIG_U2_UART_NUM, UART_HW_FLOWCTRL_DISABLE, 64);
+                uart_set_baudrate(CONFIG_U2_UART_NUM, 115200);
+                active_baud = 115200;
+            }
+            xSemaphoreGive(uart_lock);
+        }
+#endif
+    }
     taskENTER_CRITICAL(&state_guard);
     for (int c = 0; c < U2_CHANNELS; c++) {
         rx_next[c] = 1;
@@ -235,6 +288,9 @@ static void reset_session(uint32_t expected, uint32_t replacement) {
     u2_session = replacement;
     taskEXIT_CRITICAL(&state_guard);
     xSemaphoreGive(reset_lock);
+}
+static void reset_session(uint32_t expected, uint32_t replacement) {
+    reset_session_on(expected, replacement, 0);
 }
 void u2_link_reset(void) {
     reset_session(0, 0);
@@ -315,7 +371,7 @@ bool u2_send(uint8_t c, uint8_t kind, const void *data, size_t len, uint32_t ses
     free(m);
     return ok;
 }
-static bool accept_session_frame(uint8_t *raw, uint16_t len) {
+static bool accept_session_frame(int wire, u2_message *ctrl, uint8_t *raw, uint16_t len) {
     uint8_t kind = raw[3], c = raw[8];
     uint32_t session = get32(raw + 4), seq = get32(raw + 10);
     if (!session || session != u2_session)
@@ -362,7 +418,7 @@ static bool accept_session_frame(uint8_t *raw, uint16_t len) {
         free(m);
         if (!accepted) {
             stats_add(&u2_stats.queue_full, 1);
-            control_send(U2_BUSY, c, session, seq);
+            control_send_on(wire, ctrl, U2_BUSY, c, session, seq);
             return false;
         }
         if (kind == U2_CLOSE && U2_IS_DATA_CHANNEL(c))
@@ -371,10 +427,10 @@ static bool accept_session_frame(uint8_t *raw, uint16_t len) {
             return true;
     } else
         stats_add(&u2_stats.duplicates, 1);
-    control_send(U2_ACK, c, session, seq);
+    control_send_on(wire, ctrl, U2_ACK, c, session, seq);
     return false;
 }
-static void receive_frame(uint8_t *raw, size_t n) {
+static void receive_frame(int wire, u2_message *ctrl, uint8_t *raw, size_t n) {
     if (n < 22 || get16(raw) != 0x3255 || raw[2] != 1 || raw[8] >= U2_CHANNELS || raw[9] ||
         get16(raw + 16)) {
         stats_add(&u2_stats.framing_errors, 1);
@@ -391,27 +447,37 @@ static void receive_frame(uint8_t *raw, size_t n) {
     }
     uint32_t session = get32(raw + 4);
     if (raw[3] == U2_HELLO && raw[8] == 0 && get32(raw + 10) == 0 && !len && session) {
-        if (session != u2_session)
-            reset_session(0, session);
-        control_send(U2_HELLO_ACK, 0, session, 0);
+        if (session != u2_session || wire != atomic_load(&active_wire))
+            reset_session_on(0, session, wire);
+        control_send_on(wire, ctrl, U2_HELLO_ACK, 0, session, 0);
         return;
     }
+    if (wire != atomic_load(&active_wire))
+        return;
     xSemaphoreTake(reset_lock, portMAX_DELAY);
-    bool reset = accept_session_frame(raw, len);
+    bool reset = accept_session_frame(wire, ctrl, raw, len);
     xSemaphoreGive(reset_lock);
     if (reset)
         reset_session(session, 0);
 }
-static void rx_worker(void *unused) {
+static void rx_worker(void *arg) {
+    int wire = (int)(intptr_t)arg;
+    u2_message *ctrl = u2_buffer_alloc(sizeof(*ctrl));
     uint8_t *encoded = u2_buffer_alloc(4200), *raw = u2_buffer_alloc(4200), input[128];
-    configASSERT(encoded && raw);
+    configASSERT(ctrl && encoded && raw);
     size_t n = 0;
     bool overflow = false;
     for (;;) {
-#if CONFIG_U2_USB_VALIDATION
-        int got = usb_serial_jtag_read_bytes(input, sizeof(input), pdMS_TO_TICKS(100));
-#else
-        int got = uart_read_bytes(CONFIG_U2_UART_NUM, input, sizeof(input), pdMS_TO_TICKS(100));
+        int got = 0;
+#if CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
+        if (wire == U2_WIRE_USB) {
+            got = usb_serial_jtag_read_bytes(input, sizeof(input), pdMS_TO_TICKS(100));
+        }
+#endif
+#if !CONFIG_U2_USB_VALIDATION
+        if (wire == U2_WIRE_UART) {
+            got = uart_read_bytes(CONFIG_U2_UART_NUM, input, sizeof(input), pdMS_TO_TICKS(100));
+        }
 #endif
         if (got > 0)
             stats_add(&u2_stats.rx_bytes, got);
@@ -439,7 +505,7 @@ static void rx_worker(void *unused) {
                         raw[w++] = 0;
                 }
                 if (valid)
-                    receive_frame(raw, w);
+                    receive_frame(wire, ctrl, raw, w);
                 else
                     stats_add(&u2_stats.framing_errors, 1);
             }
@@ -451,9 +517,11 @@ static void rx_worker(void *unused) {
     }
 }
 esp_err_t u2_uart_config(int baud, bool flow) {
+    if (!u2_uart_active()) {
+        return baud == 115200 && !flow ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
+    }
 #if CONFIG_U2_USB_VALIDATION
-    // The host CDC baud setting is cosmetic; never pretend to reconfigure UART.
-    return baud == 115200 && !flow ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
+    return ESP_ERR_NOT_SUPPORTED;
 #else
     if (flow && (CONFIG_U2_UART_RTS < 0 || CONFIG_U2_UART_CTS < 0))
         return ESP_ERR_INVALID_ARG;
@@ -472,15 +540,14 @@ esp_err_t u2_uart_config(int baud, bool flow) {
 #endif
 }
 void u2_link_init(void) {
-    rx_control = u2_buffer_alloc(sizeof(*rx_control));
-    configASSERT(rx_control);
     uart_lock = xSemaphoreCreateMutex();
     reset_lock = xSemaphoreCreateMutex();
     configASSERT(uart_lock && reset_lock);
-#if CONFIG_U2_USB_VALIDATION
-    usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = 8192, .rx_buffer_size = 16384};
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
-#else
+#if CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT
+    usb_serial_jtag_driver_config_t usb_cfg = {.tx_buffer_size = 8192, .rx_buffer_size = 16384};
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_cfg));
+#endif
+#if !CONFIG_U2_USB_VALIDATION
     uart_config_t cfg = {.baud_rate = 115200,
                          .data_bits = UART_DATA_8_BITS,
                          .parity = UART_PARITY_DISABLE,
@@ -516,5 +583,16 @@ void u2_link_init(void) {
                                      NULL) == pdPASS);
         }
     }
-    configASSERT(xTaskCreate(rx_worker, "uart-rx", 8192, NULL, 8, NULL) == pdPASS);
+#if CONFIG_U2_USB_VALIDATION
+    configASSERT(xTaskCreate(rx_worker, "usb-rx", 8192, (void *)(intptr_t)U2_WIRE_USB, 8, NULL) ==
+                 pdPASS);
+#elif CONFIG_U2_DUAL_TRANSPORT
+    configASSERT(xTaskCreate(rx_worker, "usb-rx", 8192, (void *)(intptr_t)U2_WIRE_USB, 8, NULL) ==
+                 pdPASS);
+    configASSERT(xTaskCreate(rx_worker, "uart-rx", 8192, (void *)(intptr_t)U2_WIRE_UART, 8, NULL) ==
+                 pdPASS);
+#else
+    configASSERT(xTaskCreate(rx_worker, "uart-rx", 8192, (void *)(intptr_t)U2_WIRE_UART, 8, NULL) ==
+                 pdPASS);
+#endif
 }

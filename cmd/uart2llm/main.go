@@ -165,7 +165,24 @@ func run(args []string) error {
 	case "status":
 		return printRequest(cfg, secrets, "GET", "/state", nil, 0)
 	case "stop":
-		return printRequest(cfg, secrets, "POST", "/shutdown", nil, 0)
+		if e = printRequest(cfg, secrets, "POST", "/shutdown", nil, 0); e != nil {
+			return e
+		}
+		runtimePath := filepath.Join(dir, "runtime.json")
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			_, statErr := os.Stat(runtimePath)
+			r, reqErr := adminRequest(cfg, secrets, "GET", "/state", nil, 0)
+			if reqErr == nil {
+				r.Body.Close()
+			}
+			if os.IsNotExist(statErr) && reqErr != nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		time.Sleep(150 * time.Millisecond)
+		return nil
 	case "connect":
 		f := flag.NewFlagSet("connect", flag.ContinueOnError)
 		port := f.String("port", cfg.Get().SerialPort, "COM port")
@@ -477,6 +494,7 @@ func serve(c *config.Store, s credentials.Store) (returnErr error) {
 		return e
 	}
 	defer os.Remove(runtimePath)
+	a.RefreshOnce(ctx)
 	var wg sync.WaitGroup
 	errorsC := make(chan error, 4)
 	for _, pair := range []struct {

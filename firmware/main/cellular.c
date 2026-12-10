@@ -57,7 +57,8 @@ static const char *error_name(error_t value) {
 }
 static u2_cell_resources_t resources(bool enabled) {
     return (u2_cell_resources_t){
-        .enabled = enabled, .pc_native_usb = CONFIG_U2_USB_VALIDATION,
+        .enabled = enabled,
+        .pc_native_usb = CONFIG_U2_USB_VALIDATION || CONFIG_U2_DUAL_TRANSPORT,
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG || \
     CONFIG_ESP_CONSOLE_USB_CDC
         .usb_console_reserved = true,

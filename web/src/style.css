@@ -1556,3 +1556,63 @@ textarea {
     max-height: 220px;
   }
 }
+
+/* Clickable Topbar Status Pills & Multi-Port Switcher Cards */
+.u2-status-pill-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.u2-status-pill-btn:hover {
+  opacity: 0.88;
+  transform: translateY(-1px);
+}
+
+.u2-port-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.u2-port-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.u2-port-card.active {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: var(--ok-soft);
+}
+
+.u2-port-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.u2-port-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.u2-drawer .u2-table td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

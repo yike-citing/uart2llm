@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { loginWithToken, request, withDeadline } from './api';
+
+if (typeof document !== 'undefined') {
+  try {
+    const savedTheme = localStorage.getItem('u2_theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      document.documentElement.dataset.theme = savedTheme;
+    }
+  } catch {
+    /* ignore */
+  }
+}
 import { hasUnsavedChanges } from './components';
 import {
   Obj,
@@ -52,6 +63,9 @@ const HASH_ALIASES: Record<string, string> = {
   device: 'hardware',
   settings: 'hardware',
   maintenance: 'hardware',
+  firmware: 'hardware',
+  'hardware-firmware': 'hardware',
+  'hardware-runtime': 'hardware',
 };
 
 export function resolveV2Page(raw: string): string {
@@ -60,10 +74,18 @@ export function resolveV2Page(raw: string): string {
   return HASH_ALIASES[key] || 'dashboard';
 }
 
+export function resolveHardwareTab(raw: string): 'link' | 'runtime' | 'firmware' {
+  const key = raw.replace(/^#/, '');
+  if (key === 'firmware' || key === 'hardware-firmware') return 'firmware';
+  if (key === 'runtime' || key === 'hardware-runtime') return 'runtime';
+  return 'link';
+}
+
 type Toast = { id: number; kind: 'ok' | 'bad'; text: string };
 
 function App() {
   const [page, setPage] = useState(() => resolveV2Page(location.hash));
+  const [hwTab, setHwTab] = useState<'link' | 'runtime' | 'firmware'>(() => resolveHardwareTab(location.hash));
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
       const saved = localStorage.getItem('u2_theme');
@@ -79,6 +101,10 @@ function App() {
   const [capabilities, setCapabilities] = useState<Obj>({});
 
   const navigate = useCallback((next: string) => {
+    const clean = next.replace(/^#/, '');
+    if (clean === 'firmware' || clean === 'hardware-firmware') setHwTab('firmware');
+    else if (clean === 'runtime' || clean === 'hardware-runtime') setHwTab('runtime');
+    else if (clean === 'hardware') setHwTab('link');
     location.hash = next;
   }, []);
 
@@ -98,6 +124,7 @@ function App() {
         window.history.replaceState(null, '', '#' + page);
         return;
       }
+      setHwTab(resolveHardwareTab(location.hash));
       setPage(next);
     };
     const unload = (e: BeforeUnloadEvent) => {
@@ -466,18 +493,46 @@ function App() {
           </a>
 
           <div className="u2-topbar-status">
-            <Badge tone={statusGood ? 'ok' : llm.paused || !serviceConfigured ? 'warn' : 'bad'} dot>
-              {statusText}
-            </Badge>
-            <Badge tone={u2Tone(isFresh && Boolean(state.connected), Boolean(state.paired))}>
-              {kind === 'USB' ? '原生 USB' : kind} · {state.connection?.port || '未选端口'}
-            </Badge>
-            <Badge tone={isFresh && net.connected ? 'ok' : 'neutral'}>
-              {isFresh && wifiConnected(net) ? `${net.ssid || uplink} (${fmt(net.rssi_dbm)} dBm)` : uplink}
-            </Badge>
-            <Badge tone="accent">
-              并发 <span className="mono">{active}/{Number(config.host?.max_concurrent || 8)}</span>
-            </Badge>
+            <button
+              type="button"
+              className="u2-status-pill-btn"
+              title="点击定位对应配置页面"
+              onClick={() => navigate(!serviceConfigured ? 'providers' : 'hardware')}
+            >
+              <Badge tone={statusGood ? 'ok' : llm.paused || !serviceConfigured ? 'warn' : 'bad'} dot>
+                {statusText}
+              </Badge>
+            </button>
+            <button
+              type="button"
+              className="u2-status-pill-btn"
+              title="切换或管理开发板串口"
+              onClick={() => navigate('hardware')}
+            >
+              <Badge tone={u2Tone(isFresh && Boolean(state.connected), Boolean(state.paired))}>
+                {kind === 'USB' ? '原生 USB' : kind} · {object(state.connection || state.link).port || '未选端口'}
+              </Badge>
+            </button>
+            <button
+              type="button"
+              className="u2-status-pill-btn"
+              title="查看或配置 Wi-Fi / 4G 上行网络"
+              onClick={() => navigate('hardware')}
+            >
+              <Badge tone={isFresh && net.connected ? 'ok' : isFresh && wifiConnected(net) ? 'warn' : 'neutral'}>
+                {isFresh && wifiConnected(net) ? `${net.ssid || uplink} (${fmt(net.rssi_dbm)} dBm)` : uplink}
+              </Badge>
+            </button>
+            <button
+              type="button"
+              className="u2-status-pill-btn"
+              title="调整并发与 HTTP/2 连接池"
+              onClick={() => navigate('hardware-runtime')}
+            >
+              <Badge tone="accent">
+                并发 <span className="mono">{active}/{Number(config.host?.max_concurrent || 8)}</span>
+              </Badge>
+            </button>
           </div>
         </div>
 
@@ -709,7 +764,7 @@ function App() {
               {page === 'clients' && <V2Clients ui={ui} notify={notify} />}
               {page === 'providers' && <V2Providers ui={ui} notify={notify} />}
               {page === 'observability' && <V2Observability notify={notify} />}
-              {page === 'hardware' && <V2Hardware ui={ui} notify={notify} />}
+              {page === 'hardware' && <V2Hardware ui={ui} initialTab={hwTab} notify={notify} />}
 
               <footer className="u2-footer">
                 <span>

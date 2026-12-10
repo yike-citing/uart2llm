@@ -84,11 +84,12 @@ type PortOpener func(portName string, baud int) (serialport.Port, error)
 
 // Flasher implements the ESP32-S3 ROM SLIP bootloader protocol in pure Go.
 type Flasher struct {
-	Port     serialport.Port
-	PortName string
-	IsUSB    bool
-	Opener   PortOpener
-	Progress func(ProgressEvent)
+	Port              serialport.Port
+	PortName          string
+	IsUSB             bool
+	AutoFallbackReset bool
+	Opener            PortOpener
+	Progress          func(ProgressEvent)
 
 	// Sleep can be overridden in unit tests to skip reset settle delays.
 	Sleep func(time.Duration)
@@ -591,6 +592,14 @@ func (f *Flasher) DisableUSBWatchdogs(ctx context.Context) error {
 	return f.WriteReg(ctx, rtcCntlSwdWprotectReg, 0, 0xFFFFFFFF, 0)
 }
 
+func (f *Flasher) enterAndSync(ctx context.Context, grandTotal int) error {
+	if err := f.EnterBootloader(ctx); err != nil {
+		return err
+	}
+	f.emit(ProgressEvent{Stage: "sync", Total: grandTotal, Detail: "正在与 ESP32-S3 ROM 建立同步..."})
+	return f.Sync(ctx)
+}
+
 // FlashBundle executes the complete bootloader-enter -> sync -> SPI -> deflated write -> reboot sequence.
 func (f *Flasher) FlashBundle(ctx context.Context, b *Bundle) error {
 	if b == nil || len(b.Segments) == 0 {
@@ -602,12 +611,20 @@ func (f *Flasher) FlashBundle(ctx context.Context, b *Bundle) error {
 	}
 
 	f.emit(ProgressEvent{Stage: "bootloader", Total: grandTotal, Detail: "正在切换芯片至下载模式..."})
-	if err := f.EnterBootloader(ctx); err != nil {
-		return err
+	err := f.enterAndSync(ctx, grandTotal)
+	if err != nil && f.AutoFallbackReset && f.Opener != nil && f.PortName != "" {
+		f.IsUSB = !f.IsUSB
+		f.emit(ProgressEvent{Stage: "bootloader", Total: grandTotal, Detail: "正在尝试备用复位时序进入下载模式..."})
+		if f.Port == nil {
+			if p, oerr := f.Opener(f.PortName, 115200); oerr == nil {
+				f.Port = p
+			}
+		}
+		if f.Port != nil {
+			err = f.enterAndSync(ctx, grandTotal)
+		}
 	}
-
-	f.emit(ProgressEvent{Stage: "sync", Total: grandTotal, Detail: "正在与 ESP32-S3 ROM 建立同步..."})
-	if err := f.Sync(ctx); err != nil {
+	if err != nil {
 		return err
 	}
 	if f.IsUSB {
@@ -641,16 +658,27 @@ func LoadBundle(dir string) (*Bundle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read flasher_args.json: %w", err)
 	}
+	return buildBundle(dir, raw, func(relFile string) ([]byte, string, error) {
+		cleanRel := filepath.FromSlash(relFile)
+		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+			return nil, "", fmt.Errorf("unsafe flash segment path %q", relFile)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, cleanRel))
+		return data, filepath.Base(cleanRel), err
+	})
+}
+
+func buildBundle(dir string, rawArgs []byte, readSegment func(relFile string) ([]byte, string, error)) (*Bundle, error) {
 	var spec struct {
 		FlashSettings struct {
 			FlashSize string `json:"flash_size"`
 		} `json:"flash_settings"`
-		FlashFiles     map[string]string `json:"flash_files"`
-		ExtraEsptool   struct {
+		FlashFiles   map[string]string `json:"flash_files"`
+		ExtraEsptool struct {
 			Chip string `json:"chip"`
 		} `json:"extra_esptool_args"`
 	}
-	if err := json.Unmarshal(raw, &spec); err != nil {
+	if err := json.Unmarshal(rawArgs, &spec); err != nil {
 		return nil, fmt.Errorf("parse flasher_args.json: %w", err)
 	}
 	if len(spec.FlashFiles) == 0 {
@@ -667,17 +695,13 @@ func LoadBundle(dir string) (*Bundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid flash offset %q: %w", offStr, err)
 		}
-		cleanRel := filepath.FromSlash(relFile)
-		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
-			return nil, fmt.Errorf("unsafe flash segment path %q", relFile)
-		}
-		data, err := os.ReadFile(filepath.Join(dir, cleanRel))
+		data, baseName, err := readSegment(relFile)
 		if err != nil {
 			return nil, fmt.Errorf("read segment %s: %w", relFile, err)
 		}
 		segments = append(segments, Segment{
 			Offset: uint32(off64),
-			Name:   filepath.Base(cleanRel),
+			Name:   baseName,
 			Data:   data,
 		})
 	}

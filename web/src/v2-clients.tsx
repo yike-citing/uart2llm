@@ -251,7 +251,7 @@ export function V2Clients({
                 </div>
                 <div className="u2-kv">
                   <span>当前模型 / 状态</span>
-                  <strong className="mono">{c.binding?.model || c.state || '尚未绑定'}</strong>
+                  <strong className="mono">{c.binding?.model || (c.state === 'unconfigured' ? '尚未绑定' : c.state) || '尚未绑定'}</strong>
                 </div>
               </div>
 
@@ -315,7 +315,7 @@ export function V2Clients({
 
               {c.binding?.warnings?.length ? (
                 <div className="u2-alert warn">
-                  <span>{c.binding.warnings.join('；')}</span>
+                  <span>{Array.from(new Set(c.binding.warnings)).join('；')}</span>
                 </div>
               ) : null}
 
@@ -455,7 +455,7 @@ export function V2Clients({
           <>
             {plan.warnings?.length ? (
               <div className="u2-alert warn">
-                <span>{plan.warnings.join('；')}</span>
+                <span>{Array.from(new Set(plan.warnings)).join('；')}</span>
               </div>
             ) : null}
             {plan.files.map((f) => (

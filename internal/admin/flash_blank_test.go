@@ -123,3 +123,24 @@ func TestFlashBlankPresetsAndStreaming(t *testing.T) {
 		t.Fatalf("unexpected final event: %+v", last)
 	}
 }
+
+func TestFlashBlankEmbeddedUniversalDefault(t *testing.T) {
+	s := testAdmin(t)
+	s.FlashPortOpener = func(name string, baud int) (serialport.Port, error) {
+		return &fakeROMSerial{}, nil
+	}
+
+	w := callAdmin(s, "GET", "/flash-blank/presets", "", "admin-secret", "http://localhost:8766")
+	if w.Code != http.StatusOK {
+		t.Fatalf("presets status=%d body=%s", w.Code, w.Body.String())
+	}
+	var pres struct {
+		Presets []flashPresetInfo `json:"presets"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &pres); err != nil {
+		t.Fatal(err)
+	}
+	if len(pres.Presets) != 1 || pres.Presets[0].ID != "universal" || !pres.Presets[0].Available || !pres.Presets[0].Builtin {
+		t.Fatalf("unexpected embedded presets response: %+v", pres.Presets)
+	}
+}

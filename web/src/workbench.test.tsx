@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMicrosCost, formatSingleCost } from './aggregation';
-import { resolveV2Page } from './main';
+import { resolveHardwareTab, resolveV2Page } from './main';
 import { V2Chat } from './v2-chat';
 import { V2Clients } from './v2-clients';
 import { V2Dashboard } from './v2-dashboard';
@@ -63,7 +63,13 @@ describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
     expect(resolveV2Page('#usage')).toBe('observability');
     expect(resolveV2Page('#sessions')).toBe('observability');
     expect(resolveV2Page('#system')).toBe('hardware');
+    expect(resolveV2Page('#firmware')).toBe('hardware');
+    expect(resolveV2Page('#hardware-firmware')).toBe('hardware');
+    expect(resolveV2Page('#hardware-runtime')).toBe('hardware');
     expect(resolveV2Page('#providers')).toBe('providers');
+    expect(resolveHardwareTab('#firmware')).toBe('firmware');
+    expect(resolveHardwareTab('#hardware-runtime')).toBe('runtime');
+    expect(resolveHardwareTab('#hardware')).toBe('link');
   });
 
   it('formats USD and CNY micro costs cleanly', () => {
@@ -124,9 +130,19 @@ describe('v2 Telemetry Dashboard & Hardware Workbench', () => {
     const hwLink = renderToStaticMarkup(<V2Hardware ui={stubUI} notify={noopNotify} />);
     expect(hwLink).toContain('ESP32-S3 硬件与网关设置');
     expect(hwLink).toContain('自动加密通道绑定');
+    expect(hwLink).not.toContain('<datalist');
+    expect(hwLink).toContain('扫描端口');
+    expect(hwLink).toContain('输入 Wi-Fi 密码');
 
     const hwRuntime = renderToStaticMarkup(<V2Hardware ui={stubUI} initialTab="runtime" notify={noopNotify} />);
     expect(hwRuntime).toContain('HTTP/2 连接池与并发队列');
     expect(hwRuntime).toContain('32 目标白名单');
+
+    const hwFirmware = renderToStaticMarkup(<V2Hardware ui={stubUI} initialTab="firmware" notify={noopNotify} />);
+    expect(hwFirmware).toContain('全新空板一键刷机向导');
+    expect(hwFirmware).toContain('内置通用双模固件已就绪');
+    expect(hwFirmware).toContain('开始一键刷写内置固件');
+    expect(hwFirmware).toContain('一键升级至内置固件');
+    expect(hwFirmware).not.toContain('未找到构建产物');
   });
 });

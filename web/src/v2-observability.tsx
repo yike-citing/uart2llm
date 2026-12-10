@@ -368,7 +368,7 @@ export function V2Observability({
               <div className="u2-kv">
                 <span>请求总数 / 成功率</span>
                 <strong className="mono">
-                  {summary ? `${summary.total} 次 (${usageSuccessRate(summary)})` : '—'}
+                  {summary ? `${summary.total} 次 (${summary.total > 0 ? usageSuccessRate(summary) : '—'})` : '—'}
                 </strong>
               </div>
               <div className="u2-kv">
@@ -463,9 +463,9 @@ export function V2Observability({
                           {r.error_code && <div className="u2-err-text">{r.error_code}</div>}
                         </td>
                         <td className="mono">
-                          <div>{r.duration_ms} ms</div>
+                          <div>{Math.round(r.duration_ms)} ms</div>
                           <div className="u2-hint">
-                            TTFT {r.ttft_ms != null ? `${r.ttft_ms}ms` : '—'} ·{' '}
+                            TTFT {r.ttft_ms != null ? `${Math.round(r.ttft_ms)}ms` : '—'} ·{' '}
                             {r.tps != null ? `${r.tps.toFixed(1)}/s` : '—'}
                           </div>
                         </td>
@@ -567,7 +567,7 @@ export function V2Observability({
                               )}
                             </td>
                             <td className="mono">
-                              {r.ttft_ms ?? r.duration_ms}ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
+                              {Math.round(r.ttft_ms ?? r.duration_ms)}ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
                             </td>
                             <td className="mono">{r.tokens ? formatTokenCount(r.tokens.total) : '—'}</td>
                             <td className="mono">

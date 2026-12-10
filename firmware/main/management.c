@@ -397,15 +397,13 @@ static cJSON *schema(int start, int count, bool paged) {
             cJSON_AddStringToObject(v, "depends_on", "ip.dhcp=false");
         if (!strcmp(f->key, "uart.flow_control"))
             cJSON_AddStringToObject(v, "depends_on", "build.uart.rts>=0 && build.uart.cts>=0");
-#if CONFIG_U2_USB_VALIDATION
-        if (!strncmp(f->key, "uart.", 5)) {
+        if (!U2_UART_ACTIVE && !strncmp(f->key, "uart.", 5)) {
             cJSON_AddBoolToObject(v, "readOnly", true);
             cJSON_AddBoolToObject(v, "supported", false);
             cJSON_AddStringToObject(
                 v, "unavailable_reason",
-                "Native USB validation transport has no UART baud/flow control");
+                "Native USB transport has no UART baud/flow control");
         }
-#endif
         if (!strcmp(f->key, "cellular.apn"))
             cJSON_AddStringToObject(v, "depends_on",
                                     "UART PPP only; RNDIS modem profiles must be preconfigured");
@@ -870,13 +868,11 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
                 return NULL;
             }
 #endif
-#if CONFIG_U2_USB_VALIDATION
-        if (cJSON_GetObjectItemCaseSensitive(values, "uart.baud") ||
-            cJSON_GetObjectItemCaseSensitive(values, "uart.flow_control")) {
-            *error = "UART configuration is unsupported on native USB validation transport";
+        if (!U2_UART_ACTIVE && (cJSON_GetObjectItemCaseSensitive(values, "uart.baud") ||
+                                cJSON_GetObjectItemCaseSensitive(values, "uart.flow_control"))) {
+            *error = "UART configuration is unsupported on native USB transport";
             return NULL;
         }
-#endif
         cJSON *candidate = cJSON_Duplicate(desired, true), *v;
         const char *uartkeys[] = {"uart.baud", "uart.flow_control"};
         for (int i = 0; i < 2; i++)
@@ -903,13 +899,12 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             *error = "Already awaiting confirmation";
             return NULL;
         }
-#if CONFIG_U2_USB_VALIDATION
-        if (cJSON_GetObjectItemCaseSensitive(desired, "uart.baud")->valueint != 115200 ||
-            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(desired, "uart.flow_control"))) {
-            *error = "UART configuration is unsupported on native USB validation transport";
+        if (!U2_UART_ACTIVE &&
+            (cJSON_GetObjectItemCaseSensitive(desired, "uart.baud")->valueint != 115200 ||
+             cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(desired, "uart.flow_control")))) {
+            *error = "UART configuration is unsupported on native USB transport";
             return NULL;
         }
-#endif
         char *json = cJSON_PrintUnformatted(desired);
         if (!json) {
             *error = "No memory";

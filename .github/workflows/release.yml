@@ -36,6 +36,7 @@ jobs:
 
   windows:
     name: Windows single EXE and device tools
+    needs: [firmware]
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -62,6 +63,21 @@ jobs:
           ./scripts/build-ui.ps1
           python -B scripts/check-source.py
           if ($LASTEXITCODE) { throw 'Source check failed' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-uart
+          path: .tools/ci-firmware
+      - name: Embed compiled universal firmware and validate Go checks
+        run: |
+          $version = '0.4.0-dev'
+          if ($env:REF_TYPE -eq 'tag') {
+            if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$') { throw 'Invalid release tag' }
+            $version = $env:REF_NAME.Substring(1)
+          }
+          python scripts/embed-firmware.py --from-zip .tools/ci-firmware/uart2llm-firmware-uart.zip --version $version
+          if ($LASTEXITCODE) { throw 'Embedding firmware failed' }
+          python -B scripts/check-source.py
+          if ($LASTEXITCODE) { throw 'Source check failed after embedding firmware' }
       - name: Go checks
         run: |
           go vet ./...
@@ -81,7 +97,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          $version = '0.2.0-dev'
+          $version = '0.4.0-dev'
           if ($env:REF_TYPE -eq 'tag') {
             if ($env:REF_NAME -notmatch '^v\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$') { throw 'Invalid release tag' }
             $version = $env:REF_NAME.Substring(1)

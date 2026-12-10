@@ -28,13 +28,10 @@ enum {
 #define U2_LOG_CHANNEL 10
 #define U2_OTA_CHANNEL 11
 #define U2_IS_DATA_CHANNEL(c) ((c) >= 1 && (c) <= U2_DATA_CHANNELS)
-#if CONFIG_U2_USB_VALIDATION
-#define U2_TRANSPORT_NAME "usb_serial_jtag_validation"
-#define U2_UART_ACTIVE false
-#else
-#define U2_TRANSPORT_NAME "uart"
-#define U2_UART_ACTIVE true
-#endif
+const char *u2_transport_name(void);
+bool u2_uart_active(void);
+#define U2_TRANSPORT_NAME u2_transport_name()
+#define U2_UART_ACTIVE u2_uart_active()
 #define U2_DATA_CHUNK 1024
 typedef struct {
     uint32_t session, seq;

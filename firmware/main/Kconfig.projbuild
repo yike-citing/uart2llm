@@ -7,18 +7,26 @@ config U2_USB_VALIDATION
         Uses the same binary protocol over the ESP32-S3 native USB controller.
         Select no ESP-IDF console to prevent mixing logs with binary frames.
         UART GPIO and baud/flow control are not active in this build.
+config U2_DUAL_TRANSPORT
+    bool "Simultaneous native USB-Serial/JTAG and UART auto-sensing PC transport"
+    default y if !U2_USB_VALIDATION && !U2_CELLULAR_RNDIS_DRIVER
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED && !U2_USB_VALIDATION && !U2_CELLULAR_RNDIS_DRIVER
+    help
+        Listens concurrently on both native USB-Serial/JTAG (GPIO 19/20) and the
+        board UART controller (default UART0 GPIO 43/44), dynamically binding the
+        session to whichever physical port receives U2_HELLO.
 config U2_UART_NUM
     int "Tunnel UART controller"
     range 0 2
-    default 1
+    default 0
 config U2_UART_TX
     int "Tunnel TX GPIO"
     range 0 48
-    default 17
+    default 43
 config U2_UART_RX
     int "Tunnel RX GPIO"
     range 0 48
-    default 18
+    default 44
 config U2_UART_RTS
     int "Tunnel RTS GPIO (-1 absent)"
     range -1 48

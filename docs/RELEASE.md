@@ -4,14 +4,12 @@
 
 ---
 
-## 🆕 v0.3.0 更新亮点
+## 🆕 v0.4.0 更新亮点
 
-- **8 通道硬件并发升级**：固件与主机链路由 4 通道正式扩展至 **8 路物理串口 TCP 数据通道（12 逻辑通道）**，数据通道任务栈移入 PSRAM，配合 HTTP/2 连接池支撑更高并发与多工具同时运行。
-- **网页端纯 Go 空板一键刷机 + 智能串口识别**：Windows 控制台自动识别 `ESP32-S3 原生 USB`、`CH340`、`CP210x` 并优先推荐端口；解压离线包后可在控制台 **1 键写入全新空板固件**，无需安装 Python 或命令行运行 `esptool`。
-- **兼容 8 MiB / 16 MiB ESP32-S3**：统一调整固件分区布局与自检下限，支持 **ESP32-S3-N8R8（8 MiB Flash）** 与 **N16R8（16 MiB Flash）** 两种常见开发板并保留完整双 OTA 回滚能力。
-- **办公级内置「AI 对话」**：新增纯离线防 XSS Markdown/代码/表格渲染、左侧历史会话持久化列表（支持搜索、重命名、`.md` 导出）、输入法防误发及 `60,000` 字符滑动窗口裁剪。
-- **物理 TOFU 安全加固与多用户回环鉴权**：板载最多记忆 4 台授权主机的配对槽位；已绑定开发板换接新电脑需短按板载 **`BOOT` 按钮**授权（30 秒有效）；控制台采用每用户一次性 `webui.ticket`（`/#boot=`）引导登录，并支持管理员令牌降级解锁。
-- **模型探测与配置修复**：解锁新增已配置密钥供应商的「探测模型」入口，修复 `queue_timeout_seconds` 设为 `0` 时配置不生效的缺陷，并全面中文化异常指引。
+- **USB + UART 通用双模单固件**：彻底消除「原生 USB 固件」与「UART 固件」二选一烦恼！默认固件同时在原生 `USB-Serial/JTAG`（`GPIO 19/20`）与板载 `UART0`（`GPIO 43/44`）监听握手信号并动态绑定当前活动端口，插板载任意 Type-C 口均可直接使用。
+- **单 EXE 内置完整固件，彻底摆脱外部构建产物**：`uart2llm-agent-windows-x64.exe` 直接内嵌已编译的 ESP32-S3 通用双模固件（`bootloader` + `partition-table` + `ota_data` + `uart2llm.bin`）；无论在任何目录独立运行单文件 EXE，都不会再出现「未找到构建产物」，并自动适配原生 USB 与 CH340/CP210x 复位下载时序。
+- **多串口卡片式一键切换**：将原有的 `<datalist>` 单选框重制为支持实时状态徽标、芯片类型标签和 **「连接此端口 / 切换至此端口」** 按钮的多串口列表，多块开发板或双口插线环境下可直接点击切换。
+- **内置固件一键 OTA 升级与全栈体验打磨**：OTA 升级页新增 **「一键升级至内置固件」**（保留自定义 `.bin` 上传）；同步修复首次配网密码显隐、自定义供应商保存后一键探测模型、CSP 零报错与顶部状态栏端口同步问题。
 
 ---
 
@@ -21,36 +19,34 @@
 
 | 你需要做什么 | 应该下载哪个压缩包 / 文件 |
 | :--- | :--- |
-| **日常办公 / 纯离线带走全部资料（最推荐）** | **`uart2llm-windows-x64-offline.zip`**：内含 Windows 桌面程序、双模式完整固件、离线工具与说明，拷贝到内网电脑解压即可通过网页一键刷机使用 |
-| **只更新电脑上的桌面管理软件** | **`uart2llm-agent-windows-x64.exe`**：单文件绿色桌面程序，无需安装，双击即可运行托盘和浏览器控制台 |
-| **单独获取原生 `USB` 口固件（ESP32-S3 USB 直连）** | **`uart2llm-firmware-usb-validation.zip`**：原生 USB 版完整固件包（免调波特率、延迟低、推荐优先使用） |
-| **单独获取外接 USB 转串口固件（CH340 / CP210x / 4G RNDIS）** | **`uart2llm-firmware-uart.zip`**：标准 UART 版完整固件包 |
+| **99% 个人办公 / 开发者最快开箱（已含全部功能与通用固件）** | **`uart2llm-agent-windows-x64.exe`**：单文件绿色桌面程序，**已内嵌最新 ESP32-S3 通用双模固件**，双击即可连接已刷板子或给全新空板一键刷机，无需解压任何配套文件 |
+| **需要顺带保存独立命令行刷机工具与文档的离线归档** | **`uart2llm-windows-x64-offline.zip`**：在桌面程序基础上额外归档了独立 `esptool.exe`、企业预置工具与说明文档 |
+| **仅需独立获取原始 ESP32-S3 固件文件** | **`uart2llm-firmware-uart.zip`**（通用双模默认固件） / **`uart2llm-firmware-usb-validation.zip`**（纯原生 USB 验证固件） |
 | **需要命令行批量刷机 / 企业预置锁板工具** | **`uart2llm-device-tools-windows-x64.zip`**：内含独立 `esptool.exe` 与 `provision-device.exe`，无需安装 Python |
 
 ---
 
-## 二、首次拿到全新开发板：推荐网页一键刷机（零命令行）
+## 二、首次拿到全新开发板：单 EXE 网页一键刷机（零命令行）
 
-v0.3.0 已集成纯 Go ESP32-S3 ROM 烧录引擎与自动加密协商，**无需预先生成 `pairing.json`/`pairing.bin`，也无需打开命令行**：
+v0.4.0 直接将通用双模 ESP32-S3 固件与纯 Go ROM 烧录引擎打包进单个 `.exe`，**无需下载额外固件包，也无需打开命令行**：
 
-1. 解压 **`uart2llm-windows-x64-offline.zip`**（保持目录下 `uart2llm-agent-windows-x64.exe` 与 `firmware/` 子目录在同一文件夹）；
-2. 将全新的 ESP32-S3 开发板通过 USB 数据线接入电脑，双击运行 **`uart2llm-agent-windows-x64.exe`**，程序会自动打开控制台；
-3. 进入左侧 **「串口与网络」 ➔ 「固件升级与诊断」** 的 **「全新空板一键刷机向导」**：
-   - 确认下拉框中带有 `[推荐]` 标识的 `COM` 端口与匹配的固件模式（接板载 `USB` 口选 **原生 USB 固件**；接 `CH340`/`CP210x` 选 **UART 串口桥接固件**）；
-   - 点击 **「开始一键刷写固件」**，进度条走完到 `100%` 后小板会自动重启并完成加密绑定。
+1. 直接双击运行 **`uart2llm-agent-windows-x64.exe`**，程序会打开 Web 控制台 `http://localhost:8766`；
+2. 将全新的 ESP32-S3 开发板通过 USB 数据线接入电脑，进入左侧 **「串口与网络 ➔ 固件升级与诊断」** 的 **「全新空板一键刷机向导」**：
+   - 确认下方状态显示 **「内置通用双模固件已就绪」**，从端口下拉框选择你的开发板 `COM` 口；
+   - 点击 **「开始一键刷写内置固件」**，进度条走完到 `100%` 后小板会自动重启并完成加密绑定。
 
 > **提示**：若曾给同一块开发板配对过其他电脑，再次连接新电脑时页面顶部会给出提示，此时**轻按一下板载 `BOOT` 按钮（30 秒内有效）**再点击 **「重试自动配对」**即可授权本机。
 
 ### 备选：命令行单步刷机（可选 CLI 方式）
 
-如果运维场景需要通过终端脚本批量写入（仍无需生成配对文件，假设端口为 `COM6`）：
+如果运维场景需要通过终端脚本批量写入（仍无需生成配对文件，假设端口为 `COM4`）：
 
 ```powershell
-.\device-tools\tools\esptool.exe --chip esp32s3 -p COM6 -b 460800 write-flash `
-  0x0 .\firmware\usb-validation\bootloader\bootloader.bin `
-  0x8000 .\firmware\usb-validation\partition_table\partition-table.bin `
-  0xf000 .\firmware\usb-validation\ota_data_initial.bin `
-  0x20000 .\firmware\usb-validation\uart2llm.bin
+.\device-tools\tools\esptool.exe --chip esp32s3 -p COM4 -b 460800 write-flash `
+  0x0 .\firmware\uart\bootloader\bootloader.bin `
+  0x8000 .\firmware\uart\partition_table\partition-table.bin `
+  0xf000 .\firmware\uart\ota_data_initial.bin `
+  0x20000 .\firmware\uart\uart2llm.bin
 ```
 
 ---
@@ -62,10 +58,10 @@ v0.3.0 已集成纯 Go ESP32-S3 ROM 烧录引擎与自动加密协商，**无需
 2. 将旧的 `uart2llm-agent-windows-x64.exe` 替换为新版文件并双击启动；
 3. 原有的模型预设、API Key、串口绑定身份、Wi-Fi 设置和历史对话/计费账单全部自动保留。
 
-### 2. 在图形界面里一键 OTA 升级固件
-1. 打开网页控制台 **`http://localhost:8766`** ➔ 左侧 **`串口与网络`** ➔ **`固件升级与诊断`**；
-2. 选择新版固件包里的 **`uart2llm.bin`**；
-3. 点击 **`上传并升级固件`**，等待进度条完成，开发板会自动重启进入新固件并保持原有 Wi-Fi 与授权槽位。
+### 2. 在图形界面里一键升级内置固件（OTA）
+1. 更换新版 `uart2llm-agent-windows-x64.exe` 后，打开控制台 **`http://localhost:8766`** ➔ 左侧 **`串口与网络`** ➔ **`固件升级与诊断`**；
+2. 点击 **`一键升级至内置固件`**（如需指定本地编译包，也可展开下方的 **`高级：手动上传本地自定义 .bin 固件文件`**）；
+3. 等待进度条完成，开发板会自动重启验证新镜像并保留原有 Wi-Fi 与授权槽位。
 
 ---
 

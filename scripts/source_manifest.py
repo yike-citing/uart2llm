@@ -36,7 +36,10 @@ def source_files():
             if rel.parts[:3] == ('internal','ui','assets'):
                 if rel.as_posix() == 'internal/ui/assets/index.html': yield path
                 continue
-            if rel.as_posix() == 'packaging/sources/esptool-5.4.0.tar.gz' or 'licenses' in rel.parts:
+            if (
+                rel.as_posix() in {'packaging/sources/esptool-5.4.0.tar.gz', 'internal/espflash/assets/esp32s3-universal.tar.gz'}
+                or 'licenses' in rel.parts
+            ):
                 yield path
             elif path.suffix in SUFFIXES or name in NAMES:
                 yield path
