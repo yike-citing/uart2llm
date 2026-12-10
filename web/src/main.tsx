@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { request, withDeadline } from './api';
+import { loginWithToken, request, withDeadline } from './api';
 import { hasUnsavedChanges } from './components';
 import {
   Obj,
@@ -125,6 +125,8 @@ function App() {
   const busyRef = useRef(false);
   const [history, setHistory] = useState<Point[]>([]);
   const [checkingTransaction, setCheckingTransaction] = useState(false);
+  const [adminToken, setAdminToken] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(1);
 
@@ -589,14 +591,42 @@ function App() {
           {!connected ? (
             <section className="u2-panel" style={{ maxWidth: 640, margin: '48px auto', textAlign: 'center', padding: 32 }}>
               <h2 className="u2-panel-title" style={{ justifyContent: 'center' }}>
-                {loading ? '正在连接本机管理服务…' : '本机代理后台暂不可用'}
+                {loading ? '正在连接本机管理服务…' : '本机代理后台等待授权或未启动'}
               </h2>
-              <p className="u2-panel-sub">免密码本机管理会话；启动 uart2llm 后台进程后页面会自动重连。</p>
-              <div style={{ marginTop: 12 }}>
-                <button type="button" className="u2-btn primary" disabled={loading} onClick={() => setAttempt((a) => a + 1)}>
-                  立即重试连接
+              <p className="u2-panel-sub">请从系统托盘点击「打开控制台」一键登录；如后台已运行，也可在下方输入管理员令牌。</p>
+              <form
+                style={{ marginTop: 14, display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!adminToken.trim()) return;
+                  setUnlocking(true);
+                  try {
+                    await loginWithToken(adminToken);
+                    setAdminToken('');
+                    setError('');
+                    setAttempt((a) => a + 1);
+                  } catch (caught) {
+                    setError(explainError(caught));
+                  } finally {
+                    setUnlocking(false);
+                  }
+                }}
+              >
+                <input
+                  type="password"
+                  className="u2-input mono"
+                  style={{ maxWidth: 280 }}
+                  placeholder="管理员令牌 (uart2llm token admin)"
+                  value={adminToken}
+                  onChange={(e) => setAdminToken(e.target.value)}
+                />
+                <button type="submit" className="u2-btn" disabled={unlocking || !adminToken.trim()}>
+                  {unlocking ? '验证中…' : '令牌解锁'}
                 </button>
-              </div>
+                <button type="button" className="u2-btn primary" disabled={loading} onClick={() => setAttempt((a) => a + 1)}>
+                  重试连接
+                </button>
+              </form>
             </section>
           ) : (
             <>
@@ -636,7 +666,7 @@ function App() {
                           await request('/config/confirm', 'POST');
                           await readConfig();
                           setCheckingTransaction(false);
-                        }, '配置已永久写入设备 NVS。')
+                        }, '设置已永久写入开发板存储。')
                       }
                     >
                       确认保存
@@ -645,8 +675,37 @@ function App() {
                 </section>
               )}
 
+              {object(state.connection).claim_requires_boot === true && (
+                <div className="u2-alert warn" role="alert">
+                  <span>
+                    此开发板已绑定过其他电脑：请按一下板载 <strong>BOOT</strong> 按钮（30 秒内有效），然后点击「重试自动配对」授权本机。
+                  </span>
+                  <button
+                    type="button"
+                    className="u2-btn primary sm"
+                    disabled={blocked}
+                    onClick={() => {
+                      const conn = object(state.connection || state.link);
+                      if (!conn.port) {
+                        navigate('hardware');
+                        return;
+                      }
+                      void action(
+                        '/connect',
+                        { port: String(conn.port), baud: Number(conn.baud || 115200), flow_control: Boolean(conn.flow_control) },
+                        '开发板物理授权配对成功。',
+                      );
+                    }}
+                  >
+                    重试自动配对
+                  </button>
+                </div>
+              )}
+
               {page === 'dashboard' && <V2Dashboard ui={ui} history={history} notify={notify} onNavigate={navigate} />}
-              {page === 'chat' && <V2Chat ui={ui} notify={notify} onNavigate={navigate} />}
+              <div style={{ display: page === 'chat' ? 'contents' : 'none' }} aria-hidden={page !== 'chat'}>
+                <V2Chat ui={ui} notify={notify} onNavigate={navigate} />
+              </div>
               {page === 'clients' && <V2Clients ui={ui} notify={notify} />}
               {page === 'providers' && <V2Providers ui={ui} notify={notify} />}
               {page === 'observability' && <V2Observability notify={notify} />}

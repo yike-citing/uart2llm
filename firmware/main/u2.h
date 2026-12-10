@@ -22,11 +22,12 @@ enum {
     U2_ABORT
 };
 #define U2_MAX_PAYLOAD 4096
-#define U2_CHANNELS 8
-#define U2_TELEMETRY_CHANNEL 5
-#define U2_LOG_CHANNEL 6
-#define U2_OTA_CHANNEL 7
-#define U2_IS_DATA_CHANNEL(c) ((c) >= 1 && (c) <= 4)
+#define U2_DATA_CHANNELS 8
+#define U2_CHANNELS 12
+#define U2_TELEMETRY_CHANNEL 9
+#define U2_LOG_CHANNEL 10
+#define U2_OTA_CHANNEL 11
+#define U2_IS_DATA_CHANNEL(c) ((c) >= 1 && (c) <= U2_DATA_CHANNELS)
 #if CONFIG_U2_USB_VALIDATION
 #define U2_TRANSPORT_NAME "usb_serial_jtag_validation"
 #define U2_UART_ACTIVE false

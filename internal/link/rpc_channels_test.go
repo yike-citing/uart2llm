@@ -11,8 +11,8 @@ import (
 
 func TestSeparateRPCLanesProgressWithFourSaturatedStreams(t *testing.T) {
 	l, p := testLink(t)
-	var conns [4]net.Conn
-	var blocked [4]Frame
+	var conns [DataChannelCount]net.Conn
+	var blocked [DataChannelCount]Frame
 	for i := range conns {
 		conns[i] = dial(t, l)
 		for j := 0; j < 8; j++ {
@@ -47,7 +47,7 @@ func TestSeparateRPCLanesProgressWithFourSaturatedStreams(t *testing.T) {
 			t.Fatal("RPC never reached UART peer")
 		}
 	}
-	for _, lane := range []uint8{0, 5, 6, 7} {
+	for _, lane := range []uint8{ChannelManagement, ChannelTelemetry, ChannelLogs, ChannelOTA} {
 		if !seen[lane] {
 			t.Errorf("missing wire channel %d", lane)
 		}
@@ -78,7 +78,7 @@ func TestSeparateRPCLanesProgressWithFourSaturatedStreams(t *testing.T) {
 
 func TestRPCChannelValidationAndHandshakeLane(t *testing.T) {
 	l, p := testLink(t)
-	for _, lane := range []uint8{1, 2, 3, 4, 8, 255} {
+	for _, lane := range []uint8{1, 2, 3, 4, 5, 6, 7, 8, 12, 255} {
 		if _, err := l.RPC(WithRPCChannel(context.Background(), lane), "rpc", nil); err == nil {
 			t.Errorf("accepted invalid RPC channel %d", lane)
 		}
@@ -89,7 +89,7 @@ func TestRPCChannelValidationAndHandshakeLane(t *testing.T) {
 	if lane := <-p.rpcChannels; lane != ChannelManagement {
 		t.Fatalf("security handshake used channel %d", lane)
 	}
-	for _, lane := range []uint8{0, 1, 4, 5, 6, 7} {
+	for _, lane := range []uint8{0, 1, 8, 9, 10, 11} {
 		b, err := Encode(Frame{Kind: Ack, Session: 1, Channel: lane, Sequence: 1})
 		if err != nil {
 			t.Fatal(err)

@@ -12,8 +12,8 @@ function aborted(signal) {
 }
 
 export class Admission {
-  constructor({maxActive = 4, maxQueued = 16, waitMs = 120000} = {}) {
-    if (!Number.isInteger(maxActive) || maxActive < 1 || maxActive > 4 ||
+  constructor({maxActive = 8, maxQueued = 16, waitMs = 120000} = {}) {
+    if (!Number.isInteger(maxActive) || maxActive < 1 || maxActive > 8 ||
         !Number.isInteger(maxQueued) || maxQueued < 1 || maxQueued > 32 ||
         !Number.isInteger(waitMs) || waitMs < 1 || waitMs > 300000) {
       throw new Error('Invalid uart2llm admission limits');

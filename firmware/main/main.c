@@ -23,8 +23,8 @@ void app_main(void) {
         return;
     }
     uint32_t flash_size = 0;
-    if (esp_flash_get_size(NULL, &flash_size) != ESP_OK || flash_size < 16 * 1024 * 1024) {
-        ESP_LOGE("uart2llm", "16 MiB Flash required; refusing to start");
+    if (esp_flash_get_size(NULL, &flash_size) != ESP_OK || flash_size < 8 * 1024 * 1024) {
+        ESP_LOGE("uart2llm", "8 MiB Flash required; refusing to start");
         return;
     }
     u2_network_init();

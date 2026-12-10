@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,6 +31,7 @@ import (
 	"uart2llm/internal/config"
 	"uart2llm/internal/credentials"
 	"uart2llm/internal/device"
+	"uart2llm/internal/espflash"
 	"uart2llm/internal/gateway"
 	"uart2llm/internal/inspector"
 	"uart2llm/internal/serialport"
@@ -53,8 +57,9 @@ type Server struct {
 	Clients       *clientconfig.Manager
 	Inspector     *inspector.Store
 	LocalSessions *sessions.Scanner
-	Token         string
-	Shutdown    func()
+	Token           string
+	BootstrapTicket string
+	Shutdown        func()
 	mu          sync.RWMutex
 	snapshot    map[string]any
 	logs        []map[string]any
@@ -67,9 +72,13 @@ type Server struct {
 	ActualAPI   string
 	configTimer *time.Timer
 	configEpoch uint64
-	history     []map[string]any
-	observed    map[string]string
-	eventID     uint64
+	history            []map[string]any
+	observed           map[string]string
+	eventID            uint64
+	FirmwarePresetDirs map[string][]string
+	FlashPortOpener    espflash.PortOpener
+	ChatStore          *sessions.ChatStore
+	chatStoreOnce      sync.Once
 }
 
 const (
@@ -953,6 +962,274 @@ func (s *Server) authorized(r *http.Request) bool {
 	signature, e := base64.RawURLEncoding.DecodeString(p[2])
 	return e == nil && hmac.Equal(signature, mac.Sum(nil))
 }
+type flashPresetInfo struct {
+	ID                   string   `json:"id"`
+	Label                string   `json:"label"`
+	Available            bool     `json:"available"`
+	Segments             int      `json:"segments"`
+	TotalBytes           int      `json:"total_bytes"`
+	RecommendedPortKinds []string `json:"recommended_port_kinds"`
+	MissingReason        string   `json:"missing_reason,omitempty"`
+}
+
+func (s *Server) candidatePresetDirs(id string) []string {
+	if s.FirmwarePresetDirs != nil {
+		if dirs, ok := s.FirmwarePresetDirs[id]; ok {
+			return dirs
+		}
+	}
+	var dirs []string
+	var rels []string
+	if id == "usb" {
+		rels = []string{
+			filepath.Join("firmware", "build-usb"),
+			filepath.Join("firmware", "usb"),
+		}
+	} else {
+		rels = []string{
+			filepath.Join("firmware", "build"),
+			filepath.Join("firmware", "uart"),
+		}
+	}
+	for _, rel := range rels {
+		dirs = append(dirs, rel)
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		for _, rel := range rels {
+			dirs = append(dirs, filepath.Join(exeDir, rel))
+		}
+	}
+	return dirs
+}
+
+func (s *Server) resolvePresetBundle(id string) (string, *espflash.Bundle, error) {
+	var lastErr error
+	for _, dir := range s.candidatePresetDirs(id) {
+		b, err := espflash.LoadBundle(dir)
+		if err == nil {
+			return dir, b, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("未找到固件构建产物")
+	}
+	return "", nil, lastErr
+}
+
+func (s *Server) flashBlankPresets(w http.ResponseWriter, r *http.Request) {
+	presets := []struct {
+		id    string
+		label string
+		kinds []string
+	}{
+		{"usb", "原生 USB 固件（ESP32-S3 USB 口直连 · 推荐）", []string{"esp32_native_usb"}},
+		{"uart", "UART 串口桥接固件（CH340 / CP210x）", []string{"usb_uart_bridge"}},
+	}
+	out := make([]flashPresetInfo, 0, len(presets))
+	for _, p := range presets {
+		item := flashPresetInfo{
+			ID:                   p.id,
+			Label:                p.label,
+			RecommendedPortKinds: p.kinds,
+		}
+		if _, b, err := s.resolvePresetBundle(p.id); err == nil {
+			item.Available = true
+			item.Segments = len(b.Segments)
+			for _, seg := range b.Segments {
+				item.TotalBytes += len(seg.Data)
+			}
+		} else {
+			item.MissingReason = err.Error()
+		}
+		out = append(out, item)
+	}
+	send(w, 200, map[string]any{"presets": out})
+}
+
+func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Port        string `json:"port"`
+		Preset      string `json:"preset"`
+		AutoConnect *bool  `json:"auto_connect"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		errReply(w, 400, err)
+		return
+	}
+	portName := strings.TrimSpace(in.Port)
+	if portName == "" {
+		errReply(w, 400, errors.New("serial port is required"))
+		return
+	}
+	preset := strings.TrimSpace(strings.ToLower(in.Preset))
+	if preset == "" {
+		preset = "usb"
+	}
+	if preset != "usb" && preset != "uart" {
+		errReply(w, 400, errors.New("preset must be 'usb' or 'uart'"))
+		return
+	}
+	_, bundle, err := s.resolvePresetBundle(preset)
+	if err != nil {
+		errReply(w, 404, fmt.Errorf("未找到 %s 固件产物：%w", preset, err))
+		return
+	}
+	if !s.upload.CompareAndSwap(false, true) {
+		errReply(w, 409, errors.New("firmware maintenance is already in progress"))
+		return
+	}
+	defer s.upload.Store(false)
+
+	autoConnect := in.AutoConnect == nil || *in.AutoConnect
+
+	// Release active serial link before entering ROM download mode.
+	s.Device.Disconnect()
+	time.Sleep(120 * time.Millisecond)
+
+	opener := s.FlashPortOpener
+	if opener == nil {
+		opener = func(name string, baud int) (serialport.Port, error) {
+			return serialport.Open(name, baud, false)
+		}
+	}
+	port, err := opener(portName, 115200)
+	if err != nil {
+		errReply(w, 502, fmt.Errorf("无法打开串口 %s：%w", portName, err))
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(200)
+	flusher, _ := w.(http.Flusher)
+	emitJSON := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = w.Write(b)
+		_, _ = w.Write([]byte("\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	fl := espflash.New(port, portName, preset == "usb")
+	fl.Opener = opener
+	if s.FlashPortOpener != nil {
+		fl.Sleep = func(time.Duration) {}
+	}
+	fl.Progress = func(ev espflash.ProgressEvent) {
+		emitJSON(ev)
+	}
+
+	flashCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	err = fl.FlashBundle(flashCtx, bundle)
+	if fl.Port != nil {
+		_ = fl.Port.Close()
+		fl.Port = nil
+	}
+	if err != nil {
+		emitJSON(map[string]any{"stage": "error", "error": err.Error(), "detail": err.Error()})
+		return
+	}
+
+	connected := false
+	if autoConnect {
+		emitJSON(map[string]any{"stage": "connecting", "percent": 100, "detail": "烧录完成，等待开发板启动并自动连接..."})
+		if s.FlashPortOpener == nil {
+			time.Sleep(1100 * time.Millisecond)
+		}
+		cfg := s.Config.Get()
+		baud := cfg.Baud
+		if baud <= 0 {
+			baud = 115200
+		}
+		if err := s.Device.Connect(flashCtx, portName, baud, cfg.FlowControl); err == nil {
+			connected = true
+			if st := s.Device.Status(); st["paired"] != true {
+				if ae := s.Device.AutoPair(flashCtx); ae != nil {
+					s.Log("warning", "flash-blank automatic pairing failed: "+ae.Error())
+				}
+			}
+			portRaw, _ := json.Marshal(portName)
+			_, _ = s.Config.Update(map[string]json.RawMessage{"serial_port": portRaw})
+			s.refresh(flashCtx)
+		}
+	}
+
+	emitJSON(map[string]any{
+		"stage":     "done",
+		"percent":   100,
+		"connected": connected,
+		"detail":    "空板固件烧录完成。",
+	})
+}
+
+func (s *Server) chatStore() *sessions.ChatStore {
+	s.chatStoreOnce.Do(func() {
+		if s.ChatStore == nil && s.Config != nil {
+			s.ChatStore = sessions.NewChatStore(s.Config.Dir())
+		}
+	})
+	return s.ChatStore
+}
+
+func (s *Server) serveChatSessions(w http.ResponseWriter, r *http.Request, path string) {
+	store := s.chatStore()
+	if store == nil {
+		errReply(w, http.StatusServiceUnavailable, errors.New("chat store unavailable"))
+		return
+	}
+	if path == "/chat-sessions" {
+		if r.Method != "GET" {
+			errReply(w, http.StatusMethodNotAllowed, errors.New("GET required"))
+			return
+		}
+		threads, err := store.List()
+		if err != nil {
+			errReply(w, http.StatusInternalServerError, err)
+			return
+		}
+		send(w, http.StatusOK, map[string]any{"threads": threads})
+		return
+	}
+	id := strings.TrimPrefix(path, "/chat-sessions/")
+	if id == "" || strings.Contains(id, "/") {
+		errReply(w, http.StatusNotFound, errors.New("unknown chat session path"))
+		return
+	}
+	switch r.Method {
+	case "PUT":
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		var thread sessions.ChatThread
+		dec := json.NewDecoder(r.Body)
+		if err := dec.Decode(&thread); err != nil {
+			errReply(w, http.StatusBadRequest, err)
+			return
+		}
+		thread.ID = id
+		saved, err := store.Upsert(thread)
+		if err != nil {
+			errReply(w, http.StatusBadRequest, err)
+			return
+		}
+		send(w, http.StatusOK, map[string]any{"thread": saved})
+	case "DELETE":
+		deleted, err := store.Delete(id)
+		if err != nil {
+			errReply(w, http.StatusBadRequest, err)
+			return
+		}
+		if !deleted {
+			errReply(w, http.StatusNotFound, errors.New("chat thread not found"))
+			return
+		}
+		send(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+	default:
+		errReply(w, http.StatusMethodNotAllowed, errors.New("PUT or DELETE required"))
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
@@ -968,12 +1245,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in struct {
-			// Accepted only for old clients; browser users no longer enter a token.
-			Token string `json:"token"`
+			Ticket string `json:"ticket"`
+			Token  string `json:"token"`
 		}
 		if e := decode(w, r, &in); e != nil {
 			errReply(w, 400, e)
 			return
+		}
+		if s.BootstrapTicket != "" {
+			okTicket := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(in.Ticket)), []byte(s.BootstrapTicket)) == 1
+			okToken := s.Token != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(in.Token)), []byte(s.Token)) == 1
+			if !okTicket && !okToken {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"bootstrap_required","message":"bootstrap_required: open console from system tray or provide admin token"}}`))
+				return
+			}
 		}
 		http.SetCookie(w, &http.Cookie{Name: "uart2llm_session", Value: s.cookie(), Path: "/admin/v1", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
 		send(w, 200, map[string]bool{"authenticated": true})
@@ -1006,6 +1293,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/firmware" && r.Method == "POST" {
 		s.firmware(w, r)
+		return
+	}
+	if path == "/flash-blank/presets" && r.Method == "GET" {
+		s.flashBlankPresets(w, r)
+		return
+	}
+	if path == "/flash-blank" && r.Method == "POST" {
+		s.flashBlank(w, r)
+		return
+	}
+	if path == "/chat-sessions" || strings.HasPrefix(path, "/chat-sessions/") {
+		s.serveChatSessions(w, r, path)
 		return
 	}
 	if s.upload.Load() && r.Method != "GET" {
@@ -1239,7 +1538,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"method": "GET", "path": "/anthropic/v1/files"}, {"method": "POST", "path": "/anthropic/v1/files"}, {"method": "GET", "path": "/anthropic/v1/files/{id}"}, {"method": "DELETE", "path": "/anthropic/v1/files/{id}"}, {"method": "GET", "path": "/anthropic/v1/files/{id}/content"},
 			{"method": "POST", "path": "/v1/messages"}, {"method": "POST", "path": "/v1/messages/count_tokens"},
 		}
-		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": h.MaxConcurrent, "device_channels": 4, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4}, "telemetry": 5, "logs": 6, "ota": 7}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
+		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": h.MaxConcurrent, "device_channels": 8, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4, 5, 6, 7, 8}, "telemetry": 9, "logs": 10, "ota": 11}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
 			"chat":      map[string]any{"enabled": true, "implemented_routes": []string{"/v1/chat/completions", "/v1/fine_tuning/jobs", "/v1/files", "/v1/models"}, "upstream_support_verified": discovery.Chat.Verified},
 			"responses": map[string]any{"enabled": h.OpenAIUnified || h.ResponsesEnabled, "implemented_routes": []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/responses/{id}", "/v1/responses/{id}/cancel", "/v1/responses/{id}/input_items"}, "implemented_operations": responsesOperations, "upstream_support_verified": discovery.Responses.Verified},
 			"anthropic": map[string]any{"enabled": h.AnthropicEnabled, "implemented_routes": []string{"/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens", "/anthropic/v1/models", "/anthropic/v1/models/{id}", "/anthropic/v1/files", "/anthropic/v1/files/{id}", "/anthropic/v1/files/{id}/content", "/v1/messages", "/v1/messages/count_tokens"}, "implemented_operations": anthropicOperations, "upstream_support_verified": false},
@@ -1424,8 +1723,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			ae := s.Device.AutoPair(ctx)
 			if ae != nil && !errors.Is(ae, credentials.ErrNotFound) {
-				s.Log("warning", "automatic pairing failed; re-opening serial link for manual pairing")
-				_ = s.Device.Connect(ctx, in.Port, in.Baud, in.FlowControl)
+				s.Log("warning", "automatic pairing failed: "+ae.Error())
+				if st := s.Device.Status(); st["connected"] != true {
+					_ = s.Device.Connect(ctx, in.Port, in.Baud, in.FlowControl)
+				}
 			}
 			result = s.Device.Status()
 			if result.(map[string]any)["connected"] == true {

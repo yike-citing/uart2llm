@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -290,7 +293,17 @@ func launchDesktop(command func([]string) error, open func(string) error) error 
 	if err != nil {
 		return err
 	}
-	return open("http://" + activeAdmin(cfg))
+	return open(webConsoleURL(activeAdmin(cfg)))
+}
+
+func webConsoleURL(adminAddr string) string {
+	b, err := os.ReadFile(filepath.Join(config.DefaultDir(), "webui.ticket"))
+	if err == nil {
+		if ticket := strings.TrimSpace(string(b)); ticket != "" {
+			return "http://" + adminAddr + "/#boot=" + url.QueryEscape(ticket)
+		}
+	}
+	return "http://" + adminAddr
 }
 func activeAdmin(c *config.Store) string {
 	address := c.Get().AdminListen
@@ -415,6 +428,17 @@ func serve(c *config.Store, s credentials.Store) (returnErr error) {
 	_ = g.ConfigureStatistics(filepath.Join(config.DefaultDir(), "statistics.json"))
 	defer g.CloseStatistics()
 	a := admin.New(c, s, d, g, at)
+	var ticketRaw [32]byte
+	if _, err := rand.Read(ticketRaw[:]); err != nil {
+		return err
+	}
+	webuiTicket := hex.EncodeToString(ticketRaw[:])
+	a.BootstrapTicket = webuiTicket
+	ticketPath := filepath.Join(config.DefaultDir(), "webui.ticket")
+	if err := os.WriteFile(ticketPath, []byte(webuiTicket), 0600); err != nil {
+		return err
+	}
+	defer os.Remove(ticketPath)
 	a.Shutdown = cancel
 	g.LogFailure = func(message string) { a.Log("error", message) }
 	api := &http.Server{Handler: g, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 * 1024}

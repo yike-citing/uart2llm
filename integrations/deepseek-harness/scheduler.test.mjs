@@ -34,16 +34,16 @@ test('throw closes providers without a throw method', async () => {
   await assert.rejects(stream.throw(new Error('original')), /original/);
   assert.equal(closed, true); assert.equal(pool.snapshot().active, 0);
 });
-test('eight mixed requests stay within four; unchanged chunks, one dispatch each', async () => {
+test('twelve mixed requests stay within eight; unchanged chunks, one dispatch each', async () => {
   const pool = new Admission(); let active = 0, peak = 0, calls = 0;
-  const result = await Promise.all(Array.from({length: 8}, (_, i) => consume(pool.stream(
+  const result = await Promise.all(Array.from({length: 12}, (_, i) => consume(pool.stream(
     Object.freeze({purpose: i % 2 ? 'session-title' : undefined}), async function* () {
       calls++; active++; peak = Math.max(peak, active);
       try { yield i; await new Promise(r => setTimeout(r, 5)); yield {finish: i}; }
       finally { active--; }
     }))));
-  assert.equal(calls, 8); assert.equal(peak, 4);
-  assert.deepEqual(result, Array.from({length: 8}, (_, i) => [i, {finish: i}]));
+  assert.equal(calls, 12); assert.equal(peak, 8);
+  assert.deepEqual(result, Array.from({length: 12}, (_, i) => [i, {finish: i}]));
   assert.equal(pool.snapshot().queued, 0); assert.equal(pool.snapshot().active, 0);
 });
 test('queue overflow and queued cancellation never dispatch', async () => {

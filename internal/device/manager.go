@@ -38,22 +38,39 @@ type secureSession interface {
 	Call(context.Context, string, []byte) ([]byte, error)
 }
 
+type deviceIdentity struct {
+	BoardID   string `json:"board_id"`
+	Mode      string `json:"mode"`
+	SlotsUsed int    `json:"slots_used"`
+	MaxSlots  int    `json:"max_slots"`
+	BootArmed bool   `json:"boot_armed"`
+}
+
 type Manager struct {
-	mu          sync.RWMutex
-	op          sync.Mutex
-	l           *link.Link
-	s           secureSession
-	p           serialport.Port
-	store       credentials.Store
-	lastError   string
-	port        string
-	baud        int
-	flow        bool
-	rpcID       atomic.Uint64
-	recovery    *time.Timer
-	configEpoch uint64
-	linkEpoch   uint64
-	targets     map[string]bool
+	mu                sync.RWMutex
+	op                sync.Mutex
+	l                 *link.Link
+	s                 secureSession
+	p                 serialport.Port
+	store             credentials.Store
+	lastError         string
+	port              string
+	baud              int
+	flow              bool
+	boardID           string
+	pairingMode       string
+	slotsUsed         int
+	bootArmed         bool
+	claimRequiresBoot bool
+	rpcID             atomic.Uint64
+	recovery          *time.Timer
+	configEpoch       uint64
+	linkEpoch         uint64
+	targets           map[string]bool
+	newSec            func(string, string) (secureSession, error)
+	testRPC           func(context.Context, string, []byte) ([]byte, error)
+	testSelfTest      func(context.Context) error
+	testReconnect     func(context.Context) error
 }
 
 func New(store credentials.Store) *Manager { return &Manager{store: store} }
@@ -79,6 +96,11 @@ func (m *Manager) Connect(ctx context.Context, name string, baud int, flow bool)
 	m.baud = baud
 	m.flow = flow
 	m.lastError = ""
+	m.boardID = ""
+	m.pairingMode = ""
+	m.slotsUsed = 0
+	m.bootArmed = false
+	m.claimRequiresBoot = false
 	m.targets = map[string]bool{}
 	m.linkEpoch++
 	m.mu.Unlock()
@@ -104,26 +126,49 @@ func (m *Manager) disconnect() {
 }
 func (m *Manager) Disconnect()  { m.op.Lock(); defer m.op.Unlock(); m.disconnect() }
 func (m *Manager) fail(e error) { m.mu.Lock(); m.lastError = e.Error(); m.mu.Unlock() }
-func (m *Manager) Pair(ctx context.Context, username, password string) error {
-	m.op.Lock()
-	defer m.op.Unlock()
+
+func (m *Manager) rawRPC(ctx context.Context, endpoint string, payload []byte) ([]byte, error) {
+	if m.testRPC != nil {
+		return m.testRPC(ctx, endpoint, payload)
+	}
 	m.mu.RLock()
 	l := m.l
 	m.mu.RUnlock()
 	if l == nil {
-		return errors.New("device disconnected")
+		return nil, errors.New("device disconnected")
 	}
-	s, e := security.New(username, password)
+	return l.RPC(ctx, endpoint, payload)
+}
+
+func (m *Manager) createSec(username, password string) (secureSession, error) {
+	if m.newSec != nil {
+		return m.newSec(username, password)
+	}
+	return security.New(username, password)
+}
+
+func (m *Manager) pairWith(ctx context.Context, username, password, storePrefix string) error {
+	m.op.Lock()
+	defer m.op.Unlock()
+	if m.testRPC == nil {
+		m.mu.RLock()
+		l := m.l
+		m.mu.RUnlock()
+		if l == nil {
+			return errors.New("device disconnected")
+		}
+	}
+	s, e := m.createSec(username, password)
 	if e == nil {
-		e = s.Handshake(ctx, l.RPC)
+		e = m.secHandshake(ctx, s)
 	}
 	if e != nil {
 		m.fail(e)
 		m.disconnect()
 		return e
 	}
-	if e = m.store.Set("device-username", username); e == nil {
-		e = m.store.Set("device-password", password)
+	if e = m.store.Set(storePrefix+"username", username); e == nil {
+		e = m.store.Set(storePrefix+"password", password)
 	}
 	if e != nil {
 		m.disconnect()
@@ -132,60 +177,218 @@ func (m *Manager) Pair(ctx context.Context, username, password string) error {
 	m.mu.Lock()
 	m.s = s
 	m.lastError = ""
+	m.claimRequiresBoot = false
 	m.targets = map[string]bool{}
 	m.linkEpoch++
 	m.mu.Unlock()
+	if m.testSelfTest != nil {
+		return m.testSelfTest(ctx)
+	}
 	_, e = m.rpc(ctx, "device.self_test", map[string]any{})
 	return e
 }
-func (m *Manager) autoClaim(ctx context.Context) error {
+
+func (m *Manager) secHandshake(ctx context.Context, s secureSession) error {
+	hs, ok := s.(interface {
+		Handshake(context.Context, security.RPC) error
+	})
+	if !ok {
+		return errors.New("invalid security session")
+	}
+	if m.testRPC != nil {
+		return hs.Handshake(ctx, m.testRPC)
+	}
 	m.mu.RLock()
 	l := m.l
 	m.mu.RUnlock()
 	if l == nil {
 		return errors.New("device disconnected")
 	}
+	return hs.Handshake(ctx, l.RPC)
+}
+
+func (m *Manager) Pair(ctx context.Context, username, password string) error {
+	return m.pairWith(ctx, username, password, "device-")
+}
+
+func (m *Manager) queryIdentity(ctx context.Context) deviceIdentity {
+	raw, err := m.rawRPC(ctx, "device.identity", nil)
+	if err != nil {
+		return deviceIdentity{}
+	}
+	var id deviceIdentity
+	if json.Unmarshal(raw, &id) != nil {
+		return deviceIdentity{}
+	}
+	m.mu.Lock()
+	m.boardID = strings.TrimSpace(id.BoardID)
+	m.pairingMode = strings.TrimSpace(id.Mode)
+	m.slotsUsed = id.SlotsUsed
+	m.bootArmed = id.BootArmed
+	m.mu.Unlock()
+	return id
+}
+
+func (m *Manager) ensureConnected(ctx context.Context, port string, baud int, flow bool) error {
+	if m.testReconnect != nil {
+		return m.testReconnect(ctx)
+	}
+	m.mu.RLock()
+	hasLink := m.l != nil && m.l.Err() == nil
+	m.mu.RUnlock()
+	if hasLink || port == "" {
+		return nil
+	}
+	return m.Connect(ctx, port, baud, flow)
+}
+
+func (m *Manager) autoClaim(ctx context.Context, boardID string) error {
 	username, password, salt, verifier, err := security.GenerateCredentials()
 	if err != nil {
 		return err
 	}
-	payload := make([]byte, len(salt)+len(verifier))
+	// Extended sec-claim format: salt(16) + verifier(384) + ulen(1) + username(ulen)
+	payload := make([]byte, len(salt)+len(verifier)+1+len(username))
 	copy(payload, salt)
 	copy(payload[len(salt):], verifier)
+	payload[len(salt)+len(verifier)] = byte(len(username))
+	copy(payload[len(salt)+len(verifier)+1:], username)
+
 	m.op.Lock()
-	_, err = l.RPC(ctx, "sec-claim", payload)
+	_, err = m.rawRPC(ctx, "sec-claim", payload)
 	m.op.Unlock()
 	if err != nil {
+		if strings.Contains(err.Error(), "claim_requires_boot_button") {
+			m.mu.Lock()
+			m.claimRequiresBoot = true
+			m.lastError = "claim_requires_boot_button"
+			m.mu.Unlock()
+		}
 		return err
 	}
-	return m.Pair(ctx, username, password)
+	prefix := "device-"
+	if boardID != "" {
+		prefix = "device-auto-" + boardID + "-"
+	}
+	if err := m.pairWith(ctx, username, password, prefix); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.boardID = boardID
+	m.pairingMode = "tofu"
+	if m.slotsUsed == 0 {
+		m.slotsUsed = 1
+	}
+	m.mu.Unlock()
+	return nil
 }
+
+func (m *Manager) applyIdentity(id deviceIdentity) {
+	if id.BoardID == "" && id.Mode == "" {
+		return
+	}
+	m.mu.Lock()
+	m.boardID = strings.TrimSpace(id.BoardID)
+	m.pairingMode = strings.TrimSpace(id.Mode)
+	m.slotsUsed = id.SlotsUsed
+	m.bootArmed = id.BootArmed
+	m.mu.Unlock()
+}
+
 func (m *Manager) AutoPair(ctx context.Context) error {
 	status := m.Status()
 	port, _ := status["port"].(string)
 	baud, _ := status["baud"].(int)
 	flow, _ := status["flow_control"].(bool)
-	u, uErr := m.store.Get("device-username")
-	p, pErr := m.store.Get("device-password")
-	if uErr == nil && pErr == nil {
-		if err := m.Pair(ctx, u, p); err == nil {
-			return nil
-		}
-		// m.Pair disconnects on mismatch/rejection; reconnect before trying auto-claim.
-		if port != "" {
-			if ce := m.Connect(ctx, port, baud, flow); ce != nil {
-				return ce
+
+	id := m.queryIdentity(ctx)
+	boardID := strings.TrimSpace(id.BoardID)
+
+	if boardID != "" && id.Mode != "enterprise" {
+		prefix := "device-auto-" + boardID + "-"
+		u, uErr := m.store.Get(prefix + "username")
+		p, pErr := m.store.Get(prefix + "password")
+		if uErr == nil && pErr == nil {
+			m.op.Lock()
+			_, selErr := m.rawRPC(ctx, "sec-select", []byte(u))
+			m.op.Unlock()
+			if selErr == nil || !strings.Contains(selErr.Error(), "slot_not_found") {
+				if err := m.pairWith(ctx, u, p, prefix); err == nil {
+					return nil
+				}
+				if ce := m.ensureConnected(ctx, port, baud, flow); ce != nil {
+					return ce
+				}
+				m.applyIdentity(id)
 			}
 		}
 	}
-	return m.autoClaim(ctx)
+
+	u, uErr := m.store.Get("device-username")
+	p, pErr := m.store.Get("device-password")
+	if uErr == nil && pErr == nil {
+		if id.Mode == "tofu" && boardID != "" {
+			m.op.Lock()
+			_, _ = m.rawRPC(ctx, "sec-select", []byte(u))
+			m.op.Unlock()
+		}
+		// Use read-only pair attempt so enterprise credentials are never overwritten.
+		m.op.Lock()
+		s, se := m.createSec(u, p)
+		if se == nil {
+			se = m.secHandshake(ctx, s)
+		}
+		if se == nil {
+			m.mu.Lock()
+			m.s = s
+			m.lastError = ""
+			m.claimRequiresBoot = false
+			m.targets = map[string]bool{}
+			m.linkEpoch++
+			m.mu.Unlock()
+			m.op.Unlock()
+			if m.testSelfTest != nil {
+				return m.testSelfTest(ctx)
+			}
+			_, se = m.rpc(ctx, "device.self_test", map[string]any{})
+			return se
+		}
+		m.fail(se)
+		m.disconnect()
+		m.op.Unlock()
+
+		if ce := m.ensureConnected(ctx, port, baud, flow); ce != nil {
+			return ce
+		}
+		m.applyIdentity(id)
+	}
+
+	if id.Mode == "enterprise" {
+		err := errors.New("Device pairing is locked to pre-provisioned credentials")
+		m.fail(err)
+		return err
+	}
+	return m.autoClaim(ctx, boardID)
 }
+
 func (m *Manager) Status() map[string]any {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	connected := m.l != nil && m.l.Err() == nil
+	connected := (m.l != nil && m.l.Err() == nil) || m.testRPC != nil
 	paired := connected && m.s != nil && m.s.Ready()
-	out := map[string]any{"connected": connected, "paired": paired, "port": m.port, "baud": m.baud, "flow_control": m.flow, "last_error": m.lastError}
+	out := map[string]any{
+		"connected":           connected,
+		"paired":              paired,
+		"port":                m.port,
+		"baud":                m.baud,
+		"flow_control":        m.flow,
+		"last_error":          m.lastError,
+		"board_id":            m.boardID,
+		"pairing_mode":        m.pairingMode,
+		"slots_used":          m.slotsUsed,
+		"boot_armed":          m.bootArmed,
+		"claim_requires_boot": m.claimRequiresBoot,
+	}
 	if m.l != nil {
 		out["link"] = m.l.Stats()
 	}

@@ -25,6 +25,8 @@
 | [补充：看板指标、费用账单与抓包调试](OBSERVABILITY.md) | 首页遥测看板指标口径、Token/TTFT/TPS 账本、USD/CNY 单价规则覆盖及 15 分钟实时抓包 |
 | [补充：硬件细节、4G 模块与源码架构](HARDWARE_AND_FIRMWARE.md) | ESP32-S3 Flash 分区规划、Native USB 与 UART 区别、4G 蜂窝备份及企业预置锁板配对模式 |
 | [补充：源码编译与自动化测试](BUILDING.md) | 编译前端界面、Go 主程序、ESP-IDF v6.0.1 固件矩阵与运行全套测试回归 |
+| [开发计划与版本演进路线图](PRD_AND_ROADMAP.md) | Phase P0–P2 分阶段工作包、架构红线、技术方案决策与里程碑验收门禁 |
+| [产品级工程审查报告基线](PRODUCT_ENGINEERING_REVIEW.md) | 八维产品级评估、P0/P1/P2 工程缺陷审计与文档扩展蓝图 |
 
 ---
 

@@ -20,8 +20,8 @@ type peer struct {
 	mu             sync.Mutex
 	session        uint32
 	seq, expected  [ChannelCount]uint32
-	openSequence   [5]uint32
-	aborted        [5]bool
+	openSequence   [DataChannelCount + 1]uint32
+	aborted        [DataChannelCount + 1]bool
 	abortCount     atomic.Int32
 	acks           chan Frame
 	dropAck        atomic.Bool
@@ -102,7 +102,7 @@ func (p *peer) handle(f Frame) {
 	}
 	if f.Kind == Abort {
 		p.mu.Lock()
-		matching := f.Channel > 0 && f.Channel <= 4 && f.Session == p.session && p.openSequence[f.Channel] == f.Sequence
+		matching := f.Channel > 0 && f.Channel <= DataChannelCount && f.Session == p.session && p.openSequence[f.Channel] == f.Sequence
 		if matching {
 			p.aborted[f.Channel] = true
 		}
@@ -232,11 +232,11 @@ func TestFrameRoundTripAndCorruption(t *testing.T) {
 func TestFourStreamsRPCAndFifthRejected(t *testing.T) {
 	l, _ := testLink(t)
 	var conns []net.Conn
-	for i := 0; i < 4; i++ {
+	for i := 0; i < DataChannelCount; i++ {
 		conns = append(conns, dial(t, l))
 	}
 	if _, e := l.DialContext(context.Background(), "tcp", "test:443"); !errors.Is(e, ErrCapacity) {
-		t.Fatalf("fifth: %v", e)
+		t.Fatalf("ninth: %v", e)
 	}
 	var wg sync.WaitGroup
 	for i, c := range conns {

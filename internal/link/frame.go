@@ -9,12 +9,13 @@ import (
 
 const MaxPayload = 4096
 const DataPayload = 1024
-const ChannelCount = 8
+const DataChannelCount = 8
+const ChannelCount = 12
 const (
 	ChannelManagement uint8 = 0
-	ChannelTelemetry  uint8 = 5
-	ChannelLogs       uint8 = 6
-	ChannelOTA        uint8 = 7
+	ChannelTelemetry  uint8 = 9
+	ChannelLogs       uint8 = 10
+	ChannelOTA        uint8 = 11
 )
 const (
 	Hello byte = iota + 1

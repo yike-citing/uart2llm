@@ -14,7 +14,7 @@ import (
 )
 
 var ErrClosed = errors.New("UART session closed")
-var ErrCapacity = errors.New("all four TCP channels are in use")
+var ErrCapacity = errors.New("all eight TCP channels are in use")
 
 type Options struct {
 	RetryInterval time.Duration
@@ -50,7 +50,7 @@ type Link struct {
 	wake       chan struct{}
 	channels   [ChannelCount]channel
 	mu         sync.Mutex
-	conns      [5]*Conn
+	conns      [DataChannelCount + 1]*Conn
 	rpcMu      sync.Mutex
 	rpcID      uint32
 	replies    chan Frame
@@ -290,7 +290,7 @@ func (l *Link) accept(f Frame) {
 				accepted = true
 			default:
 			}
-		} else if f.Channel > 0 && f.Channel <= 4 {
+		} else if f.Channel > 0 && f.Channel <= DataChannelCount {
 			l.mu.Lock()
 			c := l.conns[f.Channel]
 			l.mu.Unlock()
@@ -340,7 +340,7 @@ func (l *Link) send(ctx context.Context, id, kind byte, payload []byte) error {
 	}
 	defer func() { ch.gate <- struct{}{} }()
 	seq := ch.sequence
-	if kind == Open && id > 0 && id <= 4 {
+	if kind == Open && id > 0 && id <= DataChannelCount {
 		l.mu.Lock()
 		if c := l.conns[id]; c != nil {
 			c.openSequence.Store(seq)
@@ -441,7 +441,7 @@ func (l *Link) send(ctx context.Context, id, kind byte, payload []byte) error {
 // The OPEN sequence binds it to one connection incarnation, avoiding stale
 // aborts affecting a later connection that reuses the same UART channel.
 func (l *Link) startAbort(ctx context.Context, id byte) {
-	if id == 0 || id > 4 {
+	if id == 0 || id > DataChannelCount {
 		return
 	}
 	l.mu.Lock()
@@ -536,7 +536,7 @@ func (l *Link) DialContext(ctx context.Context, network, address string) (net.Co
 	}
 	l.mu.Lock()
 	var c *Conn
-	for i := byte(1); i <= 4; i++ {
+	for i := byte(1); i <= DataChannelCount; i++ {
 		if l.conns[i] == nil {
 			c = &Conn{link: l, id: i, address: address, incoming: make(chan Frame, 8), closed: make(chan struct{}), remoteClosed: make(chan struct{}), deadlineChanged: make(chan struct{}, 1), writeChanged: make(chan struct{}, 1)}
 			l.conns[i] = c

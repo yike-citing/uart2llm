@@ -24,9 +24,43 @@ export async function withDeadline<T>(action: (signal: AbortSignal) => Promise<T
 }
 let sessionCreation: Promise<unknown> | undefined;
 let sessionGeneration = 0;
+let bootstrapTicket = '';
+
+function initBootstrapFromLocation() {
+  if (typeof window === 'undefined') return;
+  const hash = window.location.hash || '';
+  if (!hash.startsWith('#boot=')) return;
+  const raw = hash.slice('#boot='.length);
+  if (raw) {
+    try {
+      bootstrapTicket = decodeURIComponent(raw);
+    } catch {
+      bootstrapTicket = raw;
+    }
+  }
+  try {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  } catch {
+    // Ignore history API restrictions in embedded test contexts.
+  }
+}
+
+initBootstrapFromLocation();
+
+export function setBootstrapTicket(ticket: string) {
+  bootstrapTicket = ticket.trim();
+}
+
+export async function loginWithToken(token: string): Promise<unknown> {
+  const value = await withDeadline((signal) => send('/session', 'POST', { token: token.trim() }, signal));
+  sessionGeneration++;
+  return value;
+}
+
 async function createSession(): Promise<unknown> {
   if (!sessionCreation) {
-    sessionCreation = withDeadline(signal => send('/session', 'POST', {}, signal))
+    const body = bootstrapTicket ? { ticket: bootstrapTicket } : {};
+    sessionCreation = withDeadline(signal => send('/session', 'POST', body, signal))
       .then(value => { sessionGeneration++; return value; })
       .finally(() => { sessionCreation = undefined; });
   }
@@ -53,6 +87,27 @@ export async function request(path: string, method = 'GET', body?: unknown, sign
     if (generation === sessionGeneration) await createSession();
     return send(path, method, body, signal);
   }
+}
+export async function streamRequest(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  const post = () =>
+    fetch('/admin/v1' + path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const generation = sessionGeneration;
+  let response = await post();
+  if (response.status === 401) {
+    if (generation === sessionGeneration) await createSession();
+    response = await post();
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new APIError(response.status, text || `HTTP ${response.status}`);
+  }
+  return response;
 }
 export function parsePatch(text: string): Record<string, unknown> {
   const patch: unknown = JSON.parse(text);

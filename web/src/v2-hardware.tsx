@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { request } from './api';
-import { Field, Obj, activeUplinkLabel, buildPatch, bytes, deviceFields, fmt, hostFields, imageState, number, object, passwordEdit, projectedCellularTransport, resetReason, signalQuality, wifiConnected } from './model';
+import { request, streamRequest } from './api';
+import { Field, Obj, activeUplinkLabel, buildPatch, bytes, deviceFields, fmt, hostFields, imageState, number, object, passwordEdit, portKindLabel, projectedCellularTransport, resetReason, signalQuality, sortPortsRecommended, wifiConnected } from './model';
 import { useUnsavedChanges } from './components';
 import { Badge, Segmented, ToggleSwitch, UIContext, V2Icon } from './v2-primitives';
 
@@ -59,13 +59,22 @@ export function V2Hardware({
   const [apiListen, setApiListen] = useState(String(hostObj.api_listen || 'localhost:8765'));
   const [adminListen, setAdminListen] = useState(String(hostObj.admin_listen || 'localhost:8766'));
 
-  // Firmware & Diagnostics
+  // Firmware & Blank-Board Wizard
   const [fwFile, setFwFile] = useState<File | undefined>();
   const [logs, setLogs] = useState<Obj>({});
   const [diagnostic, setDiagnostic] = useState<Obj | null>(null);
   const [tasks, setTasks] = useState<unknown>(null);
+  const [presets, setPresets] = useState<Obj[]>([]);
+  const [flashPort, setFlashPort] = useState('');
+  const [flashPreset, setFlashPreset] = useState<'usb' | 'uart'>('usb');
+  const [flashing, setFlashing] = useState(false);
+  const [flashProgress, setFlashProgress] = useState<{ percent: number; detail: string; stage: string } | null>(null);
 
   useUnsavedChanges(Boolean(password) || pwMode !== 'keep');
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     if (!port && u.config.host?.serial_port) setPort(String(u.config.host.serial_port));
@@ -103,7 +112,23 @@ export function V2Hardware({
     let alive = true;
     void request('/ports')
       .then((res) => {
-        if (alive && Array.isArray(res)) setPorts(res as Obj[]);
+        if (!alive || !Array.isArray(res)) return;
+        const sorted = sortPortsRecommended(res as Obj[]);
+        setPorts(sorted);
+        const rec = sorted.find((p) => p.recommended) || sorted[0];
+        if (rec?.name) {
+          setPort((prev) => prev || String(rec.name));
+          setFlashPort((prev) => prev || String(rec.name));
+          if (rec.kind === 'usb_uart_bridge') {
+            setFlashPreset('uart');
+          }
+        }
+      })
+      .catch(() => {});
+    void request('/flash-blank/presets')
+      .then((res) => {
+        const list = Array.isArray((res as Obj)?.presets) ? ((res as Obj).presets as Obj[]) : [];
+        if (alive) setPresets(list);
       })
       .catch(() => {});
     return () => {
@@ -311,7 +336,7 @@ export function V2Hardware({
                     </Badge>
                   </h2>
                   <p className="u2-panel-sub">
-                    首次连接开发板时自动协商生成高强度 SRP-3072 会话密钥并加密保存，无需生成或手动输入配对码。
+                    首次连接开发板时自动协商生成硬件加密配对凭据并保存，无需生成或手动输入配对码。
                   </p>
                 </div>
               </div>
@@ -662,6 +687,153 @@ export function V2Hardware({
 
       {tab === 'firmware' && (
         <>
+          <section className="u2-panel" aria-label="全新空板一键刷机向导">
+            <div className="u2-panel-head">
+              <div>
+                <h2 className="u2-panel-title">全新空板一键刷机向导（免装 esptool / Python）</h2>
+                <p className="u2-panel-sub">
+                  插入全新的 ESP32-S3 开发板后，直接通过内置 ROM 协议一键写入初始固件并自动握手配对，无需任何命令行工具。
+                </p>
+              </div>
+              <Badge tone="accent">USB / UART 双固件</Badge>
+            </div>
+            <div className="u2-form-grid">
+              <div className="u2-field">
+                <label>1. 选择开发板串口（自动识别芯片）</label>
+                <select
+                  className="u2-select mono"
+                  value={flashPort}
+                  disabled={flashing}
+                  onChange={(e) => {
+                    const nextPort = e.target.value;
+                    setFlashPort(nextPort);
+                    const info = ports.find((p) => String(p.name) === nextPort);
+                    if (info?.kind === 'usb_uart_bridge') setFlashPreset('uart');
+                    else if (info?.kind === 'esp32_native_usb') setFlashPreset('usb');
+                  }}
+                >
+                  <option value="">请选择 COM 端口...</option>
+                  {ports.map((p) => (
+                    <option key={String(p.name)} value={String(p.name)}>
+                      {String(p.name)} · {portKindLabel(p)}
+                      {p.recommended ? ' [推荐]' : ''} · {String(p.friendly_name || p.description || '')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="u2-field">
+                <label>2. 选择固件传输模式</label>
+                <select
+                  className="u2-select"
+                  value={flashPreset}
+                  disabled={flashing}
+                  onChange={(e) => setFlashPreset(e.target.value === 'uart' ? 'uart' : 'usb')}
+                >
+                  {(presets.length
+                    ? presets
+                    : [
+                        { id: 'usb', label: '原生 USB 固件（ESP32-S3 USB 口直连 · 推荐）', available: true },
+                        { id: 'uart', label: 'UART 串口桥接固件（CH340 / CP210x）', available: true },
+                      ]
+                  ).map((pr) => (
+                    <option key={String(pr.id)} value={String(pr.id)} disabled={pr.available === false}>
+                      {String(pr.label)}
+                      {pr.available === false ? '（未找到构建产物）' : pr.total_bytes ? ` (${bytes(pr.total_bytes)})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {(() => {
+              const selPort = ports.find((p) => String(p.name) === flashPort);
+              const kindMismatch =
+                (selPort?.kind === 'esp32_native_usb' && flashPreset === 'uart') ||
+                (selPort?.kind === 'usb_uart_bridge' && flashPreset === 'usb');
+              const selectedPreset = presets.find((p) => String(p.id) === flashPreset);
+              const presetMissing = selectedPreset && selectedPreset.available === false;
+              return (
+                <>
+                  {kindMismatch && (
+                    <div className="u2-alert warn">
+                      <span>
+                        端口提示：{String(selPort?.name)} 识别为「{portKindLabel(selPort || {})}」，建议选择对应的「
+                        {selPort?.kind === 'esp32_native_usb' ? '原生 USB 固件' : 'UART 串口桥接固件'}」，否则刷入后可能无法通过同一接口通信。
+                      </span>
+                    </div>
+                  )}
+                  {presetMissing && (
+                    <div className="u2-alert warn">
+                      <span>未检测到该模式对应的本地固件产物（{String(selectedPreset?.missing_reason || '缺少 flasher_args.json')}）。</span>
+                    </div>
+                  )}
+                  {flashProgress && (
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                        <span>{flashProgress.detail}</span>
+                        <span className="mono">{flashProgress.percent}%</span>
+                      </div>
+                      <div className="u2-progress" role="progressbar" aria-valuenow={flashProgress.percent} aria-valuemin={0} aria-valuemax={100}>
+                        <div className="u2-progress-fill" style={{ width: `${Math.min(100, Math.max(0, flashProgress.percent))}%` }} />
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="u2-btn primary"
+                      disabled={flashing || !flashPort || Boolean(presetMissing)}
+                      onClick={async () => {
+                        setFlashing(true);
+                        setFlashProgress({ percent: 0, stage: 'starting', detail: '正在准备串口并切换至下载模式...' });
+                        try {
+                          const res = await streamRequest('/flash-blank', {
+                            port: flashPort,
+                            preset: flashPreset,
+                            auto_connect: true,
+                          });
+                          const reader = res.body?.getReader();
+                          const decoder = new TextDecoder();
+                          let buf = '';
+                          let doneEvent: Obj | null = null;
+                          while (reader) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            buf += decoder.decode(value, { stream: true });
+                            const lines = buf.split('\n');
+                            buf = lines.pop() || '';
+                            for (const line of lines) {
+                              if (!line.trim()) continue;
+                              const ev = JSON.parse(line) as Obj;
+                              if (ev.stage === 'error') {
+                                throw new Error(String(ev.error || ev.detail || '烧录失败'));
+                              }
+                              setFlashProgress({
+                                percent: Number(ev.percent ?? 0),
+                                stage: String(ev.stage || ''),
+                                detail: String(ev.detail || ev.file || '正在烧录...'),
+                              });
+                              if (ev.stage === 'done') doneEvent = ev;
+                            }
+                          }
+                          notify('ok', doneEvent?.connected ? '空板刷机完成并已自动连接开发板！' : '空板固件烧录完成，请稍候或点击连接。');
+                          await u.reload();
+                        } catch (caught) {
+                          notify('bad', caught instanceof Error ? caught.message : String(caught));
+                        } finally {
+                          setFlashing(false);
+                        }
+                      }}
+                    >
+                      <V2Icon name="bolt" size={15} />
+                      {flashing ? '正在烧录中，请勿拔线...' : '开始一键刷写固件'}
+                    </button>
+                    <span className="u2-hint">若提示串口同步超时，可按住开发板 BOOT 键不放再点击一次「开始一键刷写固件」。</span>
+                  </div>
+                </>
+              );
+            })()}
+          </section>
+
           <section className="u2-grid-2">
             <div className="u2-panel">
               <div className="u2-panel-head">

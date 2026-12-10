@@ -68,3 +68,34 @@ func TestPasswordlessCookieCanManageButNotCrossSite(t *testing.T) {
 		}
 	}
 }
+
+func TestBootstrapTicketEnforcementAndTokenFallback(t *testing.T) {
+	s := testAdmin(t)
+	s.BootstrapTicket = "boot-ticket-xyz"
+
+	for _, body := range []string{`{}`, `{"ticket":"wrong"}`, `{"token":"wrong"}`} {
+		w := callAdmin(s, "POST", "/session", body, "", "http://localhost:8766")
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "bootstrap_required") || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("expected 401 bootstrap_required for %s, got code=%d body=%s", body, w.Code, w.Body.String())
+		}
+	}
+
+	wTicket := callAdmin(s, "POST", "/session", `{"ticket":"boot-ticket-xyz"}`, "", "http://localhost:8766")
+	cookies := wTicket.Result().Cookies()
+	if wTicket.Code != http.StatusOK || len(cookies) != 1 {
+		t.Fatalf("ticket session failed: code=%d cookies=%d body=%s", wTicket.Code, len(cookies), wTicket.Body.String())
+	}
+	r := httptest.NewRequest("GET", "http://localhost:8766/admin/v1/state", nil)
+	r.AddCookie(cookies[0])
+	r.Header.Set("Origin", "http://localhost:8766")
+	wState := httptest.NewRecorder()
+	s.ServeHTTP(wState, r)
+	if wState.Code != http.StatusOK {
+		t.Fatalf("authenticated GET /state status=%d", wState.Code)
+	}
+
+	wToken := callAdmin(s, "POST", "/session", `{"token":"admin-secret"}`, "", "http://localhost:8766")
+	if wToken.Code != http.StatusOK || len(wToken.Result().Cookies()) != 1 {
+		t.Fatalf("admin token session fallback failed: code=%d body=%s", wToken.Code, wToken.Body.String())
+	}
+}

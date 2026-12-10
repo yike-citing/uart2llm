@@ -632,3 +632,26 @@ func TestPlaygroundChatEndpointRoutesThroughGateway(t *testing.T) {
 		t.Fatalf("playground chat status=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func TestChatSessionsEndpointsCRUDAndAuth(t *testing.T) {
+	s := testAdmin(t)
+	if w := callAdmin(s, "GET", "/chat-sessions", "", "", ""); w.Code != 401 {
+		t.Fatalf("expected 401 for unauthenticated chat-sessions, got %d", w.Code)
+	}
+	wPut := callAdmin(s, "PUT", "/chat-sessions/thread-abc", `{"title":"周报草稿","model":"gpt-test","messages":[{"role":"user","content":"写一段总结"},{"role":"assistant","content":"好的。"}]}`, "admin-secret", "http://localhost:8766")
+	if wPut.Code != 200 {
+		t.Fatalf("PUT chat-sessions status=%d body=%s", wPut.Code, wPut.Body.String())
+	}
+	wList := callAdmin(s, "GET", "/chat-sessions", "", "admin-secret", "http://localhost:8766")
+	if wList.Code != 200 || !strings.Contains(wList.Body.String(), "周报草稿") {
+		t.Fatalf("GET chat-sessions status=%d body=%s", wList.Code, wList.Body.String())
+	}
+	wDel := callAdmin(s, "DELETE", "/chat-sessions/thread-abc", "", "admin-secret", "http://localhost:8766")
+	if wDel.Code != 200 || !strings.Contains(wDel.Body.String(), `"deleted":true`) {
+		t.Fatalf("DELETE chat-sessions status=%d body=%s", wDel.Code, wDel.Body.String())
+	}
+	wDelMissing := callAdmin(s, "DELETE", "/chat-sessions/thread-abc", "", "admin-secret", "http://localhost:8766")
+	if wDelMissing.Code != 404 {
+		t.Fatalf("expected 404 deleting absent thread, got %d", wDelMissing.Code)
+	}
+}

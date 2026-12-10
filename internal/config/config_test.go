@@ -189,3 +189,20 @@ func TestStoreSnapshotDeepCopiesProviderSlicesAndCAS(t *testing.T) {
 		t.Fatal("stale CAS update accepted")
 	}
 }
+
+func TestQueueTimeoutZeroCanBeUpdatedAgain(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(map[string]json.RawMessage{"queue_timeout_seconds": json.RawMessage("0")}); err != nil {
+		t.Fatalf("set queue_timeout_seconds=0: %v", err)
+	}
+	h, err := s.Update(map[string]json.RawMessage{"queue_timeout_seconds": json.RawMessage("30")})
+	if err != nil {
+		t.Fatalf("restore queue_timeout_seconds=30 after 0 failed: %v", err)
+	}
+	if h.QueueTimeout != 30 {
+		t.Fatalf("expected QueueTimeout 30, got %d", h.QueueTimeout)
+	}
+}

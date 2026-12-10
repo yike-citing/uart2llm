@@ -48,3 +48,16 @@ func TestDesktopRejectsRemoteRuntimeURL(t *testing.T) {
 		t.Fatalf("untrusted runtime address used: %s %v", opened, err)
 	}
 }
+
+func TestDesktopIncludesBootstrapTicketWhenPresent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("UART2LLM_DATA_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "webui.ticket"), []byte("boot-secret-hex\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var opened string
+	err := launchDesktop(func([]string) error { return nil }, func(url string) error { opened = url; return nil })
+	if err != nil || opened != "http://localhost:8766/#boot=boot-secret-hex" {
+		t.Fatalf("expected bootstrap ticket URL, got err=%v url=%q", err, opened)
+	}
+}

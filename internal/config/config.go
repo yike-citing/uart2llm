@@ -46,7 +46,7 @@ type Host struct {
 	HeaderTimeout      int             `json:"header_timeout_seconds"`
 	IdleTimeout        int             `json:"idle_timeout_seconds"`
 	MaxConcurrent      int             `json:"max_concurrent"`
-	QueueTimeout       int             `json:"queue_timeout_seconds,omitempty"`
+	QueueTimeout       int             `json:"queue_timeout_seconds"`
 	PoolEnabled        bool            `json:"pool_enabled"`
 	Providers          *[]Provider     `json:"providers,omitempty"`
 	ModelMappings      *[]ModelMapping `json:"model_mappings,omitempty"`
@@ -236,6 +236,7 @@ func Open(dir string) (*Store, error) {
 	}
 	return s, nil
 }
+func (s *Store) Dir() string      { return filepath.Dir(s.path) }
 func (s *Store) Get() Host        { s.mu.RLock(); defer s.mu.RUnlock(); return cloneHost(s.value) }
 func (s *Store) Revision() uint64 { s.mu.RLock(); defer s.mu.RUnlock(); return s.revision }
 func (s *Store) Snapshot() (Host, uint64) {
@@ -312,7 +313,7 @@ func (s *Store) updateLocked(values map[string]json.RawMessage) (Host, error) {
 			return cloneHost(s.value), fmt.Errorf("%s cannot be null", k)
 		}
 		if _, ok := m[k]; !ok {
-			if k == "providers" || k == "model_mappings" || k == "pricing" {
+			if k == "providers" || k == "model_mappings" || k == "pricing" || k == "queue_timeout_seconds" {
 				m[k] = x
 				continue
 			}

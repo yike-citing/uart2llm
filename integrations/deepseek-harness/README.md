@@ -6,7 +6,7 @@
 
 ## 1. 文件构成
 
-- [scheduler.mjs](scheduler.mjs)：导出并发受控调度器，默认限制同时活动请求数 `maxActive: 4`、最大排队请求 `maxQueued: 16`、最长排队等待 `waitMs: 120000`；
+- [scheduler.mjs](scheduler.mjs)：导出并发受控调度器，默认限制同时活动请求数 `maxActive: 8`（对应 ESP32 8 路物理数据通道）、最大排队请求 `maxQueued: 16`、最长排队等待 `waitMs: 120000`；
 - [scheduler.test.mjs](scheduler.test.mjs)：基于 `node:test` 的并发、队列溢出拒绝与超时行为单元测试；
 - [install.mjs](install.mjs) 与 [install.test.mjs](install.test.mjs)：以原子文件锁（`withFileLock` + `writeFileAtomic`）将 `uart2llm-llm-scheduler` 安全插入 `~/.dsh/profiles/web/cordis.patch.yml`，写入前在本地应用数据目录自动备份原文件并保持幂等校验。
 

@@ -443,13 +443,16 @@ export function V2Providers({
               const count = mappings.filter((m) => m.source_provider === pid).length;
               const enabled = p.enabled !== false;
               const isAnthropic = p.protocol === 'anthropic';
+              const hasCred = Boolean(p.credential_set || p.ready);
+              const deviceOnline = Boolean(u.state.connected && u.state.paired && u.state.device?.network?.connected);
               return (
                 <div className={`u2-provider-card ${enabled ? '' : 'disabled'}`} key={pid}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: 14 }}>{String(p.display_name || pid)}</strong>
                         <Badge tone={isAnthropic ? 'accent' : 'ok'}>{isAnthropic ? 'Anthropic' : 'OpenAI'}</Badge>
+                        <Badge tone={hasCred ? 'ok' : 'warn'}>{hasCred ? '密钥已配置' : '待配置密钥'}</Badge>
                       </div>
                       <div className="u2-hint mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {String(p.base_url || '')}
@@ -476,8 +479,14 @@ export function V2Providers({
                     <button
                       type="button"
                       className="u2-btn primary sm"
-                      disabled={saving || u.blocked || !u.statusGood}
-                      title={u.statusGood ? '通过 ESP32 探测上游模型目录' : '请先连接设备并启用上行网络'}
+                      disabled={saving || u.blocked || !deviceOnline || !hasCred}
+                      title={
+                        !deviceOnline
+                          ? '请先连接开发板并确保外网已接通'
+                          : !hasCred
+                            ? '请先点击右侧「密钥」保存该供应商 API Key'
+                            : '通过 ESP32 串口隧道自动拉取上游可用模型列表'
+                      }
                       onClick={() => void discoverModels(p)}
                     >
                       <V2Icon name="search" size={13} />

@@ -23,6 +23,8 @@ import {
   formatTokenCount,
   number,
   object,
+  portKindLabel,
+  sortPortsRecommended,
   wifiConnected,
 } from './model';
 import { AreaChart, Badge, RankBars, Segmented, UIContext, V2Icon } from './v2-primitives';
@@ -303,12 +305,13 @@ export function V2Dashboard({
               <span className="u2-hint">点击下方端口即自动握手并协商加密密钥，无需手动输入配对码。</span>
               {!u.state.connected || !u.state.paired ? (
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {ports.slice(0, 4).map((p) => (
+                  {sortPortsRecommended(ports).slice(0, 4).map((p) => (
                     <button
                       type="button"
                       key={String(p.name)}
-                      className="u2-btn primary sm"
+                      className={`u2-btn sm ${p.recommended ? 'primary' : ''}`}
                       disabled={u.blocked}
+                      title={String(p.friendly_name || p.description || p.name)}
                       onClick={() =>
                         u.action(
                           '/connect',
@@ -317,11 +320,11 @@ export function V2Dashboard({
                         )
                       }
                     >
-                      一键连接 {String(p.name)}
+                      连接 {String(p.name)}（{portKindLabel(p)}）
                     </button>
                   ))}
                   <button type="button" className="u2-btn sm" onClick={() => onNavigate('hardware')}>
-                    手动选择端口
+                    手动选择端口 / 空板刷机
                   </button>
                 </div>
               ) : (

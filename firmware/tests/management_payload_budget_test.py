@@ -107,7 +107,7 @@ for start in range(0, len(fields), 12):
 
 escaped_target = '"' * 250 + ":65535"
 connection = {
-    "channel": 4,
+    "channel": 8,
     "open": True,
     "phase": "connecting",
     "target": escaped_target,
@@ -123,7 +123,7 @@ assert_fits(
         "revision": 4294967295,
         "network_epoch": 4294967295,
         "section": "connections",
-        "data": {"items": [connection, connection], "total": 4, "next_offset": 2},
+        "data": {"items": [connection, connection], "total": 8, "next_offset": 2},
     },
 )
 
@@ -157,7 +157,7 @@ assert_fits(
 )
 
 maximum = 18446744073709551615
-brief_connection = {"channel": 4, "open": True, "phase": "connecting"}
+brief_connection = {"channel": 8, "open": True, "phase": "connecting"}
 state = {
     "device_id": "ff:ff:ff:ff:ff:ff",
     "transport": "usb_serial_jtag",
@@ -225,7 +225,7 @@ state = {
         "duplicates": maximum,
         "queue_full": maximum,
         "resets": maximum,
-        "rx_queue_depth": [4294967295] * 8,
+        "rx_queue_depth": [4294967295] * 12,
     },
     "logs": {"retained_events": 32},
     "network": {
@@ -258,7 +258,7 @@ state = {
                 "downgrade_reason",
             )
         },
-        "connections": [brief_connection] * 4,
+        "connections": [brief_connection] * 8,
     },
     "ota": {
         "active": True,

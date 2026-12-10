@@ -53,7 +53,7 @@ func runTray(ctx context.Context, a *admin.Server, c *config.Store, s credential
 	}, Log: func(message string) { a.Log("warning", message) }}
 	opts.Action = func(ctx context.Context, action tray.Action) error {
 		if action == tray.OpenWeb {
-			return tray.Open("http://" + adminAddress)
+			return tray.Open(webConsoleURL(adminAddress))
 		}
 		if action == tray.OpenConfig {
 			return tray.Open(config.DefaultDir())

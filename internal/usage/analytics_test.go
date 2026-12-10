@@ -13,7 +13,7 @@ func TestAnalyticsFacetsSeriesSessionsAndCost(t *testing.T) {
 	}
 	defer store.Close()
 
-	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Minute)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Hour)
 	ttft1, ttft2 := 120.0, 240.0
 	cost1, cost2 := int64(1500), int64(2500)
 	records := []Record{

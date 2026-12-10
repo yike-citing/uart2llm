@@ -20,7 +20,7 @@ export async function install(profile, modulePath, backupRoot) {
     const rows = yaml.load(original, {schema: yaml.JSON_SCHEMA});
     if (!Array.isArray(rows)) throw new Error('Expected a declarative Harness patch list');
     const row = {id: 'uart2llm-llm-scheduler', name: pathToFileURL(modulePath).href,
-      config: {provider: 'uart2llm', maxActive: 4, maxQueued: 16, waitMs: 120000}};
+      config: {provider: 'uart2llm', maxActive: 8, maxQueued: 16, waitMs: 120000}};
     const matches = rows.flatMap(entry => entry?.insert ?? []).filter(e => e?.id === row.id);
     if (matches.length) {
       if (matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(row)) {

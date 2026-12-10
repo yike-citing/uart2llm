@@ -6,6 +6,7 @@
 #include "driver/gpio.h"
 #include "esp_rom_crc.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 
@@ -506,8 +507,14 @@ void u2_link_init(void) {
                                 : c == U2_OTA_CHANNEL ? "ota-tx"
                                                       : "telemetry-tx";
         UBaseType_t priority = c == 0 ? 7 : c == U2_LOG_CHANNEL ? 4 : 5;
-        configASSERT(xTaskCreate(tx_worker, task_name, 3072, (void *)(intptr_t)c, priority, NULL) ==
-                     pdPASS);
+        if (data) {
+            configASSERT(xTaskCreateWithCaps(tx_worker, task_name, 3072, (void *)(intptr_t)c,
+                                             priority, NULL,
+                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
+        } else {
+            configASSERT(xTaskCreate(tx_worker, task_name, 3072, (void *)(intptr_t)c, priority,
+                                     NULL) == pdPASS);
+        }
     }
     configASSERT(xTaskCreate(rx_worker, "uart-rx", 8192, NULL, 8, NULL) == pdPASS);
 }

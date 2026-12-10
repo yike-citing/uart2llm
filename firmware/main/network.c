@@ -14,6 +14,8 @@
 #include "esp_timer.h"
 #include "esp_check.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "cellular.h"
 #include "lwip/dns.h"
 
@@ -34,7 +36,7 @@ typedef struct {
     SemaphoreHandle_t guard, tx_guard;
     QueueHandle_t dial_queue;
 } connection;
-static connection slots[4];
+static connection slots[U2_DATA_CHANNELS];
 static esp_netif_t *sta;
 static atomic_bool connected;
 static atomic_bool wifi_associated;
@@ -91,13 +93,13 @@ esp_err_t u2_network_reconnect(void) {
     return err;
 }
 void u2_network_cancel(uint8_t channel, uint32_t session, uint32_t sequence) {
-    if (channel >= 1 && channel <= 4) {
+    if (U2_IS_DATA_CHANNEL(channel)) {
         atomic_store(&slots[channel - 1].cancel_seq, sequence);
         atomic_store(&slots[channel - 1].cancel_session, session);
     }
 }
 void u2_network_abort(uint8_t channel, uint32_t session, uint32_t open_sequence) {
-    if (channel >= 1 && channel <= 4) {
+    if (U2_IS_DATA_CHANNEL(channel)) {
         connection *s = &slots[channel - 1];
         if (s->session == session && s->open_seq == open_sequence)
             u2_network_cancel(channel, session, open_sequence + 1);
@@ -107,7 +109,7 @@ static bool is_cancelled(connection *s, uint32_t session) {
     return atomic_load(&s->cancel_session) == session && atomic_load(&s->cancel_seq) > s->open_seq;
 }
 bool u2_network_stream_valid(uint8_t channel, uint32_t session) {
-    if (channel < 1 || channel > 4)
+    if (!U2_IS_DATA_CHANNEL(channel))
         return false;
     connection *s = &slots[channel - 1];
     return atomic_load(&connected) && atomic_load(&active_uplink) != U2_UPLINK_NONE &&
@@ -234,7 +236,7 @@ static void close_slot(int i, bool notify) {
     close_generation(i, notify, UINT32_MAX);
 }
 void u2_network_reset(void) {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < U2_DATA_CHANNELS; i++)
         if (slots[i].guard)
             close_slot(i, false);
 }
@@ -791,7 +793,7 @@ cJSON *u2_network_state(void) {
     }
     cJSON_AddItemToObject(o, "cellular", u2_cellular_state(true));
     cJSON *a = cJSON_AddArrayToObject(o, "connections");
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < U2_DATA_CHANNELS; i++) {
         connection *s = &slots[i];
         cJSON *v = cJSON_CreateObject();
         xSemaphoreTake(s->guard, portMAX_DELAY);
@@ -814,15 +816,15 @@ cJSON *u2_network_detail(const char *section, int offset, int limit, const char 
         *error = "Unknown state detail section";
         return NULL;
     }
-    if (offset < 0 || offset > 4 || limit < 1 || limit > 2) {
-        *error = "Connections detail offset/limit must be 0-4 and 1-2";
+    if (offset < 0 || offset > U2_DATA_CHANNELS || limit < 1 || limit > 2) {
+        *error = "Connections detail offset/limit must be 0-8 and 1-2";
         return NULL;
     }
     cJSON *o = cJSON_CreateObject(), *a = cJSON_AddArrayToObject(o, "items");
-    cJSON_AddNumberToObject(o, "total", 4);
+    cJSON_AddNumberToObject(o, "total", U2_DATA_CHANNELS);
     int end = offset + limit;
-    if (end > 4)
-        end = 4;
+    if (end > U2_DATA_CHANNELS)
+        end = U2_DATA_CHANNELS;
     for (int i = offset; i < end; i++) {
         connection *s = &slots[i];
         cJSON *v = cJSON_CreateObject();
@@ -842,25 +844,25 @@ cJSON *u2_network_detail(const char *section, int offset, int limit, const char 
         xSemaphoreGive(s->guard);
         cJSON_AddItemToArray(a, v);
     }
-    if (end < 4)
+    if (end < U2_DATA_CHANNELS)
         cJSON_AddNumberToObject(o, "next_offset", end);
     else
         cJSON_AddNullToObject(o, "next_offset");
     return o;
 }
 void u2_network_init(void) {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < U2_DATA_CHANNELS; i++) {
         slots[i].fd = -1;
         slots[i].guard = xSemaphoreCreateMutex();
         slots[i].tx_guard = xSemaphoreCreateMutex();
         slots[i].dial_queue = xQueueCreate(1, sizeof(dial_job));
         configASSERT(slots[i].guard && slots[i].tx_guard && slots[i].dial_queue);
-        configASSERT(xTaskCreate(incoming_task, "tcp-write", 6144, (void *)(intptr_t)i, 4, NULL) ==
-                     pdPASS);
-        configASSERT(xTaskCreate(outgoing_task, "tcp-read", 6144, (void *)(intptr_t)i, 4, NULL) ==
-                     pdPASS);
-        configASSERT(xTaskCreate(dial_task, "tcp-connect", 6144, (void *)(intptr_t)i, 4, NULL) ==
-                     pdPASS);
+        configASSERT(xTaskCreateWithCaps(incoming_task, "tcp-write", 6144, (void *)(intptr_t)i, 4,
+                                         NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
+        configASSERT(xTaskCreateWithCaps(outgoing_task, "tcp-read", 6144, (void *)(intptr_t)i, 4,
+                                         NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
+        configASSERT(xTaskCreateWithCaps(dial_task, "tcp-connect", 6144, (void *)(intptr_t)i, 4,
+                                         NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
     }
     uplink_events = xQueueCreate(8, sizeof(uplink_event_t));
     configASSERT(uplink_events);

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,11 +20,44 @@ var getCommState = kernel.NewProc("GetCommState")
 var setCommState = kernel.NewProc("SetCommState")
 var setCommTimeouts = kernel.NewProc("SetCommTimeouts")
 var setupComm = kernel.NewProc("SetupComm")
+var escapeCommFunction = kernel.NewProc("EscapeCommFunction")
+var purgeComm = kernel.NewProc("PurgeComm")
 var createEvent = kernel.NewProc("CreateEventW")
 var resetEvent = kernel.NewProc("ResetEvent")
 var getOverlapped = kernel.NewProc("GetOverlappedResult")
 var cancelIO = kernel.NewProc("CancelIoEx")
 var queryDosDevice = kernel.NewProc("QueryDosDeviceW")
+
+var setupapi = syscall.NewLazyDLL("setupapi.dll")
+var setupDiGetClassDevs = setupapi.NewProc("SetupDiGetClassDevsW")
+var setupDiEnumDeviceInfo = setupapi.NewProc("SetupDiEnumDeviceInfo")
+var setupDiGetDeviceRegistryProperty = setupapi.NewProc("SetupDiGetDeviceRegistryPropertyW")
+var setupDiDestroyDeviceInfoList = setupapi.NewProc("SetupDiDestroyDeviceInfoList")
+
+var guidDevClassPorts = syscall.GUID{
+	Data1: 0x4d36e978,
+	Data2: 0xe325,
+	Data3: 0x11ce,
+	Data4: [8]byte{0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18},
+}
+
+const (
+	digcfPresent      = 0x00000002
+	spdrpHardwareID   = 0x00000001
+	spdrpFriendlyName = 0x0000000C
+	setRTS            = 3
+	clrRTS            = 4
+	setDTR            = 5
+	clrDTR            = 6
+	purgeAll          = 0x000F
+)
+
+type spDevinfoData struct {
+	CbSize    uint32
+	ClassGuid syscall.GUID
+	DevInst   uint32
+	Reserved  uintptr
+}
 
 type dcb struct {
 	Length, Baud, Flags                            uint32
@@ -102,6 +137,39 @@ func (p *port) SetMode(baud int, flow bool) error {
 	}
 	return nil
 }
+func (p *port) SetControlLines(dtr, rts bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return io.ErrClosedPipe
+	}
+	dtrOp := uintptr(clrDTR)
+	if dtr {
+		dtrOp = uintptr(setDTR)
+	}
+	if r, _, e := escapeCommFunction.Call(uintptr(p.h), dtrOp); r == 0 {
+		return fmt.Errorf("EscapeCommFunction(DTR): %w", e)
+	}
+	rtsOp := uintptr(clrRTS)
+	if rts {
+		rtsOp = uintptr(setRTS)
+	}
+	if r, _, e := escapeCommFunction.Call(uintptr(p.h), rtsOp); r == 0 {
+		return fmt.Errorf("EscapeCommFunction(RTS): %w", e)
+	}
+	return nil
+}
+func (p *port) Flush() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return io.ErrClosedPipe
+	}
+	if r, _, e := purgeComm.Call(uintptr(p.h), purgeAll); r == 0 {
+		return fmt.Errorf("PurgeComm: %w", e)
+	}
+	return nil
+}
 func (p *port) transfer(b []byte, write bool) (int, error) {
 	if len(b) == 0 {
 		return 0, nil
@@ -173,32 +241,167 @@ func (p *port) Close() error {
 	defer p.writeMu.Unlock()
 	return syscall.CloseHandle(p.h)
 }
+
+var (
+	comSuffixRe = regexp.MustCompile(`\((COM\d+)\)`)
+	vidPidRe    = regexp.MustCompile(`(?i)VID_([0-9A-F]{4})&PID_([0-9A-F]{4})`)
+)
+
+func classifySerial(friendly, hwid string) (vid, pid, kind, desc string, recommended bool) {
+	if m := vidPidRe.FindStringSubmatch(hwid); len(m) == 3 {
+		vid = strings.ToUpper(m[1])
+		pid = strings.ToUpper(m[2])
+	}
+	lowerFriendly := strings.ToLower(friendly)
+	switch vid {
+	case "303A":
+		kind = "esp32_native_usb"
+		recommended = true
+		desc = "ESP32-S3 原生 USB 通道 (推荐高速直连)"
+		if strings.TrimSpace(friendly) != "" {
+			desc = friendly + " · ESP32-S3 原生 USB"
+		}
+	case "1A86", "10C4", "0403", "067B":
+		kind = "usb_uart_bridge"
+		recommended = true
+		chip := map[string]string{"1A86": "CH340/CH343", "10C4": "CP210x", "0403": "FTDI", "067B": "Prolific"}[vid]
+		desc = chip + " USB 转串口"
+		if strings.TrimSpace(friendly) != "" {
+			desc = friendly + " · " + chip
+		}
+	default:
+		kind = "serial"
+		if strings.Contains(lowerFriendly, "bluetooth") || strings.Contains(lowerFriendly, "蓝牙") {
+			desc = friendly + " · 蓝牙虚拟串口"
+		} else if strings.TrimSpace(friendly) != "" {
+			desc = friendly
+		} else {
+			desc = "Windows 串口设备"
+		}
+	}
+	return vid, pid, kind, desc, recommended
+}
+
+func readRegistryProp(devInfo uintptr, devData *spDevinfoData, prop uint32) string {
+	var buf [512]uint16
+	var req uint32
+	r, _, _ := setupDiGetDeviceRegistryProperty.Call(
+		devInfo,
+		uintptr(unsafe.Pointer(devData)),
+		uintptr(prop),
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2),
+		uintptr(unsafe.Pointer(&req)),
+	)
+	if r == 0 {
+		return ""
+	}
+	// SPDRP_HARDWAREID is REG_MULTI_SZ (null-separated), UTF16ToString reads first most-specific ID.
+	return strings.TrimSpace(syscall.UTF16ToString(buf[:]))
+}
+
+func enumerateSetupAPIPorts() map[string]Info {
+	out := make(map[string]Info)
+	devInfo, _, _ := setupDiGetClassDevs.Call(
+		uintptr(unsafe.Pointer(&guidDevClassPorts)),
+		0,
+		0,
+		digcfPresent,
+	)
+	const invalidHandle = ^uintptr(0)
+	if devInfo == 0 || devInfo == invalidHandle {
+		return out
+	}
+	defer setupDiDestroyDeviceInfoList.Call(devInfo)
+
+	for idx := uint32(0); ; idx++ {
+		var devData spDevinfoData
+		devData.CbSize = uint32(unsafe.Sizeof(devData))
+		r, _, _ := setupDiEnumDeviceInfo.Call(devInfo, uintptr(idx), uintptr(unsafe.Pointer(&devData)))
+		if r == 0 {
+			break
+		}
+		friendly := readRegistryProp(devInfo, &devData, spdrpFriendlyName)
+		m := comSuffixRe.FindStringSubmatch(friendly)
+		if len(m) != 2 {
+			continue
+		}
+		comName := strings.ToUpper(m[1])
+		hwid := readRegistryProp(devInfo, &devData, spdrpHardwareID)
+		vid, pid, kind, desc, recommended := classifySerial(friendly, hwid)
+		out[comName] = Info{
+			Name:         comName,
+			Description:  desc,
+			FriendlyName: friendly,
+			VID:          vid,
+			PID:          pid,
+			Kind:         kind,
+			Recommended:  recommended,
+		}
+	}
+	return out
+}
+
+func comNumber(name string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(name), "COM"))
+	if err != nil {
+		return 1 << 20
+	}
+	return n
+}
+
+func kindRank(kind string) int {
+	switch kind {
+	case "esp32_native_usb":
+		return 0
+	case "usb_uart_bridge":
+		return 1
+	default:
+		return 2
+	}
+}
+
 func List() ([]Info, error) {
 	b := make([]uint16, 65536)
 	n, _, e := queryDosDevice.Call(0, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 	if n == 0 {
 		return nil, e
 	}
+	meta := enumerateSetupAPIPorts()
+	seen := make(map[string]bool)
 	out := []Info{}
 	start := 0
 	for i := 0; i < int(n); i++ {
 		if b[i] != 0 {
 			continue
 		}
-		s := syscall.UTF16ToString(b[start:i])
+		s := strings.ToUpper(syscall.UTF16ToString(b[start:i]))
 		start = i + 1
 		if strings.HasPrefix(s, "COM") && len(s) > 3 {
 			valid := true
 			for _, c := range s[3:] {
 				if c < '0' || c > '9' {
 					valid = false
+					break
 				}
 			}
-			if valid {
-				out = append(out, Info{s, "Windows serial port"})
+			if valid && !seen[s] {
+				seen[s] = true
+				if info, ok := meta[s]; ok {
+					out = append(out, info)
+				} else {
+					out = append(out, Info{Name: s, Description: "Windows 串口设备", Kind: "serial"})
+				}
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	sort.Slice(out, func(i, j int) bool {
+		ri, rj := kindRank(out[i].Kind), kindRank(out[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		return comNumber(out[i].Name) < comNumber(out[j].Name)
+	})
 	return out, nil
 }

@@ -10,6 +10,7 @@
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_mac.h"
+#include "driver/gpio.h"
 #include "esp_core_dump.h"
 #include "esp_psram.h"
 #include "esp_flash.h"
@@ -66,6 +67,23 @@ static protocomm_security2_params_t sec_params;
 static uint8_t salt[16], verifier[384];
 static bool provisioned;
 static bool auto_claimed;
+static bool enterprise_locked;
+#define U2_MAX_TOFU_SLOTS 4
+#define U2_BOOT_BUTTON_GPIO GPIO_NUM_0
+#define U2_BOOT_DEBOUNCE_US 80000LL
+#define U2_BOOT_WINDOW_US 30000000LL
+typedef struct {
+    bool used;
+    char username[49];
+    uint8_t salt[16];
+    uint8_t verifier[384];
+} tofu_slot_t;
+static tofu_slot_t tofu_slots[U2_MAX_TOFU_SLOTS];
+static uint8_t tofu_count;
+static uint8_t tofu_next;
+static int64_t boot_low_since_us;
+static int64_t boot_arm_until_us;
+static bool boot_press_latched;
 static uint32_t security_session;
 typedef struct {
     uint64_t id, time;
@@ -451,7 +469,7 @@ static cJSON *capabilities(void) {
     cJSON_AddStringToObject(o, "firmware", esp_app_get_description()->version);
     cJSON_AddNumberToObject(o, "protocol_version", 1);
     cJSON_AddNumberToObject(o, "security_version", 2);
-    cJSON_AddNumberToObject(o, "max_connections", 4);
+    cJSON_AddNumberToObject(o, "max_connections", U2_DATA_CHANNELS);
     cJSON_AddNumberToObject(o, "logical_channels", U2_CHANNELS);
     cJSON_AddNumberToObject(o, "log_read_rate_max_per_second", 2);
     cJSON_AddNumberToObject(o, "max_rpc_payload", 3800);
@@ -1313,30 +1331,20 @@ static esp_err_t rpc_handler(uint32_t session, const uint8_t *input, ssize_t len
     *outlen = strlen(json);
     return ESP_OK;
 }
-static esp_err_t claim_pairing_credentials(const uint8_t *new_salt, const uint8_t *new_verifier) {
-    esp_err_t err = nvs_flash_init_partition("pairing");
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase_partition("pairing"));
-        err = nvs_flash_init_partition("pairing");
-    }
-    if (err != ESP_OK)
-        return err;
-    nvs_handle_t pair;
-    err = nvs_open_from_partition("pairing", "security", NVS_READWRITE, &pair);
-    if (err != ESP_OK)
-        return err;
-    err = nvs_set_blob(pair, "salt", new_salt, sizeof(salt));
-    if (err == ESP_OK)
-        err = nvs_set_blob(pair, "verifier", new_verifier, sizeof(verifier));
-    if (err == ESP_OK)
-        err = nvs_set_u8(pair, "auto", 1);
-    if (err == ESP_OK)
-        err = nvs_commit(pair);
-    nvs_close(pair);
-    if (err != ESP_OK)
-        return err;
+static void send_rpc_status(uint8_t channel, uint32_t session, const uint8_t *hdr4, uint8_t err_flag,
+                            const char *msg) {
+    uint8_t reply[512];
+    size_t len = msg ? strlen(msg) : 0;
+    if (len > sizeof(reply) - 5)
+        len = sizeof(reply) - 5;
+    memcpy(reply, hdr4, 4);
+    reply[4] = err_flag;
+    if (len > 0)
+        memcpy(reply + 5, msg, len);
+    u2_send(channel, U2_RPC_REPLY, reply, (uint16_t)(5 + len), session);
+}
 
-    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+static void activate_sec_credentials(const uint8_t *new_salt, const uint8_t *new_verifier) {
     memcpy(salt, new_salt, sizeof(salt));
     memcpy(verifier, new_verifier, sizeof(verifier));
     sec_params = (protocomm_security2_params_t){.salt = (const char *)salt,
@@ -1356,10 +1364,113 @@ static esp_err_t claim_pairing_credentials(const uint8_t *new_salt, const uint8_
     ESP_ERROR_CHECK(protocomm_set_security(pc, "sec-session", &protocomm_security2, &sec_params));
     ESP_ERROR_CHECK(protocomm_add_endpoint(pc, "rpc", rpc_handler, NULL));
     provisioned = true;
-    auto_claimed = true;
     u2_authenticated = false;
+}
+
+static void poll_boot_button(void) {
+    int64_t now = esp_timer_get_time();
+    if (gpio_get_level(U2_BOOT_BUTTON_GPIO) == 0) {
+        if (boot_low_since_us == 0) {
+            boot_low_since_us = now;
+        } else if (!boot_press_latched && (now - boot_low_since_us >= U2_BOOT_DEBOUNCE_US)) {
+            boot_press_latched = true;
+            boot_arm_until_us = now + U2_BOOT_WINDOW_US;
+            u2_log("device.boot_button", "Physical pairing window armed for 30s");
+        }
+    } else {
+        boot_low_since_us = 0;
+        boot_press_latched = false;
+    }
+}
+
+static esp_err_t claim_pairing_credentials(const uint8_t *new_salt, const uint8_t *new_verifier,
+                                             const char *username) {
+    esp_err_t err = nvs_flash_init_partition("pairing");
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase_partition("pairing"));
+        err = nvs_flash_init_partition("pairing");
+    }
+    if (err != ESP_OK)
+        return err;
+
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+    int slot_idx = -1;
+    if (username && username[0]) {
+        for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+            if (tofu_slots[i].used && strcmp(tofu_slots[i].username, username) == 0) {
+                slot_idx = i;
+                break;
+            }
+        }
+    }
+    if (slot_idx < 0) {
+        for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+            if (!tofu_slots[i].used) {
+                slot_idx = i;
+                break;
+            }
+        }
+    }
+    if (slot_idx < 0) {
+        slot_idx = tofu_next % U2_MAX_TOFU_SLOTS;
+    }
+    uint8_t next_slot = (uint8_t)((slot_idx + 1) % U2_MAX_TOFU_SLOTS);
     xSemaphoreGiveRecursive(lock);
-    u2_log("device.claimed", "Auto-negotiated SRP-3072 credentials");
+
+    nvs_handle_t pair;
+    err = nvs_open_from_partition("pairing", "security", NVS_READWRITE, &pair);
+    if (err != ESP_OK)
+        return err;
+
+    char ks[4], kv[4], ku[4];
+    snprintf(ks, sizeof(ks), "s%d", slot_idx);
+    snprintf(kv, sizeof(kv), "v%d", slot_idx);
+    snprintf(ku, sizeof(ku), "u%d", slot_idx);
+    err = nvs_set_blob(pair, ks, new_salt, sizeof(salt));
+    if (err == ESP_OK)
+        err = nvs_set_blob(pair, kv, new_verifier, sizeof(verifier));
+    if (err == ESP_OK)
+        err = nvs_set_str(pair, ku, username ? username : "");
+    if (err == ESP_OK)
+        err = nvs_set_blob(pair, "salt", new_salt, sizeof(salt));
+    if (err == ESP_OK)
+        err = nvs_set_blob(pair, "verifier", new_verifier, sizeof(verifier));
+    if (err == ESP_OK)
+        err = nvs_set_u8(pair, "auto", 1);
+    if (err == ESP_OK)
+        err = nvs_set_u8(pair, "next_slot", next_slot);
+    if (err == ESP_OK) {
+        uint8_t new_count = tofu_count;
+        if (!tofu_slots[slot_idx].used && new_count < U2_MAX_TOFU_SLOTS)
+            new_count++;
+        err = nvs_set_u8(pair, "auto_count", new_count);
+    }
+    if (err == ESP_OK)
+        err = nvs_commit(pair);
+    nvs_close(pair);
+    if (err != ESP_OK)
+        return err;
+
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+    tofu_slots[slot_idx].used = true;
+    memset(tofu_slots[slot_idx].username, 0, sizeof(tofu_slots[slot_idx].username));
+    if (username && username[0]) {
+        strncpy(tofu_slots[slot_idx].username, username, sizeof(tofu_slots[slot_idx].username) - 1);
+    }
+    memcpy(tofu_slots[slot_idx].salt, new_salt, sizeof(salt));
+    memcpy(tofu_slots[slot_idx].verifier, new_verifier, sizeof(verifier));
+    uint8_t cnt = 0;
+    for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+        if (tofu_slots[i].used)
+            cnt++;
+    }
+    tofu_count = cnt;
+    tofu_next = next_slot;
+    boot_arm_until_us = 0;
+    activate_sec_credentials(new_salt, new_verifier);
+    auto_claimed = true;
+    xSemaphoreGiveRecursive(lock);
+    u2_log("device.claimed", "Stored encrypted device pairing slot");
     return ESP_OK;
 }
 void u2_management_task(void *unused) {
@@ -1370,6 +1481,7 @@ void u2_management_task(void *unused) {
     const uint8_t lanes[] = {0, U2_TELEMETRY_CHANNEL, U2_LOG_CHANNEL, U2_OTA_CHANNEL};
     unsigned next_lane = 0;
     for (;;) {
+        poll_boot_button();
         bool received = false;
         for (unsigned i = 0; i < sizeof(lanes); i++) {
             unsigned lane = (next_lane + i) % sizeof(lanes);
@@ -1391,44 +1503,109 @@ void u2_management_task(void *unused) {
         char endpoint[41];
         memcpy(endpoint, m->data + 5, namelen);
         endpoint[namelen] = 0;
+        if (!strcmp(endpoint, "device.identity")) {
+            if (m->channel != 0) {
+                send_rpc_status(m->channel, m->session, m->data, 1, "channel 0 required");
+                continue;
+            }
+            uint8_t mac[6] = {0};
+            esp_efuse_mac_get_default(mac);
+            char board_id[13];
+            snprintf(board_id, sizeof(board_id), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
+                     mac[3], mac[4], mac[5]);
+            xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+            int64_t now = esp_timer_get_time();
+            int64_t rem_ms = boot_arm_until_us > now ? (boot_arm_until_us - now) / 1000 : 0;
+            const char *mode = enterprise_locked ? "enterprise" : (tofu_count > 0 ? "tofu" : "unclaimed");
+            cJSON *id_doc = cJSON_CreateObject();
+            cJSON_AddStringToObject(id_doc, "board_id", board_id);
+            cJSON_AddStringToObject(id_doc, "mode", mode);
+            cJSON_AddNumberToObject(id_doc, "slots_used", tofu_count);
+            cJSON_AddNumberToObject(id_doc, "max_slots", U2_MAX_TOFU_SLOTS);
+            cJSON_AddBoolToObject(id_doc, "boot_armed", rem_ms > 0);
+            cJSON_AddNumberToObject(id_doc, "boot_remaining_ms", (double)rem_ms);
+            xSemaphoreGiveRecursive(lock);
+            char *id_json = cJSON_PrintUnformatted(id_doc);
+            cJSON_Delete(id_doc);
+            send_rpc_status(m->channel, m->session, m->data, id_json ? 0 : 1, id_json ? id_json : "oom");
+            free(id_json);
+            continue;
+        }
+        if (!strcmp(endpoint, "sec-select")) {
+            size_t plen = m->len - 5 - namelen;
+            if (m->channel != 0 || plen == 0 || plen > 48) {
+                send_rpc_status(m->channel, m->session, m->data, 1, "invalid select payload");
+                continue;
+            }
+            char uname[49];
+            memcpy(uname, m->data + 5 + namelen, plen);
+            uname[plen] = 0;
+            xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+            if (enterprise_locked) {
+                xSemaphoreGiveRecursive(lock);
+                send_rpc_status(m->channel, m->session, m->data, 0, "enterprise");
+                continue;
+            }
+            int found = -1;
+            for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+                if (tofu_slots[i].used && strcmp(tofu_slots[i].username, uname) == 0) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found >= 0) {
+                activate_sec_credentials(tofu_slots[found].salt, tofu_slots[found].verifier);
+                xSemaphoreGiveRecursive(lock);
+                send_rpc_status(m->channel, m->session, m->data, 0, "selected");
+            } else {
+                xSemaphoreGiveRecursive(lock);
+                send_rpc_status(m->channel, m->session, m->data, 1, "slot_not_found");
+            }
+            continue;
+        }
         if (!strcmp(endpoint, "sec-claim")) {
             size_t plen = m->len - 5 - namelen;
-            memcpy(reply, m->data, 4);
-            if (m->channel != 0 || plen != (sizeof(salt) + sizeof(verifier))) {
-                reply[4] = 1;
-                const char *msg = "invalid claim payload";
-                memcpy(reply + 5, msg, strlen(msg));
-                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+            const uint8_t *pdata = m->data + 5 + namelen;
+            char uname[49] = {0};
+            bool valid_len = false;
+            if (m->channel == 0 && plen == (sizeof(salt) + sizeof(verifier))) {
+                valid_len = true;
+            } else if (m->channel == 0 && plen > (sizeof(salt) + sizeof(verifier) + 1)) {
+                uint8_t ulen = pdata[sizeof(salt) + sizeof(verifier)];
+                if (ulen >= 1 && ulen <= 48 && plen == (sizeof(salt) + sizeof(verifier) + 1 + ulen)) {
+                    memcpy(uname, pdata + sizeof(salt) + sizeof(verifier) + 1, ulen);
+                    uname[ulen] = 0;
+                    valid_len = true;
+                }
+            }
+            if (!valid_len) {
+                send_rpc_status(m->channel, m->session, m->data, 1, "invalid claim payload");
                 continue;
             }
-            if (u2_authenticated || (provisioned && !auto_claimed)) {
-                reply[4] = 1;
-                const char *msg = "Device pairing is locked to pre-provisioned credentials";
-                memcpy(reply + 5, msg, strlen(msg));
-                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+            xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+            bool locked_err = enterprise_locked;
+            bool need_boot = (!enterprise_locked && tofu_count > 0 && esp_timer_get_time() > boot_arm_until_us);
+            xSemaphoreGiveRecursive(lock);
+            if (locked_err) {
+                send_rpc_status(m->channel, m->session, m->data, 1,
+                                "Device pairing is locked to pre-provisioned credentials");
                 continue;
             }
-            esp_err_t ce = claim_pairing_credentials(m->data + 5 + namelen,
-                                                     m->data + 5 + namelen + sizeof(salt));
+            if (need_boot) {
+                send_rpc_status(m->channel, m->session, m->data, 1, "claim_requires_boot_button");
+                continue;
+            }
+            esp_err_t ce = claim_pairing_credentials(pdata, pdata + sizeof(salt), uname);
             if (ce == ESP_OK) {
-                reply[4] = 0;
-                const char *ok = "claimed";
-                memcpy(reply + 5, ok, strlen(ok));
-                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(ok), m->session);
+                send_rpc_status(m->channel, m->session, m->data, 0, "claimed");
             } else {
-                reply[4] = 1;
-                const char *msg = esp_err_to_name(ce);
-                memcpy(reply + 5, msg, strlen(msg));
-                u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(msg), m->session);
+                send_rpc_status(m->channel, m->session, m->data, 1, esp_err_to_name(ce));
             }
             continue;
         }
         if (!provisioned) {
-            memcpy(reply, m->data, 4);
-            reply[4] = 1;
-            const char *error = "Device has no pairing credentials; provision pairing NVS";
-            memcpy(reply + 5, error, strlen(error));
-            u2_send(m->channel, U2_RPC_REPLY, reply, 5 + strlen(error), m->session);
+            send_rpc_status(m->channel, m->session, m->data, 1,
+                            "Device has no pairing credentials; provision pairing NVS");
             continue;
         }
         if (security_session != m->session) {
@@ -1536,28 +1713,78 @@ void u2_management_init(void) {
     cJSON_ReplaceItemInObject(effective, "uart.baud", cJSON_CreateNumber(115200));
     cJSON_ReplaceItemInObject(effective, "uart.flow_control", cJSON_CreateBool(false));
     u2_network_config(effective);
+    gpio_config_t boot_cfg = {
+        .pin_bit_mask = 1ULL << U2_BOOT_BUTTON_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&boot_cfg);
+
     nvs_handle_t pair;
     if (nvs_flash_init_partition("pairing") == ESP_OK &&
         nvs_open_from_partition("pairing", "security", NVS_READONLY, &pair) == ESP_OK) {
         size_t sn = sizeof(salt), vn = sizeof(verifier);
         uint8_t auto_flag = 0;
-        provisioned = nvs_get_blob(pair, "salt", salt, &sn) == ESP_OK && sn == sizeof(salt) &&
-                      nvs_get_blob(pair, "verifier", verifier, &vn) == ESP_OK &&
-                      vn == sizeof(verifier);
-        if (provisioned && nvs_get_u8(pair, "auto", &auto_flag) == ESP_OK && auto_flag == 1)
-            auto_claimed = true;
+        bool has_legacy = nvs_get_blob(pair, "salt", salt, &sn) == ESP_OK && sn == sizeof(salt) &&
+                          nvs_get_blob(pair, "verifier", verifier, &vn) == ESP_OK &&
+                          vn == sizeof(verifier);
+        bool has_auto_u8 = (nvs_get_u8(pair, "auto", &auto_flag) == ESP_OK && auto_flag == 1);
+        for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+            char ks[4], kv[4], ku[4];
+            snprintf(ks, sizeof(ks), "s%d", i);
+            snprintf(kv, sizeof(kv), "v%d", i);
+            snprintf(ku, sizeof(ku), "u%d", i);
+            size_t s_sz = sizeof(tofu_slots[i].salt), v_sz = sizeof(tofu_slots[i].verifier),
+                   u_sz = sizeof(tofu_slots[i].username);
+            if (nvs_get_blob(pair, ks, tofu_slots[i].salt, &s_sz) == ESP_OK &&
+                s_sz == sizeof(tofu_slots[i].salt) &&
+                nvs_get_blob(pair, kv, tofu_slots[i].verifier, &v_sz) == ESP_OK &&
+                v_sz == sizeof(tofu_slots[i].verifier)) {
+                tofu_slots[i].used = true;
+                if (nvs_get_str(pair, ku, tofu_slots[i].username, &u_sz) != ESP_OK) {
+                    tofu_slots[i].username[0] = '\0';
+                }
+                tofu_count++;
+            }
+        }
+        uint8_t ns = 0;
+        if (nvs_get_u8(pair, "next_slot", &ns) == ESP_OK)
+            tofu_next = ns % U2_MAX_TOFU_SLOTS;
         nvs_close(pair);
+
+        if (has_legacy && !has_auto_u8 && tofu_count == 0) {
+            enterprise_locked = true;
+            provisioned = true;
+            auto_claimed = false;
+        } else if (tofu_count > 0) {
+            auto_claimed = true;
+            provisioned = true;
+            int latest = (tofu_next + U2_MAX_TOFU_SLOTS - 1) % U2_MAX_TOFU_SLOTS;
+            if (!tofu_slots[latest].used) {
+                for (int i = 0; i < U2_MAX_TOFU_SLOTS; i++) {
+                    if (tofu_slots[i].used) {
+                        latest = i;
+                        break;
+                    }
+                }
+            }
+            memcpy(salt, tofu_slots[latest].salt, sizeof(salt));
+            memcpy(verifier, tofu_slots[latest].verifier, sizeof(verifier));
+        } else if (has_legacy && has_auto_u8) {
+            tofu_slots[0].used = true;
+            tofu_slots[0].username[0] = '\0';
+            memcpy(tofu_slots[0].salt, salt, sizeof(salt));
+            memcpy(tofu_slots[0].verifier, verifier, sizeof(verifier));
+            tofu_count = 1;
+            tofu_next = 1;
+            auto_claimed = true;
+            provisioned = true;
+        }
     }
     if (provisioned) {
-        sec_params = (protocomm_security2_params_t){.salt = (const char *)salt,
-                                                    .salt_len = sizeof(salt),
-                                                    .verifier = (const char *)verifier,
-                                                    .verifier_len = sizeof(verifier)};
-        pc = protocomm_new();
-        configASSERT(pc);
-        ESP_ERROR_CHECK(
-            protocomm_set_security(pc, "sec-session", &protocomm_security2, &sec_params));
-        ESP_ERROR_CHECK(protocomm_add_endpoint(pc, "rpc", rpc_handler, NULL));
+        activate_sec_credentials(salt, verifier);
     }
     boot_at = esp_timer_get_time();
     u2_log("device.boot",
