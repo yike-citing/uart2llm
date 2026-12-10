@@ -247,6 +247,8 @@ state = {
         "gateway": "255.255.255.255",
         "netmask": "255.255.255.255",
         "dns": "255.255.255.255",
+        "baidu_ms": 9999,
+        "ustc_ms": 9999,
         "cellular": {
             key: cellular[key]
             for key in (

@@ -509,6 +509,40 @@ func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, sta
 		state["detail_errors"] = errorsBySection
 	}
 }
+
+func (s *Server) legacyWiFiProfiles(ctx context.Context) map[string]any {
+	out := map[string]any{
+		"paired":          true,
+		"legacy_firmware": true,
+		"profiles":        []map[string]any{},
+	}
+	raw, err := s.Device.RPC(ctx, "config.get", map[string]any{})
+	if err != nil {
+		return out
+	}
+	var cfg struct {
+		Effective map[string]any `json:"effective"`
+		Persisted map[string]any `json:"persisted"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return out
+	}
+	src := cfg.Effective
+	if src == nil {
+		src = cfg.Persisted
+	}
+	if ssid, ok := src["wifi.ssid"].(string); ok && ssid != "" {
+		hasPW, _ := src["wifi.password"].(bool)
+		out["target_ssid"] = ssid
+		out["profiles"] = []map[string]any{{
+			"ssid":         ssid,
+			"auto_connect": true,
+			"has_password": hasPW,
+		}}
+	}
+	return out
+}
+
 func (s *Server) refresh(ctx context.Context) {
 	status := s.Device.Status()
 	receivedAt := time.Now().UTC()
@@ -1916,6 +1950,107 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.Device.Status()["paired"] == true {
 			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
 			result.(map[string]any)["device"], e = s.Device.RPC(ctx, "logs.get", map[string]any{"after": after})
+		}
+	case "GET /wifi/profiles":
+		if s.Device == nil || s.Device.Status()["paired"] != true {
+			result = map[string]any{"paired": false, "profiles": []any{}}
+			break
+		}
+		var raw json.RawMessage
+		raw, e = s.Device.RPC(ctx, "wifi.profiles.list", map[string]any{})
+		if e != nil && strings.Contains(e.Error(), "Unknown method") {
+			e = nil
+			result = s.legacyWiFiProfiles(ctx)
+		} else if e == nil {
+			result = raw
+		}
+	case "POST /wifi/profiles":
+		var in struct {
+			SSID         string `json:"ssid"`
+			Password     string `json:"password"`
+			PasswordMode string `json:"password_mode"`
+			AutoConnect  *bool  `json:"auto_connect"`
+			ConnectNow   *bool  `json:"connect_now"`
+		}
+		if e = decode(w, r, &in); e != nil {
+			break
+		}
+		if strings.TrimSpace(in.SSID) == "" || len(in.SSID) > 32 {
+			e = errors.New("Wi-Fi SSID must be 1-32 bytes")
+			break
+		}
+		ssid := in.SSID
+		autoConn := true
+		if in.AutoConnect != nil {
+			autoConn = *in.AutoConnect
+		}
+		connectNow := true
+		if in.ConnectNow != nil {
+			connectNow = *in.ConnectNow
+		}
+		mode := strings.TrimSpace(in.PasswordMode)
+		if mode == "" {
+			if in.Password != "" {
+				mode = "replace"
+			} else {
+				mode = "open"
+			}
+		}
+		params := map[string]any{
+			"ssid":          ssid,
+			"password_mode": mode,
+			"password":      in.Password,
+			"auto_connect":  autoConn,
+			"connect_now":   connectNow,
+		}
+		result, e = s.Device.RPC(ctx, "wifi.profiles.save", params)
+		if e == nil {
+			s.refresh(ctx)
+		}
+	case "POST /wifi/switch":
+		var in struct {
+			SSID string `json:"ssid"`
+		}
+		if e = decode(w, r, &in); e != nil {
+			break
+		}
+		if strings.TrimSpace(in.SSID) == "" {
+			e = errors.New("ssid is required")
+			break
+		}
+		ssid := in.SSID
+		result, e = s.Device.RPC(ctx, "wifi.profiles.switch", map[string]any{"ssid": ssid})
+		if e == nil {
+			s.refresh(ctx)
+		}
+	case "DELETE /wifi/profiles":
+		ssid := r.URL.Query().Get("ssid")
+		if strings.TrimSpace(ssid) == "" && r.Body != nil {
+			var in struct {
+				SSID string `json:"ssid"`
+			}
+			if err := decode(w, r, &in); err != nil {
+				e = err
+				break
+			}
+			ssid = in.SSID
+		}
+		if strings.TrimSpace(ssid) == "" {
+			e = errors.New("ssid is required")
+			break
+		}
+		result, e = s.Device.RPC(ctx, "wifi.profiles.delete", map[string]any{"ssid": ssid})
+		if e == nil {
+			s.refresh(ctx)
+		}
+	case "POST /wifi/probe":
+		if s.Device == nil || s.Device.Status()["paired"] != true {
+			e = errors.New("device is not paired")
+			break
+		}
+		result, e = s.Device.RPC(ctx, "network.probe", map[string]any{})
+		if e == nil {
+			s.refresh(ctx)
 		}
 	case "POST /diagnostics":
 		var in struct {

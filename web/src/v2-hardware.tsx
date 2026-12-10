@@ -29,12 +29,18 @@ export function V2Hardware({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
 
-  // Wi-Fi form
+  // Wi-Fi form & saved profiles
   const [scanList, setScanList] = useState<Obj[]>([]);
   const [scanned, setScanned] = useState(false);
+  const [wifiProfiles, setWifiProfiles] = useState<Obj[]>([]);
+  const [targetSSID, setTargetSSID] = useState('');
+  const [legacyWifiFW, setLegacyWifiFW] = useState(false);
+  const [probeInfo, setProbeInfo] = useState<Obj | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [autoConnect, setAutoConnect] = useState(true);
   const savedSSID = String(u.deviceConfig['wifi.ssid'] || '');
-  const [ssid, setSSID] = useState(savedSSID);
-  const [pwMode, setPwMode] = useState<'keep' | 'replace' | 'open'>(savedSSID ? 'keep' : 'replace');
+  const [ssid, setSSID] = useState('');
+  const [pwMode, setPwMode] = useState<'keep' | 'replace' | 'open'>('replace');
   const [wifiPass, setWifiPass] = useState('');
   const [dhcp, setDhcp] = useState(u.deviceConfig['ip.dhcp'] !== false);
   const [ipAddr, setIpAddr] = useState(String(u.deviceConfig['ip.address'] || ''));
@@ -83,9 +89,6 @@ export function V2Hardware({
   }, [u.config.host?.serial_port, u.config.host?.baud, u.config.host?.flow_control]);
 
   useEffect(() => {
-    const nextSSID = String(u.deviceConfig['wifi.ssid'] || '');
-    setSSID(nextSSID);
-    setPwMode((prev) => (!nextSSID ? (prev === 'open' ? 'open' : 'replace') : 'keep'));
     setDhcp(u.deviceConfig['ip.dhcp'] !== false);
     setIpAddr(String(u.deviceConfig['ip.address'] || ''));
     setIpGw(String(u.deviceConfig['ip.gateway'] || ''));
@@ -164,11 +167,69 @@ export function V2Hardware({
   const hasCellular = Object.prototype.hasOwnProperty.call(capDev, 'cellular');
   const multiTarget = capDev.multi_target === true;
 
+  const applyWiFiProfilesPayload = (raw: unknown) => {
+    const res = object(raw);
+    const list = Array.isArray(res.profiles) ? (res.profiles as Obj[]) : [];
+    setWifiProfiles(list);
+    setTargetSSID(String(res.target_ssid || ''));
+    setLegacyWifiFW(res.legacy_firmware === true);
+    if (res.probe && typeof res.probe === 'object') setProbeInfo(object(res.probe));
+  };
+
+  const loadWiFiProfiles = async () => {
+    if (!u.state.paired) {
+      setWifiProfiles([]);
+      setLegacyWifiFW(false);
+      return;
+    }
+    try {
+      applyWiFiProfilesPayload(await request('/wifi/profiles'));
+    } catch {
+      // keep previous list if transient
+    }
+  };
+
   const saveWiFi = async (e: React.FormEvent) => {
     e.preventDefault();
-    const draft: Obj = { 'wifi.ssid': ssid };
-    if (pwMode === 'open') draft['wifi.password'] = '';
-    else if (pwMode === 'replace') draft['wifi.password'] = wifiPass;
+    const trimmed = ssid;
+    if (!trimmed.trim()) {
+      notify('bad', '请填写 Wi-Fi 名称 (SSID)');
+      return;
+    }
+    if (pwMode === 'replace') {
+      const pwErr = passwordEdit('replace', wifiPass).error;
+      if (pwErr) {
+        notify('bad', pwErr);
+        return;
+      }
+      const encLen = new TextEncoder().encode(wifiPass).length;
+      if (encLen < 8 || encLen > 64) {
+        notify('bad', 'Wi-Fi 密码需为 8–64 字节');
+        return;
+      }
+    }
+    const ok = await u.run(async () => {
+      const res = await request('/wifi/profiles', 'POST', {
+        ssid: trimmed,
+        password_mode: pwMode,
+        password: pwMode === 'replace' ? wifiPass : '',
+        auto_connect: autoConnect,
+        connect_now: true,
+      });
+      applyWiFiProfilesPayload(res);
+      await u.reload();
+    }, '');
+    if (ok) {
+      setSSID('');
+      setWifiPass('');
+      setPwMode('replace');
+      setAutoConnect(true);
+      notify('ok', `已保存「${trimmed}」并发起连接（无需 30 秒回退确认）。`);
+    }
+  };
+
+  const saveAdvancedIP = async () => {
+    const draft: Obj = {};
     if (hostname !== String(u.deviceConfig['wifi.hostname'] || '')) draft['wifi.hostname'] = hostname;
     if (dhcp !== (u.deviceConfig['ip.dhcp'] !== false)) draft['ip.dhcp'] = dhcp;
     if (!dhcp) {
@@ -177,26 +238,79 @@ export function V2Hardware({
       draft['ip.netmask'] = ipMask;
       draft['ip.dns'] = ipDns;
     }
-    const fields = ['wifi.ssid', 'wifi.password', 'wifi.hostname', 'ip.dhcp', 'ip.address', 'ip.gateway', 'ip.netmask', 'ip.dns'].map((k) => getField(k, true));
+    const fields = ['wifi.hostname', 'ip.dhcp', 'ip.address', 'ip.gateway', 'ip.netmask', 'ip.dns'].map((k) => getField(k, true));
     const { patch, errors } = buildPatch(fields, draft, u.deviceConfig);
-    const pwErr = passwordEdit(pwMode, draft['wifi.password']).error;
-    if (pwErr) errors['wifi.password'] = pwErr;
-    if (!ssid.trim()) errors['wifi.ssid'] = '请填写 Wi-Fi SSID';
     const firstErr = Object.values(errors).find(Boolean);
     if (firstErr) {
       notify('bad', String(firstErr));
       return;
     }
     if (Object.keys(patch).length === 0) {
-      notify('bad', '尚未修改 Wi-Fi 设置。');
+      notify('bad', '尚未修改高级 IP 参数。');
       return;
     }
-    if (await u.saveDevice(patch)) {
-      setPwMode('keep');
-      setWifiPass('');
-      notify('ok', '网络配置已临时应用，请在顶部倒计时栏验证后确认保存。');
+    await u.saveDevice(patch);
+  };
+
+  const toggleProfileAutoConnect = async (profileSSID: string, nextAuto: boolean) => {
+    setWifiProfiles((prev) => prev.map((p) => (String(p.ssid) === profileSSID ? { ...p, auto_connect: nextAuto } : p)));
+    const ok = await u.run(async () => {
+      const res = await request('/wifi/profiles', 'POST', {
+        ssid: profileSSID,
+        password_mode: 'keep',
+        auto_connect: nextAuto,
+        connect_now: false,
+      });
+      applyWiFiProfilesPayload(res);
+    }, nextAuto ? `已开启「${profileSSID}」自动连接` : `已关闭「${profileSSID}」自动连接`);
+    if (!ok) void loadWiFiProfiles();
+  };
+
+  const switchToProfile = async (profileSSID: string) => {
+    await u.run(async () => {
+      const res = await request('/wifi/switch', 'POST', { ssid: profileSSID });
+      applyWiFiProfilesPayload(res);
+      await u.reload();
+    }, `已切换至「${profileSSID}」，正在连接…`);
+  };
+
+  const deleteProfile = async (profileSSID: string) => {
+    await u.run(async () => {
+      const res = await request('/wifi/profiles', 'DELETE', { ssid: profileSSID });
+      applyWiFiProfilesPayload(res);
+      await u.reload();
+    }, `已移除已保存的 Wi-Fi「${profileSSID}」`);
+  };
+
+  const runPingProbe = async () => {
+    setProbing(true);
+    try {
+      const res = object(await request('/wifi/probe', 'POST', {}));
+      setProbeInfo(res);
+      await u.reload();
+      notify(res.ok ? 'ok' : 'bad', res.ok ? '外网 Ping 连通性检测通过' : '百度与 test.ustc.edu.cn 均不可达');
+    } catch (caught) {
+      notify('bad', String(caught instanceof Error ? caught.message : caught));
+    } finally {
+      setProbing(false);
     }
   };
+
+  useEffect(() => {
+    if (!u.state.paired) {
+      setWifiProfiles([]);
+      return;
+    }
+    let alive = true;
+    void request('/wifi/profiles')
+      .then((res) => {
+        if (alive) applyWiFiProfilesPayload(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [u.state.paired, d.session, d.revision, net.ssid]);
 
   const loadLogs = async () => {
     const prev = logs._session === d.session && Array.isArray(logs.device) ? (logs.device as Obj[]) : [];
@@ -480,161 +594,344 @@ export function V2Hardware({
             </div>
           </section>
 
-          {/* Wi-Fi Configuration & Live Network Status */}
+          {/* Wi-Fi Configuration, Ping Reachability & Saved Profiles */}
           <section className="u2-panel">
-            <div className="u2-panel-head">
-              <div>
-                <h2 className="u2-panel-title">
-                  ESP32-S3 Wi-Fi 上行网络
-                  <Badge tone={u.isFresh && net.connected && wifiConnected(net) ? 'ok' : u.isFresh && wifiConnected(net) ? 'warn' : 'neutral'} dot>
-                    {u.isFresh && net.connected && wifiConnected(net)
-                      ? `${net.ssid || '已连接'} · ${fmt(net.rssi_dbm)} dBm`
-                      : u.isFresh && wifiConnected(net)
-                        ? `${net.ssid || 'Wi-Fi'} · 待获取 IP`
-                        : '未连接'}
-                  </Badge>
-                </h2>
-                <p className="u2-panel-sub">提交后将在顶部触发事务确认条；若新网络不可达，开发板将在倒计时结束时自动回滚。</p>
-              </div>
-              <button
-                type="button"
-                className="u2-btn sm"
-                disabled={u.blocked || !ready || u.pending || u.active > 0}
-                onClick={() =>
-                  void u.run(async () => {
-                    const res = object(await request('/diagnostics', 'POST', { action: 'wifi_scan' }));
-                    const rawList = Array.isArray(res.networks) ? (res.networks as Obj[]) : [];
-                    const dedup = new Map<string, Obj>();
-                    for (const item of rawList) {
-                      const s = String(item.ssid || '').trim();
-                      if (!s) continue;
-                      const prev = dedup.get(s);
-                      if (!prev || Number(item.rssi_dbm ?? -999) > Number(prev.rssi_dbm ?? -999)) {
-                        dedup.set(s, item);
+            {(() => {
+              const baiduMs = number(net.baidu_ms ?? probeInfo?.baidu_ms);
+              const ustcMs = number(net.ustc_ms ?? probeInfo?.ustc_ms);
+              const hasAnyPing = baiduMs !== null || ustcMs !== null;
+              const pingReachable = (baiduMs !== null && baiduMs >= 0) || (ustcMs !== null && ustcMs >= 0);
+              const pingChecking = Boolean(net.wifi_ip_ready) && !hasAnyPing;
+              const savedSet = new Set(wifiProfiles.map((p) => String(p.ssid || '')));
+              const scanBySSID = new Map<string, Obj>(scanList.map((n) => [String(n.ssid || ''), n]));
+              const rttBadge = (ms: number | null) => {
+                if (ms === null) return <Badge tone="neutral">待检测</Badge>;
+                if (ms >= 0) return <Badge tone="ok">{Math.round(ms)} ms</Badge>;
+                return <Badge tone="bad">超时</Badge>;
+              };
+              const editingSaved = wifiProfiles.find((p) => String(p.ssid || '') === ssid);
+
+              return (
+                <>
+                  <div className="u2-panel-head">
+                    <div>
+                      <h2 className="u2-panel-title">
+                        ESP32-S3 Wi-Fi 上行网络
+                        <Badge
+                          tone={
+                            u.isFresh && net.connected && wifiConnected(net)
+                              ? 'ok'
+                              : u.isFresh && wifiConnected(net)
+                                ? 'warn'
+                                : 'neutral'
+                          }
+                          dot
+                        >
+                          {u.isFresh && net.connected && wifiConnected(net)
+                            ? `${net.ssid || '已连接'} · 外网连通 (${fmt(net.rssi_dbm)} dBm)`
+                            : u.isFresh && wifiConnected(net) && net.wifi_ip_ready
+                              ? pingChecking
+                                ? `${net.ssid || 'Wi-Fi'} · 正在 Ping 检测外网…`
+                                : `${net.ssid || 'Wi-Fi'} · 已获 IP (${String(net.address || '')})，外网不可达`
+                              : u.isFresh && wifiConnected(net)
+                                ? `${net.ssid || 'Wi-Fi'} · 正在获取 IP…`
+                                : '未连接'}
+                        </Badge>
+                      </h2>
+                      <p className="u2-panel-sub">
+                        统一通过 Ping 百度与 test.ustc.edu.cn 综合判定外网连通性；支持多 Wi-Fi 保存、自动连接策略与一键切换（直接写入硬件，无 30 秒倒计时回退）。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="u2-btn sm"
+                      disabled={u.blocked || !ready || u.active > 0}
+                      onClick={() =>
+                        void u.run(async () => {
+                          const res = object(await request('/diagnostics', 'POST', { action: 'wifi_scan' }));
+                          const rawList = Array.isArray(res.networks) ? (res.networks as Obj[]) : [];
+                          const dedup = new Map<string, Obj>();
+                          for (const item of rawList) {
+                            const s = String(item.ssid || '').trim();
+                            if (!s) continue;
+                            const prev = dedup.get(s);
+                            if (!prev || Number(item.rssi_dbm ?? -999) > Number(prev.rssi_dbm ?? -999)) {
+                              dedup.set(s, item);
+                            }
+                          }
+                          setScanList(
+                            Array.from(dedup.values()).sort((a, b) => Number(b.rssi_dbm ?? -999) - Number(a.rssi_dbm ?? -999)),
+                          );
+                          setScanned(true);
+                        }, 'Wi-Fi 扫描已完成，点击信号即可自动填入。')
                       }
-                    }
-                    setScanList(Array.from(dedup.values()).sort((a, b) => Number(b.rssi_dbm ?? -999) - Number(a.rssi_dbm ?? -999)));
-                    setScanned(true);
-                  }, 'Wi-Fi 扫描已完成，点击信号即可自动填入。')
-                }
-              >
-                <V2Icon name="wifi" size={14} />
-                扫描周边 Wi-Fi
-              </button>
-            </div>
-
-            <div className="u2-kv-grid">
-              <div className="u2-kv">
-                <span>活动上行链路</span>
-                <strong>{u.isFresh ? activeUplinkLabel(net) : '—'}</strong>
-              </div>
-              <div className="u2-kv">
-                <span>设备 IP / 网关</span>
-                <strong className="mono">{u.isFresh ? `${net.address || '—'} / ${net.gateway || '—'}` : '—'}</strong>
-              </div>
-              <div className="u2-kv">
-                <span>DNS 服务器</span>
-                <strong className="mono">{u.isFresh ? String(net.dns || '—') : '—'}</strong>
-              </div>
-              <div className="u2-kv">
-                <span>信号质量 / 重连次数</span>
-                <strong className="mono">
-                  {u.isFresh && wifiConnected(net) ? `${signalQuality(net.rssi_dbm)} · ${fmt(net.reconnects)} 次` : '—'}
-                </strong>
-              </div>
-            </div>
-
-            {scanned && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {scanList.map((n, i) => (
-                  <button
-                    type="button"
-                    key={i}
-                    className="u2-btn sm"
-                    disabled={!n.ssid}
-                    onClick={() => {
-                      const picked = String(n.ssid || '');
-                      setSSID(picked);
-                      if (!savedSSID || picked !== savedSSID) {
-                        setPwMode(n.auth === 'open' || n.authmode === 0 ? 'open' : 'replace');
-                      }
-                    }}
-                  >
-                    {String(n.ssid || '隐藏网络')} ({fmt(n.rssi_dbm)} dBm)
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <form onSubmit={(e) => void saveWiFi(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div className="u2-form-grid">
-                <div className="u2-field">
-                  <label>Wi-Fi 名称 (SSID)</label>
-                  <input className="u2-input" disabled={u.blocked || !ready || u.pending} value={ssid} onChange={(e) => setSSID(e.target.value)} />
-                </div>
-                <div className="u2-field">
-                  <label>密码策略</label>
-                  <select
-                    className="u2-select"
-                    disabled={u.blocked || !ready || u.pending}
-                    value={pwMode}
-                    onChange={(e) => setPwMode(e.target.value as 'keep' | 'replace' | 'open')}
-                  >
-                    {savedSSID && <option value="keep">保持设备已保存密码</option>}
-                    <option value="replace">{savedSSID ? '更换新密码' : '输入 Wi-Fi 密码'}</option>
-                    <option value="open">开放网络（无密码）</option>
-                  </select>
-                </div>
-                {pwMode === 'replace' && (
-                  <div className="u2-field">
-                    <label>{savedSSID ? '新 Wi-Fi 密码' : 'Wi-Fi 密码'}</label>
-                    <input
-                      className="u2-input mono"
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder="至少 8 位 WPA/WPA2 密码"
-                      value={wifiPass}
-                      onChange={(e) => setWifiPass(e.target.value)}
-                    />
+                    >
+                      <V2Icon name="wifi" size={14} />
+                      扫描周边 Wi-Fi
+                    </button>
                   </div>
-                )}
-                <div className="u2-field">
-                  <label>主机名 (Hostname)</label>
-                  <input className="u2-input mono" disabled={u.blocked || !ready || u.pending} value={hostname} onChange={(e) => setHostname(e.target.value)} />
-                </div>
-              </div>
 
-              <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-                <ToggleSwitch label="自动获取 IP (DHCP)" checked={dhcp} disabled={u.blocked || !ready || u.pending} onChange={setDhcp} />
-              </div>
+                  <div className="u2-kv-grid">
+                    <div className="u2-kv">
+                      <span>活动上行链路</span>
+                      <strong>
+                        {u.isFresh
+                          ? net.connected
+                            ? activeUplinkLabel(net)
+                            : net.wifi_ip_ready
+                              ? '已获局域网 IP（校验外网中）'
+                              : activeUplinkLabel(net)
+                          : '—'}
+                      </strong>
+                    </div>
+                    <div className="u2-kv">
+                      <span>设备 IP / 网关</span>
+                      <strong className="mono">{u.isFresh ? `${net.address || '—'} / ${net.gateway || '—'}` : '—'}</strong>
+                    </div>
+                    <div className="u2-kv">
+                      <span>DNS 服务器</span>
+                      <strong className="mono">{u.isFresh ? String(net.dns || '—') : '—'}</strong>
+                    </div>
+                    <div className="u2-kv">
+                      <span>信号质量 / 重连次数</span>
+                      <strong className="mono">
+                        {u.isFresh && wifiConnected(net) ? `${signalQuality(net.rssi_dbm)} · ${fmt(net.reconnects)} 次` : '—'}
+                      </strong>
+                    </div>
+                  </div>
 
-              {!dhcp && (
-                <div className="u2-form-grid">
-                  <div className="u2-field">
-                    <label>静态 IP 地址</label>
-                    <input className="u2-input mono" value={ipAddr} onChange={(e) => setIpAddr(e.target.value)} />
+                  {/* Dual-Target ICMP Ping Reachability Strip */}
+                  <div className="u2-ping-strip">
+                    <div className="u2-ping-metrics">
+                      <strong style={{ fontSize: 13 }}>外网连通性 (Ping)</strong>
+                      <span>
+                        百度 <code className="mono">www.baidu.com</code> {rttBadge(baiduMs)}
+                      </span>
+                      <span>
+                        中科大 <code className="mono">test.ustc.edu.cn</code> {rttBadge(ustcMs)}
+                      </span>
+                      <Badge tone={pingReachable ? 'ok' : hasAnyPing ? 'bad' : 'warn'}>
+                        {pingReachable ? '综合判定：外网可用' : hasAnyPing ? '综合判定：外网不可达' : net.wifi_ip_ready ? '检测中…' : '等待获取 IP'}
+                      </Badge>
+                    </div>
+                    <button
+                      type="button"
+                      className="u2-btn sm"
+                      disabled={u.blocked || !ready || probing}
+                      onClick={() => void runPingProbe()}
+                    >
+                      {probing ? 'Ping 检测中…' : '立即 Ping 检测'}
+                    </button>
                   </div>
-                  <div className="u2-field">
-                    <label>默认网关</label>
-                    <input className="u2-input mono" value={ipGw} onChange={(e) => setIpGw(e.target.value)} />
-                  </div>
-                  <div className="u2-field">
-                    <label>子网掩码</label>
-                    <input className="u2-input mono" value={ipMask} onChange={(e) => setIpMask(e.target.value)} />
-                  </div>
-                  <div className="u2-field">
-                    <label>DNS 服务器</label>
-                    <input className="u2-input mono" value={ipDns} onChange={(e) => setIpDns(e.target.value)} />
-                  </div>
-                </div>
-              )}
 
-              <div>
-                <button type="submit" className="u2-btn primary" disabled={u.blocked || !ready || u.pending}>
-                  应用 Wi-Fi 设置
-                </button>
-              </div>
-            </form>
+                  {/* Saved Wi-Fi Profiles List */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <strong style={{ fontSize: 13.5 }}>已保存的 Wi-Fi 列表（共 {wifiProfiles.length} 个）</strong>
+                      <span className="u2-hint">开机优先连接勾选「自动连接」的网络；点击「切换」立即切换。</span>
+                    </div>
+
+                    {legacyWifiFW && (
+                      <div className="u2-alert warn">
+                        <span>当前开发板固件版本尚不支持多 Wi-Fi 列表保存与 Ping 综合检测。</span>
+                        <button type="button" className="u2-btn sm primary" onClick={() => setTab('firmware')}>
+                          去一键升级内置固件 →
+                        </button>
+                      </div>
+                    )}
+
+                    {wifiProfiles.length === 0 ? (
+                      <div className="u2-empty">尚未保存 Wi-Fi 配置，请在下方扫描或输入网络信息后点击「连接并保存 Wi-Fi」。</div>
+                    ) : (
+                      <div className="u2-wifi-list">
+                        {wifiProfiles.map((p) => {
+                          const pSSID = String(p.ssid || '');
+                          const isCurrent = u.isFresh && wifiConnected(net) && String(net.ssid || '') === pSSID;
+                          const isTargeting = !isCurrent && targetSSID === pSSID;
+                          const liveAP = scanBySSID.get(pSSID);
+                          return (
+                            <div key={pSSID} className={`u2-wifi-card ${isCurrent ? 'active' : ''}`}>
+                              <div className="u2-port-card-info">
+                                <div className="u2-port-card-title">
+                                  <strong>{pSSID}</strong>
+                                  {isCurrent && (
+                                    <Badge tone={net.connected ? 'ok' : 'warn'} dot>
+                                      {net.connected ? '当前已连接' : '已关联 · 待外网确认'}
+                                    </Badge>
+                                  )}
+                                  {isTargeting && <Badge tone="warn">连接中…</Badge>}
+                                  <Badge tone="neutral">{p.has_password ? '已存密码' : '开放网络'}</Badge>
+                                  {liveAP && <Badge tone="neutral">{fmt(liveAP.rssi_dbm)} dBm</Badge>}
+                                </div>
+                              </div>
+                              <div className="u2-wifi-actions">
+                                <label className="u2-check-inline">
+                                  <input
+                                    type="checkbox"
+                                    checked={p.auto_connect !== false}
+                                    disabled={u.blocked || !ready || legacyWifiFW}
+                                    onChange={(e) => void toggleProfileAutoConnect(pSSID, e.target.checked)}
+                                  />
+                                  <span>自动连接</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  className={isCurrent ? 'u2-btn sm' : 'u2-btn primary sm'}
+                                  disabled={u.blocked || !ready || legacyWifiFW}
+                                  onClick={() => void switchToProfile(pSSID)}
+                                >
+                                  {isCurrent ? '重新连接' : '切换'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="u2-btn danger sm"
+                                  disabled={u.blocked || !ready || legacyWifiFW}
+                                  onClick={() => void deleteProfile(pSSID)}
+                                >
+                                  删除
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {scanned && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {scanList.map((n, i) => {
+                        const s = String(n.ssid || '');
+                        const isSaved = savedSet.has(s);
+                        const savedMatch = wifiProfiles.find((p) => String(p.ssid || '') === s);
+                        return (
+                          <button
+                            type="button"
+                            key={i}
+                            className="u2-btn sm"
+                            disabled={!s}
+                            onClick={() => {
+                              setSSID(s);
+                              if (savedMatch) {
+                                setPwMode('keep');
+                                setAutoConnect(savedMatch.auto_connect !== false);
+                              } else {
+                                setPwMode(n.auth === 'open' || n.authmode === 0 ? 'open' : 'replace');
+                                setAutoConnect(true);
+                              }
+                            }}
+                          >
+                            {s || '隐藏网络'} ({fmt(n.rssi_dbm)} dBm){isSaved ? ' · 已保存' : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <form onSubmit={(e) => void saveWiFi(e)} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div className="u2-form-grid">
+                      <div className="u2-field">
+                        <label>添加 / 连接新 Wi-Fi (SSID)</label>
+                        <input
+                          className="u2-input"
+                          placeholder="输入 Wi-Fi 名称或点击上方扫描结果"
+                          disabled={u.blocked || !ready}
+                          value={ssid}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSSID(val);
+                            const match = wifiProfiles.find((p) => String(p.ssid || '') === val);
+                            if (match) setPwMode('keep');
+                            else if (pwMode === 'keep') setPwMode('replace');
+                          }}
+                        />
+                      </div>
+                      <div className="u2-field">
+                        <label>密码策略</label>
+                        <select
+                          className="u2-select"
+                          disabled={u.blocked || !ready}
+                          value={pwMode}
+                          onChange={(e) => setPwMode(e.target.value as 'keep' | 'replace' | 'open')}
+                        >
+                          {editingSaved && <option value="keep">保持此 Wi-Fi 已保存密码</option>}
+                          <option value="replace">{editingSaved ? '更换新密码' : '输入 Wi-Fi 密码'}</option>
+                          <option value="open">开放网络（无密码）</option>
+                        </select>
+                      </div>
+                      {pwMode === 'replace' && (
+                        <div className="u2-field">
+                          <label>{editingSaved ? '新 Wi-Fi 密码' : 'Wi-Fi 密码'}</label>
+                          <input
+                            className="u2-input mono"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder="8–64 位 WPA/WPA2 密码"
+                            value={wifiPass}
+                            onChange={(e) => setWifiPass(e.target.value)}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <label className="u2-check-inline">
+                        <input
+                          type="checkbox"
+                          checked={autoConnect}
+                          disabled={u.blocked || !ready}
+                          onChange={(e) => setAutoConnect(e.target.checked)}
+                        />
+                        <span>自动连接此 Wi-Fi</span>
+                      </label>
+                      <button type="submit" className="u2-btn primary" disabled={u.blocked || !ready || !ssid.trim()}>
+                        连接并保存 Wi-Fi
+                      </button>
+                    </div>
+                  </form>
+
+                  <details className="u2-advanced">
+                    <summary>高级网络参数（DHCP / 静态 IPv4 / 主机名）</summary>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 10 }}>
+                      <div className="u2-form-grid">
+                        <div className="u2-field">
+                          <label>主机名 (Hostname)</label>
+                          <input className="u2-input mono" disabled={u.blocked || !ready || u.pending} value={hostname} onChange={(e) => setHostname(e.target.value)} />
+                        </div>
+                        <div className="u2-field" style={{ justifyContent: 'flex-end' }}>
+                          <ToggleSwitch label="自动获取 IP (DHCP)" checked={dhcp} disabled={u.blocked || !ready || u.pending} onChange={setDhcp} />
+                        </div>
+                      </div>
+                      {!dhcp && (
+                        <div className="u2-form-grid">
+                          <div className="u2-field">
+                            <label>静态 IP 地址</label>
+                            <input className="u2-input mono" value={ipAddr} onChange={(e) => setIpAddr(e.target.value)} />
+                          </div>
+                          <div className="u2-field">
+                            <label>默认网关</label>
+                            <input className="u2-input mono" value={ipGw} onChange={(e) => setIpGw(e.target.value)} />
+                          </div>
+                          <div className="u2-field">
+                            <label>子网掩码</label>
+                            <input className="u2-input mono" value={ipMask} onChange={(e) => setIpMask(e.target.value)} />
+                          </div>
+                          <div className="u2-field">
+                            <label>DNS 服务器</label>
+                            <input className="u2-input mono" value={ipDns} onChange={(e) => setIpDns(e.target.value)} />
+                          </div>
+                        </div>
+                      )}
+                      <div>
+                        <button type="button" className="u2-btn sm" disabled={u.blocked || !ready || u.pending} onClick={() => void saveAdvancedIP()}>
+                          保存高级 IP 参数
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                </>
+              );
+            })()}
           </section>
 
           {hasCellular && cellularCap.supported === true && (

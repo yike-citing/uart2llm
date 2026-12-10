@@ -37,6 +37,7 @@ describe('device authoritative confirmation deadline',()=>{
  const c={_receivedAt:baseTime,device:{pending:true,session:42,current_time_ms:10000,confirm_deadline_ms:40000}};
  it('counts down from response receipt without resetting on new host events',()=>{expect(countdown(c,snapshot(),baseTime)).toBe(30);expect(countdown(c,snapshot(1000),baseTime+1000)).toBe(29);expect(countdown(c,snapshot(20000),baseTime+20000)).toBe(10);});
  it('does not use old firmware sampled time to guess remaining seconds',()=>{expect(countdown({_receivedAt:baseTime,device:{pending:true,session:42,confirm_deadline_ms:40000}},snapshot(),baseTime)).toBeNull();});
+ it('avoids button flicker when config receipt timestamp is slightly ahead of 1s UI tick',()=>{expect(countdown({_receivedAt:baseTime+450,device:{pending:true,session:42,current_time_ms:10000,confirm_deadline_ms:40000}},snapshot(),baseTime)).toBe(30);});
  it('does not confirm across sessions or after telemetry becomes stale',()=>{expect(countdown({...c,device:{...c.device,session:9}},snapshot(),baseTime)).toBeNull();expect(countdown(c,snapshot(),baseTime+6000)).toBeNull();expect(countdown(c,snapshot(31000),baseTime+31000)).toBe(0);});
 });
 describe('rendered product boundaries',()=>{

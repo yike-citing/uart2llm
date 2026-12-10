@@ -1208,7 +1208,8 @@ textarea {
   margin-top: 2px;
   font-size: 13px;
   font-weight: 600;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
 }
 
 .u2-footer {
@@ -1615,4 +1616,74 @@ textarea {
 .u2-drawer .u2-table td {
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* Wi-Fi Reachability Ping Strip & Saved Profiles */
+.u2-ping-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.u2-ping-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+  font-size: 13px;
+}
+
+.u2-wifi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.u2-wifi-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.u2-wifi-card.active {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: var(--ok-soft);
+}
+
+.u2-wifi-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.u2-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.u2-check-inline input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }

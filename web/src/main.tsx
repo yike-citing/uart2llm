@@ -197,7 +197,24 @@ function App() {
 
   const acceptConfig = useCallback((v: unknown) => {
     const c = object(v);
-    setConfig({ ...c, _receivedAt: Date.now() });
+    const ts = Date.now();
+    setNow(ts);
+    setConfig((prev) => {
+      if (
+        prev?.device?.pending &&
+        c?.device?.pending &&
+        prev.device.session === c.device.session &&
+        prev.device.confirm_deadline_ms === c.device.confirm_deadline_ms &&
+        prev._receivedAt
+      ) {
+        return {
+          ...c,
+          device: { ...object(c.device), current_time_ms: prev.device.current_time_ms },
+          _receivedAt: prev._receivedAt,
+        };
+      }
+      return { ...c, _receivedAt: ts };
+    });
     return c;
   }, []);
 
@@ -693,7 +710,9 @@ function App() {
                       {pending
                         ? left === null
                           ? '正在同步剩余确认时间…'
-                          : `剩余约 ${left} 秒；若新网络或参数不可达将自动回滚原配置。`
+                          : configurationRequiresNetwork(deviceConfig) && !net.connected
+                            ? `剩余约 ${left} 秒；若新网络或参数不可达将自动回滚原配置（如确认当前参数无误仍可直接点击保存）。`
+                            : `剩余约 ${left} 秒；若新网络或参数不可达将自动回滚原配置。`
                         : '正在读取开发板状态，请勿重复提交。'}
                     </div>
                   </div>
@@ -701,7 +720,7 @@ function App() {
                     <button
                       type="button"
                       className="u2-btn sm"
-                      disabled={blocked || !isFresh}
+                      disabled={blocked}
                       onClick={() =>
                         void run(async () => {
                           await request('/config/rollback', 'POST');
@@ -715,7 +734,7 @@ function App() {
                     <button
                       type="button"
                       className="u2-btn primary sm"
-                      disabled={blocked || !pending || !isFresh || left === 0 || left === null || (configurationRequiresNetwork(deviceConfig) && !net.connected)}
+                      disabled={blocked || !pending || left === 0}
                       onClick={() =>
                         void run(async () => {
                           await request('/config/confirm', 'POST');

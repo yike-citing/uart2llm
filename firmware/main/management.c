@@ -210,6 +210,8 @@ static const char *state_keys[] = {"device_id",
 static bool ota_active;
 static int64_t ota_activity;
 static int64_t boot_at;
+static u2_wifi_profile_t wifi_profiles[U2_MAX_WIFI_PROFILES];
+static size_t wifi_profile_count;
 
 void u2_log(const char *event, const char *detail) {
     int64_t now = esp_timer_get_time();
@@ -460,6 +462,150 @@ static bool save_active(cJSON *o) {
     if (err == ESP_OK)
         err = nvs_commit(storage);
     return err == ESP_OK;
+}
+static void wifi_profiles_sync(void) {
+    cJSON *ssid_item = persisted ? cJSON_GetObjectItemCaseSensitive(persisted, "wifi.ssid") : NULL;
+    const char *pref = cJSON_IsString(ssid_item) ? ssid_item->valuestring : "";
+    u2_network_sync_wifi_profiles(wifi_profiles, wifi_profile_count, pref);
+}
+static bool wifi_profiles_save_nvs(void) {
+    cJSON *arr = cJSON_CreateArray();
+    if (!arr)
+        return false;
+    for (size_t i = 0; i < wifi_profile_count && i < U2_MAX_WIFI_PROFILES; i++) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "s", wifi_profiles[i].ssid);
+        cJSON_AddStringToObject(item, "p", wifi_profiles[i].password);
+        cJSON_AddBoolToObject(item, "a", wifi_profiles[i].auto_connect);
+        cJSON_AddItemToArray(arr, item);
+    }
+    char *json = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    if (!json)
+        return false;
+    esp_err_t err = nvs_set_str(storage, "wifi_list", json);
+    free(json);
+    if (err == ESP_OK)
+        err = nvs_commit(storage);
+    wifi_profiles_sync();
+    return err == ESP_OK;
+}
+static void wifi_profiles_load_nvs(void) {
+    wifi_profile_count = 0;
+    memset(wifi_profiles, 0, sizeof(wifi_profiles));
+    size_t len = 0;
+    bool loaded_nvs = false;
+    if (nvs_get_str(storage, "wifi_list", NULL, &len) == ESP_OK && len > 0 && len < 4096) {
+        char *buf = malloc(len);
+        if (buf && nvs_get_str(storage, "wifi_list", buf, &len) == ESP_OK) {
+            cJSON *arr = cJSON_Parse(buf);
+            if (cJSON_IsArray(arr)) {
+                loaded_nvs = true;
+                cJSON *item = NULL;
+                cJSON_ArrayForEach(item, arr) {
+                    if (wifi_profile_count >= U2_MAX_WIFI_PROFILES)
+                        break;
+                    cJSON *s = cJSON_GetObjectItemCaseSensitive(item, "s");
+                    cJSON *p = cJSON_GetObjectItemCaseSensitive(item, "p");
+                    cJSON *a = cJSON_GetObjectItemCaseSensitive(item, "a");
+                    if (cJSON_IsString(s) && s->valuestring[0] && strlen(s->valuestring) <= 32) {
+                        u2_wifi_profile_t *dst = &wifi_profiles[wifi_profile_count++];
+                        strlcpy(dst->ssid, s->valuestring, sizeof(dst->ssid));
+                        strlcpy(dst->password, cJSON_IsString(p) ? p->valuestring : "",
+                                sizeof(dst->password));
+                        dst->auto_connect = cJSON_IsBool(a) ? cJSON_IsTrue(a) : true;
+                    }
+                }
+            }
+            cJSON_Delete(arr);
+        }
+        free(buf);
+    }
+    cJSON *cur_ssid = persisted ? cJSON_GetObjectItemCaseSensitive(persisted, "wifi.ssid") : NULL;
+    cJSON *cur_pass = persisted ? cJSON_GetObjectItemCaseSensitive(persisted, "wifi.password") : NULL;
+    if (!loaded_nvs && cJSON_IsString(cur_ssid) && cur_ssid->valuestring[0]) {
+        strlcpy(wifi_profiles[0].ssid, cur_ssid->valuestring, sizeof(wifi_profiles[0].ssid));
+        strlcpy(wifi_profiles[0].password, cJSON_IsString(cur_pass) ? cur_pass->valuestring : "",
+                sizeof(wifi_profiles[0].password));
+        wifi_profiles[0].auto_connect = true;
+        wifi_profile_count = 1;
+        wifi_profiles_save_nvs();
+    } else {
+        wifi_profiles_sync();
+    }
+}
+static int wifi_profile_find(const char *ssid) {
+    if (!ssid || !ssid[0])
+        return -1;
+    for (size_t i = 0; i < wifi_profile_count; i++)
+        if (!strcmp(wifi_profiles[i].ssid, ssid))
+            return (int)i;
+    return -1;
+}
+static cJSON *probe_to_json(const u2_net_probe_t *probe) {
+    cJSON *o = cJSON_CreateObject();
+    const char *st = probe->state == 2 ? "online"
+                     : probe->state == 3 ? "offline"
+                     : probe->state == 1 ? "checking"
+                                         : "idle";
+    cJSON_AddStringToObject(o, "state", st);
+    cJSON_AddBoolToObject(o, "ok", probe->ok);
+    if (probe->baidu_ms >= -1)
+        cJSON_AddNumberToObject(o, "baidu_ms", probe->baidu_ms);
+    else
+        cJSON_AddNullToObject(o, "baidu_ms");
+    if (probe->ustc_ms >= -1)
+        cJSON_AddNumberToObject(o, "ustc_ms", probe->ustc_ms);
+    else
+        cJSON_AddNullToObject(o, "ustc_ms");
+    cJSON_AddNumberToObject(o, "checked_at_ms", (double)probe->checked_at_ms);
+    return o;
+}
+static cJSON *wifi_profiles_json(void) {
+    cJSON *net = u2_network_state();
+    cJSON *o = cJSON_CreateObject();
+    cJSON *ssid_item = cJSON_GetObjectItemCaseSensitive(net, "ssid");
+    cJSON *wifi_conn = cJSON_GetObjectItemCaseSensitive(net, "wifi_connected");
+    cJSON *wifi_ip = cJSON_GetObjectItemCaseSensitive(net, "wifi_ip_ready");
+    cJSON *conn = cJSON_GetObjectItemCaseSensitive(net, "connected");
+    if (cJSON_IsString(ssid_item))
+        cJSON_AddStringToObject(o, "active_ssid", ssid_item->valuestring);
+    else
+        cJSON_AddNullToObject(o, "active_ssid");
+    char target_ssid[33] = {0};
+    u2_network_active_ssid(target_ssid, sizeof(target_ssid));
+    cJSON_AddStringToObject(o, "target_ssid", target_ssid);
+    cJSON_AddBoolToObject(o, "wifi_connected", cJSON_IsTrue(wifi_conn));
+    cJSON_AddBoolToObject(o, "wifi_ip_ready", cJSON_IsTrue(wifi_ip));
+    cJSON_AddBoolToObject(o, "connected", cJSON_IsTrue(conn));
+    u2_net_probe_t probe;
+    u2_network_probe_snapshot(&probe);
+    cJSON_AddItemToObject(o, "probe", probe_to_json(&probe));
+    cJSON *list = cJSON_AddArrayToObject(o, "profiles");
+    for (size_t i = 0; i < wifi_profile_count; i++) {
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "ssid", wifi_profiles[i].ssid);
+        cJSON_AddBoolToObject(item, "auto_connect", wifi_profiles[i].auto_connect);
+        cJSON_AddBoolToObject(item, "has_password", wifi_profiles[i].password[0] != 0);
+        cJSON_AddItemToArray(list, item);
+    }
+    cJSON_Delete(net);
+    return o;
+}
+static const char *validate_wifi_creds(const char *ssid, const char *password) {
+    if (!ssid || !ssid[0] || strlen(ssid) > 32)
+        return "Wi-Fi SSID must be 1-32 bytes";
+    size_t plen = password ? strlen(password) : 0;
+    if (plen > 64 || (plen > 0 && plen < 8))
+        return "Wi-Fi password must be empty or 8-64 bytes";
+    if (plen == 64) {
+        for (size_t i = 0; i < 64; i++)
+            if (!((password[i] >= '0' && password[i] <= '9') ||
+                  (password[i] >= 'a' && password[i] <= 'f') ||
+                  (password[i] >= 'A' && password[i] <= 'F')))
+                return "64-byte Wi-Fi key must be hex";
+    }
+    return NULL;
 }
 static cJSON *capabilities(void) {
     cJSON *o = cJSON_CreateObject();
@@ -763,6 +909,11 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             *error = "Rollback or confirm current transaction first";
             return NULL;
         }
+        wifi_profile_count = 0;
+        memset(wifi_profiles, 0, sizeof(wifi_profiles));
+        nvs_erase_key(storage, "wifi_list");
+        nvs_commit(storage);
+        wifi_profiles_sync();
         cJSON_Delete(desired);
         desired = defaults();
         method = "config.apply";
@@ -954,16 +1105,178 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         u2_log("config.applied", "Awaiting confirmation for 30 seconds");
         return config_get();
     }
+    if (!strcmp(method, "wifi.profiles.list"))
+        return wifi_profiles_json();
+    if (!strcmp(method, "wifi.profiles.save")) {
+        cJSON *s = cJSON_GetObjectItemCaseSensitive(params, "ssid"),
+              *pm = cJSON_GetObjectItemCaseSensitive(params, "password_mode"),
+              *p = cJSON_GetObjectItemCaseSensitive(params, "password"),
+              *ac = cJSON_GetObjectItemCaseSensitive(params, "auto_connect"),
+              *cn = cJSON_GetObjectItemCaseSensitive(params, "connect_now");
+        if (!cJSON_IsString(s) || !s->valuestring[0] || strlen(s->valuestring) > 32) {
+            *error = "Wi-Fi SSID must be 1-32 bytes";
+            return NULL;
+        }
+        const char *ssid = s->valuestring;
+        const char *mode = cJSON_IsString(pm) ? pm->valuestring : "replace";
+        int idx = wifi_profile_find(ssid);
+        char next_pass[65] = {0};
+        if (!strcmp(mode, "keep")) {
+            if (idx < 0) {
+                *error = "Saved Wi-Fi profile not found for keep password mode";
+                return NULL;
+            }
+            strlcpy(next_pass, wifi_profiles[idx].password, sizeof(next_pass));
+        } else if (!strcmp(mode, "open")) {
+            next_pass[0] = 0;
+        } else if (!strcmp(mode, "replace")) {
+            const char *pw = cJSON_IsString(p) ? p->valuestring : "";
+            strlcpy(next_pass, pw, sizeof(next_pass));
+        } else {
+            *error = "Invalid password_mode";
+            return NULL;
+        }
+        *error = validate_wifi_creds(ssid, next_pass);
+        if (*error)
+            return NULL;
+        bool auto_conn = cJSON_IsBool(ac) ? cJSON_IsTrue(ac) : true;
+        bool connect_now = cJSON_IsBool(cn) ? cJSON_IsTrue(cn) : true;
+        if (idx < 0) {
+            if (wifi_profile_count >= U2_MAX_WIFI_PROFILES) {
+                *error = "Maximum 8 saved Wi-Fi profiles reached; delete one first";
+                return NULL;
+            }
+            idx = (int)wifi_profile_count++;
+            strlcpy(wifi_profiles[idx].ssid, ssid, sizeof(wifi_profiles[idx].ssid));
+        }
+        strlcpy(wifi_profiles[idx].password, next_pass, sizeof(wifi_profiles[idx].password));
+        wifi_profiles[idx].auto_connect = auto_conn;
+        if (!wifi_profiles_save_nvs()) {
+            *error = "Failed to save Wi-Fi profile to NVS";
+            return NULL;
+        }
+        if (connect_now) {
+            if (applied && !switch_at) {
+                applied = false;
+                confirm_deadline = 0;
+                nvs_erase_key(storage, "candidate");
+                nvs_commit(storage);
+            }
+            cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.ssid", cJSON_CreateString(ssid));
+            cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password",
+                                                   cJSON_CreateString(next_pass));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.ssid", cJSON_CreateString(ssid));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.password",
+                                                   cJSON_CreateString(next_pass));
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.ssid", cJSON_CreateString(ssid));
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.password",
+                                                   cJSON_CreateString(next_pass));
+            if (save_active(persisted))
+                revision++;
+            wifi_profiles_sync();
+            if (u2_network_switch_wifi(ssid, next_pass, true) != ESP_OK) {
+                *error = "Failed to initiate Wi-Fi connection";
+                return NULL;
+            }
+        }
+        sample_at = 0;
+        return wifi_profiles_json();
+    }
+    if (!strcmp(method, "wifi.profiles.switch")) {
+        cJSON *s = cJSON_GetObjectItemCaseSensitive(params, "ssid");
+        if (!cJSON_IsString(s) || !s->valuestring[0]) {
+            *error = "Wi-Fi SSID is required";
+            return NULL;
+        }
+        int idx = wifi_profile_find(s->valuestring);
+        if (idx < 0) {
+            *error = "Saved Wi-Fi profile not found";
+            return NULL;
+        }
+        if (applied && !switch_at) {
+            applied = false;
+            confirm_deadline = 0;
+            nvs_erase_key(storage, "candidate");
+            nvs_commit(storage);
+        }
+        const char *ssid = wifi_profiles[idx].ssid;
+        const char *pass = wifi_profiles[idx].password;
+        cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.ssid", cJSON_CreateString(ssid));
+        cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password", cJSON_CreateString(pass));
+        cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.ssid", cJSON_CreateString(ssid));
+        cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.password", cJSON_CreateString(pass));
+        cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.ssid", cJSON_CreateString(ssid));
+        cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.password", cJSON_CreateString(pass));
+        if (save_active(persisted))
+            revision++;
+        wifi_profiles_sync();
+        if (u2_network_switch_wifi(ssid, pass, true) != ESP_OK) {
+            *error = "Failed to switch Wi-Fi profile";
+            return NULL;
+        }
+        sample_at = 0;
+        return wifi_profiles_json();
+    }
+    if (!strcmp(method, "wifi.profiles.delete")) {
+        cJSON *s = cJSON_GetObjectItemCaseSensitive(params, "ssid");
+        if (!cJSON_IsString(s) || !s->valuestring[0]) {
+            *error = "Wi-Fi SSID is required";
+            return NULL;
+        }
+        int idx = wifi_profile_find(s->valuestring);
+        if (idx < 0) {
+            *error = "Saved Wi-Fi profile not found";
+            return NULL;
+        }
+        char deleted_ssid[33];
+        strlcpy(deleted_ssid, wifi_profiles[idx].ssid, sizeof(deleted_ssid));
+        for (size_t i = (size_t)idx; i + 1 < wifi_profile_count; i++)
+            wifi_profiles[i] = wifi_profiles[i + 1];
+        wifi_profile_count--;
+        memset(&wifi_profiles[wifi_profile_count], 0, sizeof(wifi_profiles[0]));
+        if (!wifi_profiles_save_nvs()) {
+            *error = "Failed to delete Wi-Fi profile from NVS";
+            return NULL;
+        }
+        char active_target[33] = {0};
+        u2_network_active_ssid(active_target, sizeof(active_target));
+        const char *cur_ssid = cJSON_GetObjectItemCaseSensitive(effective, "wifi.ssid")->valuestring;
+        if (!strcmp(deleted_ssid, active_target) || !strcmp(deleted_ssid, cur_ssid)) {
+            int fallback = -1;
+            for (size_t i = 0; i < wifi_profile_count; i++) {
+                if (wifi_profiles[i].auto_connect) {
+                    fallback = (int)i;
+                    break;
+                }
+            }
+            const char *next_s = fallback >= 0 ? wifi_profiles[fallback].ssid : "";
+            const char *next_p = fallback >= 0 ? wifi_profiles[fallback].password : "";
+            cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.ssid", cJSON_CreateString(next_s));
+            cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password", cJSON_CreateString(next_p));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.ssid", cJSON_CreateString(next_s));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.password", cJSON_CreateString(next_p));
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.ssid", cJSON_CreateString(next_s));
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.password", cJSON_CreateString(next_p));
+            if (save_active(persisted))
+                revision++;
+            wifi_profiles_sync();
+            if (fallback >= 0)
+                u2_network_switch_wifi(next_s, next_p, false);
+            else
+                u2_network_disconnect_wifi();
+        }
+        sample_at = 0;
+        return wifi_profiles_json();
+    }
+    if (!strcmp(method, "network.probe")) {
+        u2_net_probe_t probe;
+        u2_network_probe_now(true, &probe);
+        sample_at = 0;
+        return probe_to_json(&probe);
+    }
     if (!strcmp(method, "config.confirm")) {
         if (!applied || switch_at) {
             *error = "No applied transaction or UART switch not complete";
-            return NULL;
-        }
-        bool uplink_configured =
-            cJSON_GetObjectItemCaseSensitive(desired, "wifi.ssid")->valuestring[0] ||
-            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(desired, "cellular.enabled"));
-        if (uplink_configured && !u2_network_ready()) {
-            *error = "Selected uplink has not acquired an IP address and DNS server";
             return NULL;
         }
         if (!save_active(desired)) {
@@ -1042,6 +1355,12 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         }
         if (cJSON_IsString(a) && !strcmp(a->valuestring, "wifi_scan"))
             return u2_wifi_scan();
+        if (cJSON_IsString(a) && !strcmp(a->valuestring, "network_probe")) {
+            u2_net_probe_t probe;
+            u2_network_probe_now(true, &probe);
+            sample_at = 0;
+            return probe_to_json(&probe);
+        }
         if (!a || (cJSON_IsString(a) &&
                    (!strcmp(a->valuestring, "network") || !strcmp(a->valuestring, "health") ||
                     !strcmp(a->valuestring, "snapshot"))))
@@ -1705,6 +2024,27 @@ void u2_management_init(void) {
     nvs_commit(storage);
     desired = cJSON_Duplicate(persisted, true);
     effective = cJSON_Duplicate(persisted, true);
+    wifi_profiles_load_nvs();
+    {
+        const char *boot_ssid = cJSON_GetObjectItemCaseSensitive(effective, "wifi.ssid")->valuestring;
+        int boot_idx = wifi_profile_find(boot_ssid);
+        bool need_auto_pick = !boot_ssid[0] || (boot_idx >= 0 && !wifi_profiles[boot_idx].auto_connect);
+        if (need_auto_pick) {
+            int auto_idx = -1;
+            for (size_t i = 0; i < wifi_profile_count; i++) {
+                if (wifi_profiles[i].auto_connect) {
+                    auto_idx = (int)i;
+                    break;
+                }
+            }
+            const char *pick_s = auto_idx >= 0 ? wifi_profiles[auto_idx].ssid : "";
+            const char *pick_p = auto_idx >= 0 ? wifi_profiles[auto_idx].password : "";
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.ssid", cJSON_CreateString(pick_s));
+            cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.password", cJSON_CreateString(pick_p));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.ssid", cJSON_CreateString(pick_s));
+            cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.password", cJSON_CreateString(pick_p));
+        }
+    }
     cJSON_ReplaceItemInObject(effective, "uart.baud", cJSON_CreateNumber(115200));
     cJSON_ReplaceItemInObject(effective, "uart.flow_control", cJSON_CreateBool(false));
     u2_network_config(effective);

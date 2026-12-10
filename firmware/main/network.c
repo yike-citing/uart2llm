@@ -18,6 +18,10 @@
 #include "esp_heap_caps.h"
 #include "cellular.h"
 #include "lwip/dns.h"
+#include "lwip/icmp.h"
+#include "lwip/inet.h"
+#include "lwip/inet_chksum.h"
+#include "lwip/ip.h"
 
 typedef struct {
     uint32_t session, generation, network_epoch;
@@ -51,6 +55,30 @@ static atomic_int active_uplink;
 static atomic_int uplink_preference = U2_UPLINK_WIFI_FIRST;
 static u2_uplink_policy_state_t uplink_policy = {.active = U2_UPLINK_NONE,
                                                  .preferred_ready_since_ms = -1};
+enum {
+    U2_PROBE_IDLE = 0,
+    U2_PROBE_CHECKING = 1,
+    U2_PROBE_ONLINE = 2,
+    U2_PROBE_OFFLINE = 3
+};
+static TaskHandle_t net_probe_task_handle;
+static portMUX_TYPE probe_guard = portMUX_INITIALIZER_UNLOCKED;
+static u2_net_probe_t probe_status = {
+    .state = U2_PROBE_IDLE, .ok = false, .baidu_ms = -2, .ustc_ms = -2, .checked_at_ms = 0};
+static atomic_uint probe_epoch;
+static atomic_uint probe_fail_streak;
+static atomic_bool probe_trigger_immediate;
+static atomic_bool wifi_probe_failed;
+static atomic_bool cell_probe_failed;
+static SemaphoreHandle_t probe_done_sem;
+static SemaphoreHandle_t profile_guard;
+static u2_wifi_profile_t saved_profiles[U2_MAX_WIFI_PROFILES];
+static size_t saved_profile_count;
+static char preferred_profile_ssid[33];
+static char current_target_ssid[33];
+static char manual_override_ssid[33];
+static atomic_uint wifi_disconnect_streak;
+static atomic_bool roam_requested;
 typedef struct {
     esp_netif_ip_info_t ip;
     esp_netif_dns_info_t dns;
@@ -240,28 +268,86 @@ void u2_network_reset(void) {
         if (slots[i].guard)
             close_slot(i, false);
 }
+static void profile_get_flags(const char *ssid, bool *is_auto, bool *is_manual) {
+    *is_auto = true;
+    *is_manual = false;
+    if (!ssid || !ssid[0] || !profile_guard)
+        return;
+    xSemaphoreTake(profile_guard, portMAX_DELAY);
+    *is_manual = manual_override_ssid[0] && !strcmp(manual_override_ssid, ssid);
+    for (size_t i = 0; i < saved_profile_count; i++) {
+        if (!strcmp(saved_profiles[i].ssid, ssid)) {
+            *is_auto = saved_profiles[i].auto_connect;
+            break;
+        }
+    }
+    xSemaphoreGive(profile_guard);
+}
+static void probe_reset_and_wake(bool reset_history) {
+    taskENTER_CRITICAL(&probe_guard);
+    probe_status.state = U2_PROBE_CHECKING;
+    probe_status.ok = false;
+    if (reset_history) {
+        probe_status.baidu_ms = -2;
+        probe_status.ustc_ms = -2;
+        probe_status.checked_at_ms = 0;
+    }
+    taskEXIT_CRITICAL(&probe_guard);
+    atomic_fetch_add(&probe_epoch, 1);
+    atomic_store(&probe_fail_streak, 0);
+    atomic_store(&wifi_probe_failed, false);
+    atomic_store(&cell_probe_failed, false);
+    atomic_store(&probe_trigger_immediate, true);
+    if (net_probe_task_handle)
+        xTaskNotifyGive(net_probe_task_handle);
+}
+static bool probe_is_online(void) {
+    taskENTER_CRITICAL(&probe_guard);
+    bool ok = probe_status.ok;
+    taskEXIT_CRITICAL(&probe_guard);
+    return ok;
+}
 static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         if (atomic_load(&wifi_enabled))
             esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
         atomic_store(&wifi_associated, true);
+        atomic_store(&wifi_disconnect_streak, 0);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         atomic_store(&wifi_associated, false);
         atomic_store(&wifi_ip_ready, false);
         atomic_store(&disconnect_reason, ((wifi_event_sta_disconnected_t *)data)->reason);
         u2_log("wifi.disconnected", "Connection lost");
         if (atomic_load(&wifi_enabled)) {
-            atomic_fetch_add(&reconnects, 1);
-            esp_wifi_connect();
+            uint32_t streak = atomic_fetch_add(&wifi_disconnect_streak, 1) + 1;
+            char target[33] = {0};
+            if (profile_guard) {
+                xSemaphoreTake(profile_guard, portMAX_DELAY);
+                strlcpy(target, current_target_ssid, sizeof(target));
+                xSemaphoreGive(profile_guard);
+            }
+            bool is_auto = true, is_manual = false;
+            profile_get_flags(target, &is_auto, &is_manual);
+            if ((is_auto && streak <= 3) || (is_manual && streak <= 2)) {
+                atomic_fetch_add(&reconnects, 1);
+                esp_wifi_connect();
+            } else {
+                atomic_store(&roam_requested, true);
+                if (net_probe_task_handle)
+                    xTaskNotifyGive(net_probe_task_handle);
+            }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         atomic_store(&wifi_associated, true);
         atomic_store(&wifi_ip_ready, true);
         atomic_store(&disconnect_reason, 0);
-        u2_log("wifi.connected", "IPv4 address acquired");
+        atomic_store(&wifi_disconnect_streak, 0);
+        u2_log("wifi.connected", "IPv4 address acquired; pinging gateway/internet");
+        probe_reset_and_wake(true);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         atomic_store(&wifi_ip_ready, false);
+        probe_reset_and_wake(true);
     }
     uplink_event_t event = {.kind = UPLINK_EVENT_SOURCE};
     if (uplink_events)
@@ -288,12 +374,37 @@ static bool netif_snapshot(esp_netif_t *netif, route_fingerprint_t *snapshot) {
     *snapshot = (route_fingerprint_t){0};
     if (!netif)
         return false;
-    snapshot->valid = esp_netif_get_ip_info(netif, &snapshot->ip) == ESP_OK &&
-                      snapshot->ip.ip.addr != 0 &&
-                      esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &snapshot->dns) == ESP_OK &&
-                      snapshot->dns.ip.type == ESP_IPADDR_TYPE_V4 &&
-                      snapshot->dns.ip.u_addr.ip4.addr != 0;
-    return snapshot->valid;
+    if (esp_netif_get_ip_info(netif, &snapshot->ip) != ESP_OK || snapshot->ip.ip.addr == 0)
+        return false;
+    bool has_main = esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &snapshot->dns) == ESP_OK &&
+                    snapshot->dns.ip.type == ESP_IPADDR_TYPE_V4 &&
+                    snapshot->dns.ip.u_addr.ip4.addr != 0;
+    if (!has_main) {
+        esp_netif_dns_info_t backup = {0};
+        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_BACKUP, &backup) == ESP_OK &&
+            backup.ip.type == ESP_IPADDR_TYPE_V4 && backup.ip.u_addr.ip4.addr != 0) {
+            snapshot->dns = backup;
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &backup);
+        } else {
+            esp_netif_dns_info_t fallback = {.ip.type = ESP_IPADDR_TYPE_V4};
+            fallback.ip.u_addr.ip4.addr = esp_ip4addr_aton("223.5.5.5");
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &fallback);
+            snapshot->dns = fallback;
+            esp_netif_dns_info_t fallback2 = {.ip.type = ESP_IPADDR_TYPE_V4};
+            fallback2.ip.u_addr.ip4.addr = esp_ip4addr_aton("119.29.29.29");
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &fallback2);
+        }
+    } else {
+        esp_netif_dns_info_t backup = {0};
+        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_BACKUP, &backup) != ESP_OK ||
+            backup.ip.type != ESP_IPADDR_TYPE_V4 || backup.ip.u_addr.ip4.addr == 0) {
+            esp_netif_dns_info_t fallback = {.ip.type = ESP_IPADDR_TYPE_V4};
+            fallback.ip.u_addr.ip4.addr = esp_ip4addr_aton("223.5.5.5");
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_BACKUP, &fallback);
+        }
+    }
+    snapshot->valid = true;
+    return true;
 }
 static bool netif_usable(esp_netif_t *netif) {
     route_fingerprint_t snapshot;
@@ -350,6 +461,8 @@ static esp_netif_t *uplink_netif(u2_uplink_t uplink) {
 static void uplink_task(void *unused) {
     uplink_event_t event;
     bool configuration_pending = false;
+    u2_uplink_t routed_uplink = U2_UPLINK_NONE;
+    route_fingerprint_t routed_route = {0};
     for (;;) {
         event = (uplink_event_t){0};
         xQueueReceive(uplink_events, &event, pdMS_TO_TICKS(500));
@@ -361,24 +474,38 @@ static void uplink_task(void *unused) {
         } else if (event.kind == UPLINK_EVENT_CONFIG_DONE) {
             configuration_pending = false;
         }
-        bool wifi_ready = atomic_load(&wifi_ip_ready) && netif_usable(sta);
+        bool wifi_has_ip = atomic_load(&wifi_ip_ready) && netif_usable(sta);
         esp_netif_t *cell_netif = u2_cellular_netif();
-        bool cellular_ready = u2_cellular_ip_ready() && netif_usable(cell_netif);
+        bool cell_has_ip = u2_cellular_ip_ready() && netif_usable(cell_netif);
+        bool wifi_ready = wifi_has_ip && !(cell_has_ip && atomic_load(&wifi_probe_failed));
+        bool cellular_ready = cell_has_ip && !(wifi_has_ip && atomic_load(&cell_probe_failed));
         u2_uplink_t selected = configuration_pending
                                    ? U2_UPLINK_NONE
                                    : u2_uplink_select(&uplink_policy,
                                                       atomic_load(&uplink_preference), wifi_ready,
                                                       cellular_ready, esp_timer_get_time() / 1000,
                                                       15000);
-        u2_uplink_t active = atomic_load(&active_uplink);
         route_fingerprint_t selected_route = {0};
         bool selected_usable = selected != U2_UPLINK_NONE &&
                                netif_snapshot(uplink_netif(selected), &selected_route);
-        route_fingerprint_t previous_route = active_route_snapshot();
-        bool address_changed = selected == active && selected_usable &&
-                               !route_equal(&selected_route, &previous_route);
-        if (!u2_uplink_requires_epoch(active, selected, address_changed, force_reset)) {
-            publish_connected(selected != U2_UPLINK_NONE && selected_usable);
+        bool address_changed = selected == routed_uplink && selected_usable &&
+                               !route_equal(&selected_route, &routed_route);
+        if (!u2_uplink_requires_epoch(routed_uplink, selected, address_changed, force_reset)) {
+            bool reachable = selected != U2_UPLINK_NONE && selected_usable && probe_is_online();
+            if (reachable) {
+                if (!atomic_load(&connected) || atomic_load(&active_uplink) != selected) {
+                    publish_network_state(true, selected, &selected_route, false);
+                    u2_log("network.uplink", selected == U2_UPLINK_WIFI
+                                                  ? "Wi-Fi verified online via ping"
+                                                  : "Cellular verified online via ping");
+                }
+            } else if (atomic_load(&connected)) {
+                publish_network_state(false, U2_UPLINK_NONE, NULL, true);
+                u2_network_reset();
+                u2_log("network.uplink", "Uplink lost external reachability");
+            } else {
+                publish_connected(false);
+            }
             if (event.notify)
                 xTaskNotifyGive(event.notify);
             continue;
@@ -387,16 +514,19 @@ static void uplink_task(void *unused) {
         // Make every stream observe the route loss before selecting new DNS.
         publish_network_state(false, U2_UPLINK_NONE, NULL, true);
         u2_network_reset();
+        routed_uplink = U2_UPLINK_NONE;
+        routed_route = (route_fingerprint_t){0};
         esp_netif_t *selected_netif = uplink_netif(selected);
         if (selected != U2_UPLINK_NONE && selected_netif &&
             esp_netif_set_default_netif(selected_netif) == ESP_OK &&
             esp_netif_tcpip_exec(clear_dns_cache, NULL) == ESP_OK &&
             netif_snapshot(selected_netif, &selected_route)) {
-            publish_network_state(true, selected, &selected_route, false);
-            u2_log("network.uplink", selected == U2_UPLINK_WIFI ? "Wi-Fi selected"
-                                                                  : "Cellular selected");
+            routed_uplink = selected;
+            routed_route = selected_route;
+            probe_reset_and_wake(true);
         } else if (selected == U2_UPLINK_NONE) {
             esp_netif_tcpip_exec(clear_dns_cache, NULL);
+            probe_reset_and_wake(true);
             u2_log("network.uplink", "No usable uplink");
         }
         if (event.notify)
@@ -448,13 +578,22 @@ esp_err_t u2_network_config(cJSON *cfg) {
     if (result != ESP_OK)
         goto done;
     wifi_config_t wifi = {0};
-    memcpy(wifi.sta.ssid, strval(cfg, "wifi.ssid"), strlen(strval(cfg, "wifi.ssid")));
-    memcpy(wifi.sta.password, strval(cfg, "wifi.password"), strlen(strval(cfg, "wifi.password")));
+    const char *cfg_ssid = strval(cfg, "wifi.ssid");
+    const char *cfg_pass = strval(cfg, "wifi.password");
+    strlcpy((char *)wifi.sta.ssid, cfg_ssid, sizeof(wifi.sta.ssid));
+    strlcpy((char *)wifi.sta.password, cfg_pass, sizeof(wifi.sta.password));
     wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
     wifi.sta.pmf_cfg.capable = true;
     result = esp_wifi_set_config(WIFI_IF_STA, &wifi);
     if (result != ESP_OK)
         goto done;
+    if (profile_guard) {
+        xSemaphoreTake(profile_guard, portMAX_DELAY);
+        strlcpy(current_target_ssid, cfg_ssid, sizeof(current_target_ssid));
+        xSemaphoreGive(profile_guard);
+    }
+    atomic_store(&wifi_disconnect_streak, 0);
+    atomic_store(&roam_requested, false);
     const char *hostname = strval(cfg, "wifi.hostname");
     result = esp_netif_set_hostname(sta, hostname);
     if (result != ESP_OK)
@@ -746,6 +885,351 @@ static void outgoing_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
+static bool select_best_auto_profile(u2_wifi_profile_t *out) {
+    u2_wifi_profile_t candidates[U2_MAX_WIFI_PROFILES];
+    size_t candidate_count = 0;
+    char preferred[33] = {0};
+    char last_target[33] = {0};
+    if (!profile_guard)
+        return false;
+    xSemaphoreTake(profile_guard, portMAX_DELAY);
+    strlcpy(preferred, preferred_profile_ssid, sizeof(preferred));
+    strlcpy(last_target, current_target_ssid, sizeof(last_target));
+    for (size_t i = 0; i < saved_profile_count && candidate_count < U2_MAX_WIFI_PROFILES; i++) {
+        if (saved_profiles[i].auto_connect && saved_profiles[i].ssid[0])
+            candidates[candidate_count++] = saved_profiles[i];
+    }
+    xSemaphoreGive(profile_guard);
+    if (!candidate_count)
+        return false;
+    if (candidate_count == 1) {
+        *out = candidates[0];
+        return true;
+    }
+
+    int best_idx = -1;
+    int best_rssi = -1000;
+    int pref_idx = -1;
+    wifi_scan_config_t scan_cfg = {.show_hidden = false};
+    if (!atomic_load(&wifi_associated) && esp_wifi_scan_start(&scan_cfg, true) == ESP_OK) {
+        wifi_ap_record_t *recs = calloc(16, sizeof(*recs));
+        if (recs) {
+            uint16_t count = 16;
+            if (esp_wifi_scan_get_ap_records(&count, recs) == ESP_OK) {
+                for (size_t i = 0; i < candidate_count; i++) {
+                    for (uint16_t j = 0; j < count; j++) {
+                        if (!strcmp(candidates[i].ssid, (const char *)recs[j].ssid)) {
+                            if (preferred[0] && !strcmp(candidates[i].ssid, preferred) &&
+                                recs[j].rssi >= -85)
+                                pref_idx = (int)i;
+                            if (recs[j].rssi > best_rssi) {
+                                best_rssi = recs[j].rssi;
+                                best_idx = (int)i;
+                            }
+                        }
+                    }
+                }
+            }
+            free(recs);
+        }
+    }
+    if (pref_idx >= 0) {
+        *out = candidates[pref_idx];
+        return true;
+    }
+    if (best_idx >= 0) {
+        *out = candidates[best_idx];
+        return true;
+    }
+    for (size_t i = 0; i < candidate_count; i++) {
+        if (!strcmp(candidates[i].ssid, last_target)) {
+            *out = candidates[(i + 1) % candidate_count];
+            return true;
+        }
+    }
+    *out = candidates[0];
+    return true;
+}
+
+static int icmp_ping_once(const char *host, int timeout_ms) {
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res)
+        return -1;
+    struct sockaddr_in dst = {0};
+    memcpy(&dst, res->ai_addr, sizeof(dst));
+    freeaddrinfo(res);
+
+    int sock = socket(AF_INET, SOCK_RAW, IP_PROTO_ICMP);
+    if (sock < 0)
+        return -1;
+
+    static atomic_ushort icmp_seq_gen;
+    uint16_t pid = htons(0x5532);
+    int rtt_result = -1;
+    for (int attempt = 0; attempt < 2 && rtt_result < 0; attempt++) {
+        uint16_t seq = htons((uint16_t)(atomic_fetch_add(&icmp_seq_gen, 1) + 1));
+        struct {
+            struct icmp_echo_hdr hdr;
+            uint8_t payload[24];
+        } pkt = {0};
+        ICMPH_TYPE_SET(&pkt.hdr, ICMP_ECHO);
+        ICMPH_CODE_SET(&pkt.hdr, 0);
+        pkt.hdr.id = pid;
+        pkt.hdr.seqno = seq;
+        for (size_t k = 0; k < sizeof(pkt.payload); k++)
+            pkt.payload[k] = (uint8_t)('a' + k);
+        pkt.hdr.chksum = inet_chksum(&pkt, sizeof(pkt));
+
+        int64_t t0 = esp_timer_get_time();
+        if (sendto(sock, &pkt, sizeof(pkt), 0, (struct sockaddr *)&dst, sizeof(dst)) !=
+            (ssize_t)sizeof(pkt))
+            continue;
+
+        int64_t deadline = t0 + (int64_t)timeout_ms * 1000;
+        for (;;) {
+            int64_t rem_us = deadline - esp_timer_get_time();
+            if (rem_us <= 0)
+                break;
+            struct timeval tv = {.tv_sec = rem_us / 1000000, .tv_usec = rem_us % 1000000};
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            uint8_t rx[96];
+            struct sockaddr_in from = {0};
+            socklen_t from_len = sizeof(from);
+            int n = recvfrom(sock, rx, sizeof(rx), 0, (struct sockaddr *)&from, &from_len);
+            if (n < 0)
+                break;
+            if (n >= (int)(sizeof(struct ip_hdr) + sizeof(struct icmp_echo_hdr))) {
+                struct ip_hdr *ip = (struct ip_hdr *)rx;
+                size_t ip_len = IPH_HL_BYTES(ip);
+                if (ip_len >= sizeof(struct ip_hdr) &&
+                    n >= (int)(ip_len + sizeof(struct icmp_echo_hdr))) {
+                    struct icmp_echo_hdr *echo = (struct icmp_echo_hdr *)(rx + ip_len);
+                    if (ICMPH_TYPE(echo) == ICMP_ER && echo->id == pid && echo->seqno == seq &&
+                        from.sin_addr.s_addr == dst.sin_addr.s_addr) {
+                        int elapsed = (int)((esp_timer_get_time() - t0) / 1000);
+                        rtt_result = elapsed < 1 ? 1 : elapsed;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    close(sock);
+    return rtt_result;
+}
+
+static void probe_run_cycle(void) {
+    uint32_t start_epoch = atomic_load(&probe_epoch);
+    bool ip_ready = (atomic_load(&wifi_ip_ready) && netif_usable(sta)) ||
+                    (u2_cellular_ip_ready() && netif_usable(u2_cellular_netif()));
+    if (!ip_ready) {
+        taskENTER_CRITICAL(&probe_guard);
+        probe_status.state = U2_PROBE_IDLE;
+        probe_status.ok = false;
+        probe_status.baidu_ms = -2;
+        probe_status.ustc_ms = -2;
+        taskEXIT_CRITICAL(&probe_guard);
+        return;
+    }
+
+    int baidu_ms = icmp_ping_once("www.baidu.com", 1500);
+    if (atomic_load(&probe_epoch) != start_epoch)
+        return;
+    if (baidu_ms >= 0) {
+        taskENTER_CRITICAL(&probe_guard);
+        probe_status.state = U2_PROBE_ONLINE;
+        probe_status.ok = true;
+        probe_status.baidu_ms = baidu_ms;
+        probe_status.checked_at_ms = esp_timer_get_time() / 1000;
+        taskEXIT_CRITICAL(&probe_guard);
+        atomic_store(&probe_fail_streak, 0);
+        if (uplink_events) {
+            uplink_event_t ev = {.kind = UPLINK_EVENT_SOURCE};
+            xQueueSend(uplink_events, &ev, 0);
+        }
+    }
+
+    int ustc_ms = icmp_ping_once("test.ustc.edu.cn", 1500);
+    if (atomic_load(&probe_epoch) != start_epoch)
+        return;
+    bool cycle_ok = (baidu_ms >= 0) || (ustc_ms >= 0);
+
+    bool prev_ok = probe_is_online();
+    bool next_ok = prev_ok;
+    int next_state = prev_ok ? U2_PROBE_ONLINE : U2_PROBE_OFFLINE;
+    if (cycle_ok) {
+        atomic_store(&probe_fail_streak, 0);
+        next_ok = true;
+        next_state = U2_PROBE_ONLINE;
+        atomic_store(&wifi_probe_failed, false);
+        atomic_store(&cell_probe_failed, false);
+    } else {
+        uint32_t fails = atomic_fetch_add(&probe_fail_streak, 1) + 1;
+        if (!prev_ok || fails >= 2) {
+            next_ok = false;
+            next_state = U2_PROBE_OFFLINE;
+            u2_uplink_t active = atomic_load(&active_uplink);
+            if (active == U2_UPLINK_WIFI ||
+                (active == U2_UPLINK_NONE && atomic_load(&wifi_ip_ready)))
+                atomic_store(&wifi_probe_failed, true);
+            else if (active == U2_UPLINK_CELLULAR ||
+                     (active == U2_UPLINK_NONE && u2_cellular_ip_ready()))
+                atomic_store(&cell_probe_failed, true);
+        }
+    }
+
+    taskENTER_CRITICAL(&probe_guard);
+    probe_status.state = next_state;
+    probe_status.ok = next_ok;
+    probe_status.baidu_ms = baidu_ms;
+    probe_status.ustc_ms = ustc_ms;
+    probe_status.checked_at_ms = esp_timer_get_time() / 1000;
+    taskEXIT_CRITICAL(&probe_guard);
+
+    if (uplink_events) {
+        uplink_event_t ev = {.kind = UPLINK_EVENT_SOURCE};
+        xQueueSend(uplink_events, &ev, 0);
+    }
+}
+
+static void net_probe_task(void *unused) {
+    int64_t next_roam_at_us = 0;
+    for (;;) {
+        bool ip_ready = (atomic_load(&wifi_ip_ready) && netif_usable(sta)) ||
+                        (u2_cellular_ip_ready() && netif_usable(u2_cellular_netif()));
+        uint32_t wait_ms = !ip_ready ? 2000 : probe_is_online() ? 20000 : 5000;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms));
+
+        if (atomic_exchange(&roam_requested, false) ||
+            (atomic_load(&wifi_enabled) && !atomic_load(&wifi_associated) &&
+             esp_timer_get_time() >= next_roam_at_us)) {
+            u2_wifi_profile_t next_prof = {0};
+            if (select_best_auto_profile(&next_prof)) {
+                char cur[33] = {0};
+                if (profile_guard) {
+                    xSemaphoreTake(profile_guard, portMAX_DELAY);
+                    strlcpy(cur, current_target_ssid, sizeof(cur));
+                    xSemaphoreGive(profile_guard);
+                }
+                if (strcmp(cur, next_prof.ssid) != 0) {
+                    u2_log("wifi.roam", next_prof.ssid);
+                    u2_network_switch_wifi(next_prof.ssid, next_prof.password, false);
+                } else if (!atomic_load(&wifi_associated)) {
+                    esp_wifi_connect();
+                }
+                next_roam_at_us = esp_timer_get_time() + 15000000LL;
+            } else {
+                atomic_store(&wifi_enabled, false);
+                if (profile_guard) {
+                    xSemaphoreTake(profile_guard, portMAX_DELAY);
+                    current_target_ssid[0] = 0;
+                    manual_override_ssid[0] = 0;
+                    xSemaphoreGive(profile_guard);
+                }
+            }
+        }
+
+        ip_ready = (atomic_load(&wifi_ip_ready) && netif_usable(sta)) ||
+                   (u2_cellular_ip_ready() && netif_usable(u2_cellular_netif()));
+        if (ip_ready || atomic_exchange(&probe_trigger_immediate, false)) {
+            probe_run_cycle();
+            if (probe_done_sem)
+                xSemaphoreGive(probe_done_sem);
+        }
+    }
+}
+
+void u2_network_sync_wifi_profiles(const u2_wifi_profile_t *profiles, size_t count,
+                                   const char *preferred_ssid) {
+    if (!profile_guard)
+        return;
+    xSemaphoreTake(profile_guard, portMAX_DELAY);
+    if (count > U2_MAX_WIFI_PROFILES)
+        count = U2_MAX_WIFI_PROFILES;
+    saved_profile_count = count;
+    for (size_t i = 0; i < count; i++)
+        saved_profiles[i] = profiles[i];
+    strlcpy(preferred_profile_ssid, preferred_ssid ? preferred_ssid : "",
+            sizeof(preferred_profile_ssid));
+    xSemaphoreGive(profile_guard);
+}
+
+esp_err_t u2_network_switch_wifi(const char *ssid, const char *password, bool manual_override) {
+    if (!ssid || !ssid[0])
+        return ESP_ERR_INVALID_ARG;
+    esp_wifi_disconnect();
+    wifi_config_t wifi = {0};
+    strlcpy((char *)wifi.sta.ssid, ssid, sizeof(wifi.sta.ssid));
+    if (password && password[0])
+        strlcpy((char *)wifi.sta.password, password, sizeof(wifi.sta.password));
+    wifi.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    wifi.sta.pmf_cfg.capable = true;
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wifi);
+    if (err != ESP_OK)
+        return err;
+    if (profile_guard) {
+        xSemaphoreTake(profile_guard, portMAX_DELAY);
+        strlcpy(current_target_ssid, ssid, sizeof(current_target_ssid));
+        if (manual_override)
+            strlcpy(manual_override_ssid, ssid, sizeof(manual_override_ssid));
+        else
+            manual_override_ssid[0] = 0;
+        xSemaphoreGive(profile_guard);
+    }
+    atomic_store(&wifi_disconnect_streak, 0);
+    atomic_store(&roam_requested, false);
+    atomic_store(&wifi_ip_ready, false);
+    atomic_store(&wifi_associated, false);
+    probe_reset_and_wake(true);
+    atomic_store(&wifi_enabled, true);
+    esp_netif_dhcpc_start(sta);
+    u2_log("wifi.switch", ssid);
+    return esp_wifi_connect();
+}
+
+esp_err_t u2_network_disconnect_wifi(void) {
+    atomic_store(&wifi_enabled, false);
+    if (profile_guard) {
+        xSemaphoreTake(profile_guard, portMAX_DELAY);
+        current_target_ssid[0] = 0;
+        manual_override_ssid[0] = 0;
+        xSemaphoreGive(profile_guard);
+    }
+    esp_err_t err = esp_wifi_disconnect();
+    return err == ESP_ERR_WIFI_NOT_STARTED ? ESP_OK : err;
+}
+
+void u2_network_probe_snapshot(u2_net_probe_t *out) {
+    if (!out)
+        return;
+    taskENTER_CRITICAL(&probe_guard);
+    *out = probe_status;
+    taskEXIT_CRITICAL(&probe_guard);
+}
+
+void u2_network_probe_now(bool wait, u2_net_probe_t *out) {
+    if (wait && probe_done_sem) {
+        while (xSemaphoreTake(probe_done_sem, 0) == pdTRUE)
+            ;
+    }
+    probe_reset_and_wake(false);
+    if (wait && probe_done_sem)
+        xSemaphoreTake(probe_done_sem, pdMS_TO_TICKS(7000));
+    u2_network_probe_snapshot(out);
+}
+
+void u2_network_active_ssid(char *out, size_t out_len) {
+    if (!out || !out_len)
+        return;
+    out[0] = 0;
+    if (profile_guard) {
+        xSemaphoreTake(profile_guard, portMAX_DELAY);
+        strlcpy(out, current_target_ssid, out_len);
+        xSemaphoreGive(profile_guard);
+    }
+}
+
 cJSON *u2_network_state(void) {
     cJSON *o = cJSON_CreateObject();
     network_state_snapshot_t network = network_state_snapshot();
@@ -781,6 +1265,12 @@ cJSON *u2_network_state(void) {
     cJSON_AddNumberToObject(o, "power_save_error", power_save_error);
     char str[32];
     route_fingerprint_t route = network.route;
+    if (!route.valid) {
+        if (atomic_load(&wifi_ip_ready))
+            netif_snapshot(sta, &route);
+        else if (u2_cellular_ip_ready())
+            netif_snapshot(u2_cellular_netif(), &route);
+    }
     if (route.valid) {
         snprintf(str, sizeof(str), IPSTR, IP2STR(&route.ip.ip));
         cJSON_AddStringToObject(o, "address", str);
@@ -791,6 +1281,16 @@ cJSON *u2_network_state(void) {
         snprintf(str, sizeof(str), IPSTR, IP2STR(&route.dns.ip.u_addr.ip4));
         cJSON_AddStringToObject(o, "dns", str);
     }
+    u2_net_probe_t probe;
+    u2_network_probe_snapshot(&probe);
+    if (probe.baidu_ms >= -1)
+        cJSON_AddNumberToObject(o, "baidu_ms", probe.baidu_ms);
+    else
+        cJSON_AddNullToObject(o, "baidu_ms");
+    if (probe.ustc_ms >= -1)
+        cJSON_AddNumberToObject(o, "ustc_ms", probe.ustc_ms);
+    else
+        cJSON_AddNullToObject(o, "ustc_ms");
     cJSON_AddItemToObject(o, "cellular", u2_cellular_state(true));
     cJSON *a = cJSON_AddArrayToObject(o, "connections");
     for (int i = 0; i < U2_DATA_CHANNELS; i++) {
@@ -865,7 +1365,9 @@ void u2_network_init(void) {
                                          NULL, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
     }
     uplink_events = xQueueCreate(8, sizeof(uplink_event_t));
-    configASSERT(uplink_events);
+    profile_guard = xSemaphoreCreateMutex();
+    probe_done_sem = xSemaphoreCreateBinary();
+    configASSERT(uplink_events && profile_guard && probe_done_sem);
     u2_cellular_init();
     sta = esp_netif_create_default_wifi_sta();
     configASSERT(sta);
@@ -882,6 +1384,9 @@ void u2_network_init(void) {
     if (power_save_error != ESP_OK)
         u2_log("wifi.power_save_error", "Unable to disable Wi-Fi modem sleep");
     configASSERT(xTaskCreate(uplink_task, "uplink-manager", 6144, NULL, 5, NULL) == pdPASS);
+    configASSERT(xTaskCreateWithCaps(net_probe_task, "net-probe", 6144, NULL, 3,
+                                     &net_probe_task_handle,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS);
 }
 cJSON *u2_wifi_scan(void) {
     wifi_scan_config_t config = {.show_hidden = true};

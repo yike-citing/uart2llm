@@ -434,7 +434,11 @@ export function V2Dashboard({
             <Badge tone={net.connected ? 'ok' : 'warn'}>{multiTarget ? '32 目标白名单' : '单目标'}</Badge>
           </div>
           <div className="u2-topo-value">
-            {u.isFresh && net.connected ? `${activeUplinkLabel(net)} · ${net.address || 'IP 就绪'}` : '等待开发板上行网络'}
+            {u.isFresh && net.connected
+              ? `${activeUplinkLabel(net)} · ${net.address || 'IP 就绪'}`
+              : u.isFresh && wifiConnected(net) && net.wifi_ip_ready
+                ? `已获 IP (${net.address || ''}) · 校验外网中`
+                : '等待开发板上行网络'}
           </div>
           <div className="u2-topo-sub">
             {u.isFresh && wifiConnected(net) ? `${net.ssid || 'Wi-Fi'} (${fmt(net.rssi_dbm)} dBm)` : `固件 ${capDev.firmware || '—'}`}

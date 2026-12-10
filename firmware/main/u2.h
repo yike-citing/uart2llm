@@ -72,6 +72,26 @@ void u2_network_abort(uint8_t channel, uint32_t session, uint32_t open_sequence)
 esp_err_t u2_target_set(const char *host, int port);
 esp_err_t u2_targets_set(cJSON *targets);
 cJSON *u2_wifi_scan(void);
+#define U2_MAX_WIFI_PROFILES 8
+typedef struct {
+    char ssid[33];
+    char password[65];
+    bool auto_connect;
+} u2_wifi_profile_t;
+typedef struct {
+    int state;
+    bool ok;
+    int baidu_ms;
+    int ustc_ms;
+    int64_t checked_at_ms;
+} u2_net_probe_t;
+void u2_network_sync_wifi_profiles(const u2_wifi_profile_t *profiles, size_t count,
+                                   const char *preferred_ssid);
+esp_err_t u2_network_switch_wifi(const char *ssid, const char *password, bool manual_override);
+esp_err_t u2_network_disconnect_wifi(void);
+void u2_network_probe_now(bool wait, u2_net_probe_t *out);
+void u2_network_probe_snapshot(u2_net_probe_t *out);
+void u2_network_active_ssid(char *out, size_t out_len);
 void u2_management_init(void);
 void u2_management_task(void *arg);
 void u2_log(const char *event, const char *detail);
