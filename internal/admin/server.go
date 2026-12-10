@@ -983,6 +983,7 @@ func (s *Server) candidatePresetDirs(id string) []string {
 	if id == "usb" {
 		rels = []string{
 			filepath.Join("firmware", "build-usb"),
+			filepath.Join("firmware", "usb-validation"),
 			filepath.Join("firmware", "usb"),
 		}
 	} else {
