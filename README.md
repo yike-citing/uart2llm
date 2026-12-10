@@ -84,3 +84,9 @@ flowchart LR
 | [源码编译与自动化测试](docs/BUILDING.md) | Web 前端、Windows Go 单文件程序及 ESP-IDF v6.0.1 固件构建测试 |
 | [开发计划与版本路线图](docs/PRD_AND_ROADMAP.md) · [工程审查报告](docs/PRODUCT_ENGINEERING_REVIEW.md) | Phase P0–P2 工作包、架构合规红线与演进验收标准 |
 | [安全策略](SECURITY.md) · [贡献指南](CONTRIBUTING.md) · [MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY.md) | 安全边界、开发规范与开源协议 |
+
+---
+
+## 友情链接
+
+- [LINUX DO](https://linux.do/)
