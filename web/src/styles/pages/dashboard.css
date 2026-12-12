@@ -1,0 +1,139 @@
+/* Page styles: dashboard (概览) */
+
+.u2-setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+
+.u2-setup-step {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  padding: var(--sp-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  min-width: 0;
+}
+
+.u2-setup-step.current {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.u2-setup-step.done {
+  opacity: 0.85;
+}
+
+.u2-setup-index {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  border: 1.5px solid var(--border-strong);
+  color: var(--text-secondary);
+  background: var(--bg-card);
+}
+
+.u2-setup-step.current .u2-setup-index {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.u2-setup-step.done .u2-setup-index {
+  background: var(--ok-soft);
+  border-color: transparent;
+  color: var(--ok);
+}
+
+.u2-dash-port-kind {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  opacity: 0.75;
+}
+
+/* Ready state: compact full-width link path */
+.u2-linkpath-card {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.u2-linkpath {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.u2-linkpath-node {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+
+.u2-linkpath-node:hover {
+  border-color: var(--accent-line);
+  background: var(--bg-hover);
+}
+
+.u2-linkpath-node strong {
+  font-size: var(--fs-sm);
+}
+
+.u2-linkpath-detail {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  display: block;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.u2-linkpath-sep {
+  align-self: center;
+  width: 12px;
+  height: 2px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent-line), var(--accent));
+}
+
+.u2-dash-empty {
+  padding: 0 var(--sp-5) var(--sp-5);
+}
+
+@media (max-width: 1100px) {
+  .u2-setup-steps {
+    grid-template-columns: 1fr;
+  }
+  .u2-linkpath {
+    flex-wrap: wrap;
+  }
+  .u2-linkpath-sep {
+    display: none;
+  }
+  .u2-linkpath-node {
+    flex: 1 1 160px;
+  }
+}

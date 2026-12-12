@@ -1,0 +1,86 @@
+/* Page styles: observability (用量与日志) */
+
+.u2-obs-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.u2-obs-filter {
+  width: auto;
+  max-width: 180px;
+}
+
+.u2-obs-pad {
+  padding: 0 var(--sp-5) var(--sp-4);
+}
+
+.u2-card.flush > .u2-card-foot {
+  padding: var(--sp-3) var(--sp-5);
+}
+
+.u2-obs-table {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.u2-obs-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.u2-split {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+
+.u2-split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 var(--sp-3) var(--sp-3);
+  max-height: 600px;
+  overflow-y: auto;
+}
+
+.u2-local-messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: 680px;
+  overflow-y: auto;
+}
+
+.u2-local-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--sp-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.u2-local-msg.user {
+  border-color: var(--accent-line);
+}
+
+.u2-local-msg .u2-code-block {
+  max-height: 260px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+}
+
+@media (max-width: 980px) {
+  .u2-split {
+    grid-template-columns: 1fr;
+  }
+  .u2-split-list {
+    max-height: 320px;
+  }
+}

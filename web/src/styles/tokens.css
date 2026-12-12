@@ -1,0 +1,391 @@
+/* ==========================================================================
+   UART2LLM design tokens & themes
+   --------------------------------------------------------------------------
+   Every theme sets the same variable contract. Components never hard-code
+   colours, radii or shadows; they only read these tokens.
+
+   html[data-theme]  -> palette          (dark | light | ocean | aurora | mist | glacier | nebula)
+   html[data-family] -> shape language   (classic | material | cupertino)
+   ========================================================================== */
+
+:root {
+  /* Type scale */
+  --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --fs-2xl: 22px;
+  --fs-3xl: 28px;
+
+  /* Spacing scale (4px grid) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Layout */
+  --topbar-h: 56px;
+  --rail-w: 232px;
+  --content-max: 1440px;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+
+  /* Shape (classic family defaults) */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-btn: 9px;
+  --radius-pill: 999px;
+  --control-h: 36px;
+  --control-h-sm: 30px;
+
+  /* Glass (only the cupertino family turns this on) */
+  --glass-blur: 0px;
+  --glass-sat: 100%;
+}
+
+/* --------------------------------------------------------------------------
+   Shape families
+   -------------------------------------------------------------------------- */
+html[data-family='material'] {
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-btn: 999px;
+  --control-h: 40px;
+  --control-h-sm: 32px;
+  --font-sans: 'Roboto Flex', 'Roboto', 'Google Sans', 'Segoe UI Variable', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+html[data-family='cupertino'] {
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-btn: 10px;
+  --glass-blur: 22px;
+  --glass-sat: 180%;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Segoe UI Variable', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+/* --------------------------------------------------------------------------
+   深色 · Dark (default, classic)
+   -------------------------------------------------------------------------- */
+:root,
+html[data-theme='dark'] {
+  --bg-canvas: #0a0e15;
+  --bg-canvas-image: radial-gradient(1100px 420px at 12% -10%, rgba(34, 211, 238, 0.07), transparent 70%);
+  --bg-surface: #0f141d;
+  --bg-card: #131a25;
+  --bg-elevated: #1a2230;
+  --bg-inset: #0c1119;
+  --bg-hover: rgba(148, 163, 184, 0.08);
+  --bg-active: rgba(148, 163, 184, 0.14);
+  --border-subtle: rgba(148, 163, 184, 0.13);
+  --border-strong: rgba(148, 163, 184, 0.26);
+  --text-primary: #e6ecf5;
+  --text-secondary: #9aa8bb;
+  --text-muted: #67758a;
+  --accent: #22d3ee;
+  --accent-strong: #0ea5c6;
+  --on-accent: #04131c;
+  --accent-soft: rgba(34, 211, 238, 0.12);
+  --accent-line: rgba(34, 211, 238, 0.35);
+  --nav-active-bg: rgba(34, 211, 238, 0.11);
+  --nav-active-fg: #67e8f9;
+  --ok: #10b981;
+  --ok-soft: rgba(16, 185, 129, 0.14);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --bad: #f43f5e;
+  --bad-soft: rgba(244, 63, 94, 0.14);
+  --chart-1: #22d3ee;
+  --chart-2: #818cf8;
+  --chart-3: #34d399;
+  --chart-4: #fbbf24;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.18);
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5);
+  --scrim: rgba(2, 6, 14, 0.62);
+  --grid-line: rgba(148, 163, 184, 0.1);
+  --code-bg: #0b1018;
+  color-scheme: dark;
+}
+
+/* --------------------------------------------------------------------------
+   浅色 · Light (classic)
+   -------------------------------------------------------------------------- */
+html[data-theme='light'] {
+  --bg-canvas: #f3f5f9;
+  --bg-canvas-image: none;
+  --bg-surface: #ffffff;
+  --bg-card: #ffffff;
+  --bg-elevated: #f7f9fc;
+  --bg-inset: #eff2f7;
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(15, 23, 42, 0.08);
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.2);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #7b8798;
+  --accent: #0284c7;
+  --accent-strong: #0369a1;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(2, 132, 199, 0.09);
+  --accent-line: rgba(2, 132, 199, 0.32);
+  --nav-active-bg: rgba(2, 132, 199, 0.09);
+  --nav-active-fg: #0369a1;
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.1);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.11);
+  --bad: #e11d48;
+  --bad-soft: rgba(225, 29, 72, 0.09);
+  --chart-1: #0284c7;
+  --chart-2: #6366f1;
+  --chart-3: #059669;
+  --chart-4: #d97706;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 16px rgba(15, 23, 42, 0.05);
+  --shadow-pop: 0 12px 36px rgba(15, 23, 42, 0.16);
+  --scrim: rgba(15, 23, 42, 0.32);
+  --grid-line: rgba(15, 23, 42, 0.07);
+  --code-bg: #f6f8fb;
+  color-scheme: light;
+}
+
+/* --------------------------------------------------------------------------
+   深海 · Ocean — Material You, dark blue tonal palette
+   -------------------------------------------------------------------------- */
+html[data-theme='ocean'] {
+  --bg-canvas: #0f1419;
+  --bg-canvas-image: none;
+  --bg-surface: #141a20;
+  --bg-card: #1a2129;
+  --bg-elevated: #232b34;
+  --bg-inset: #10161c;
+  --bg-hover: rgba(158, 202, 255, 0.07);
+  --bg-active: rgba(158, 202, 255, 0.12);
+  --border-subtle: rgba(160, 175, 192, 0.12);
+  --border-strong: rgba(160, 175, 192, 0.26);
+  --text-primary: #dfe3e9;
+  --text-secondary: #aab4c0;
+  --text-muted: #7b8693;
+  --accent: #9ecaff;
+  --accent-strong: #7fb6f7;
+  --on-accent: #00325a;
+  --accent-soft: rgba(158, 202, 255, 0.13);
+  --accent-line: rgba(158, 202, 255, 0.36);
+  --nav-active-bg: #253a52;
+  --nav-active-fg: #d1e4ff;
+  --ok: #6dd58c;
+  --ok-soft: rgba(109, 213, 140, 0.14);
+  --warn: #f5c062;
+  --warn-soft: rgba(245, 192, 98, 0.14);
+  --bad: #ffb4ab;
+  --bad-soft: rgba(255, 180, 171, 0.13);
+  --chart-1: #9ecaff;
+  --chart-2: #c4b5fd;
+  --chart-3: #6dd58c;
+  --chart-4: #f5c062;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --grid-line: rgba(160, 175, 192, 0.1);
+  --code-bg: #0d1217;
+  color-scheme: dark;
+}
+
+/* --------------------------------------------------------------------------
+   极光 · Aurora — Material You, dark teal / mint
+   -------------------------------------------------------------------------- */
+html[data-theme='aurora'] {
+  --bg-canvas: #0c1414;
+  --bg-canvas-image: radial-gradient(900px 380px at 85% -12%, rgba(79, 216, 196, 0.08), transparent 70%);
+  --bg-surface: #111b1b;
+  --bg-card: #172322;
+  --bg-elevated: #1f2d2c;
+  --bg-inset: #0b1212;
+  --bg-hover: rgba(95, 219, 198, 0.07);
+  --bg-active: rgba(95, 219, 198, 0.12);
+  --border-subtle: rgba(150, 190, 184, 0.12);
+  --border-strong: rgba(150, 190, 184, 0.25);
+  --text-primary: #dce6e4;
+  --text-secondary: #a4b7b4;
+  --text-muted: #73888a;
+  --accent: #5fdbc6;
+  --accent-strong: #3fc7b1;
+  --on-accent: #00382f;
+  --accent-soft: rgba(95, 219, 198, 0.13);
+  --accent-line: rgba(95, 219, 198, 0.36);
+  --nav-active-bg: #1d4741;
+  --nav-active-fg: #b8f2e6;
+  --ok: #7ee2a8;
+  --ok-soft: rgba(126, 226, 168, 0.14);
+  --warn: #f2c66d;
+  --warn-soft: rgba(242, 198, 109, 0.14);
+  --bad: #ffb4ab;
+  --bad-soft: rgba(255, 180, 171, 0.13);
+  --chart-1: #5fdbc6;
+  --chart-2: #82cfff;
+  --chart-3: #c3b5ff;
+  --chart-4: #f2c66d;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --grid-line: rgba(150, 190, 184, 0.1);
+  --code-bg: #0a1111;
+  color-scheme: dark;
+}
+
+/* --------------------------------------------------------------------------
+   晨雾 · Mist — Material You, light cool blue-teal
+   -------------------------------------------------------------------------- */
+html[data-theme='mist'] {
+  --bg-canvas: #eef3f7;
+  --bg-canvas-image: none;
+  --bg-surface: #f6f9fc;
+  --bg-card: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-inset: #e6edf3;
+  --bg-hover: rgba(0, 101, 142, 0.06);
+  --bg-active: rgba(0, 101, 142, 0.1);
+  --border-subtle: rgba(23, 28, 32, 0.08);
+  --border-strong: rgba(23, 28, 32, 0.18);
+  --text-primary: #171c20;
+  --text-secondary: #41484f;
+  --text-muted: #6f7882;
+  --accent: #00658e;
+  --accent-strong: #004c6c;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(0, 101, 142, 0.09);
+  --accent-line: rgba(0, 101, 142, 0.3);
+  --nav-active-bg: #c9e6ff;
+  --nav-active-fg: #001e2e;
+  --ok: #146c2e;
+  --ok-soft: rgba(20, 108, 46, 0.1);
+  --warn: #8a5100;
+  --warn-soft: rgba(138, 81, 0, 0.1);
+  --bad: #ba1a1a;
+  --bad-soft: rgba(186, 26, 26, 0.08);
+  --chart-1: #00658e;
+  --chart-2: #6750a4;
+  --chart-3: #2e8b57;
+  --chart-4: #c27c0e;
+  --shadow-card: 0 1px 2px rgba(23, 28, 32, 0.06);
+  --shadow-pop: 0 8px 28px rgba(23, 28, 32, 0.16);
+  --scrim: rgba(23, 28, 32, 0.32);
+  --grid-line: rgba(23, 28, 32, 0.07);
+  --code-bg: #f3f7fa;
+  color-scheme: light;
+}
+
+/* --------------------------------------------------------------------------
+   冰川 · Glacier — Cupertino, light frosted glass with system blue
+   -------------------------------------------------------------------------- */
+html[data-theme='glacier'] {
+  --bg-canvas: #eef3f9;
+  --bg-canvas-image:
+    radial-gradient(900px 520px at 0% 0%, rgba(124, 196, 255, 0.35), transparent 60%),
+    radial-gradient(800px 480px at 100% 10%, rgba(173, 216, 255, 0.35), transparent 60%),
+    radial-gradient(900px 600px at 60% 110%, rgba(186, 230, 253, 0.4), transparent 60%);
+  --bg-surface: rgba(255, 255, 255, 0.66);
+  --bg-card: rgba(255, 255, 255, 0.72);
+  --bg-elevated: rgba(255, 255, 255, 0.92);
+  --bg-inset: rgba(118, 118, 128, 0.08);
+  --bg-hover: rgba(0, 0, 0, 0.04);
+  --bg-active: rgba(0, 0, 0, 0.07);
+  --border-subtle: rgba(60, 60, 67, 0.1);
+  --border-strong: rgba(60, 60, 67, 0.2);
+  --text-primary: #1d1d1f;
+  --text-secondary: #5f6368;
+  --text-muted: #8e8e93;
+  --accent: #007aff;
+  --accent-strong: #0063d1;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(0, 122, 255, 0.1);
+  --accent-line: rgba(0, 122, 255, 0.32);
+  --nav-active-bg: rgba(0, 122, 255, 0.12);
+  --nav-active-fg: #0063d1;
+  --ok: #28a745;
+  --ok-soft: rgba(52, 199, 89, 0.14);
+  --warn: #e08600;
+  --warn-soft: rgba(255, 159, 10, 0.15);
+  --bad: #ff3b30;
+  --bad-soft: rgba(255, 59, 48, 0.1);
+  --chart-1: #007aff;
+  --chart-2: #5856d6;
+  --chart-3: #34c759;
+  --chart-4: #ff9f0a;
+  --shadow-card: 0 1px 1px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(30, 64, 120, 0.07);
+  --shadow-pop: 0 18px 50px rgba(30, 64, 120, 0.2);
+  --scrim: rgba(30, 40, 60, 0.22);
+  --grid-line: rgba(60, 60, 67, 0.08);
+  --code-bg: rgba(242, 245, 250, 0.9);
+  color-scheme: light;
+}
+
+/* --------------------------------------------------------------------------
+   星云 · Nebula — Cupertino, dark vibrancy with indigo
+   -------------------------------------------------------------------------- */
+html[data-theme='nebula'] {
+  --bg-canvas: #08080f;
+  --bg-canvas-image:
+    radial-gradient(900px 560px at 8% -5%, rgba(94, 92, 230, 0.32), transparent 62%),
+    radial-gradient(800px 520px at 100% 20%, rgba(50, 173, 230, 0.18), transparent 62%),
+    radial-gradient(900px 600px at 50% 120%, rgba(125, 122, 255, 0.18), transparent 60%);
+  --bg-surface: rgba(24, 24, 36, 0.62);
+  --bg-card: rgba(34, 34, 52, 0.55);
+  --bg-elevated: rgba(48, 48, 70, 0.92);
+  --bg-inset: rgba(118, 118, 128, 0.16);
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(255, 255, 255, 0.09);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f5f5f7;
+  --text-secondary: #b4b4c2;
+  --text-muted: #85859a;
+  --accent: #7d7aff;
+  --accent-strong: #6461f0;
+  --on-accent: #ffffff;
+  --accent-soft: rgba(125, 122, 255, 0.16);
+  --accent-line: rgba(125, 122, 255, 0.42);
+  --nav-active-bg: rgba(125, 122, 255, 0.2);
+  --nav-active-fg: #c9c8ff;
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.15);
+  --warn: #ffb340;
+  --warn-soft: rgba(255, 179, 64, 0.15);
+  --bad: #ff6961;
+  --bad-soft: rgba(255, 69, 58, 0.15);
+  --chart-1: #7d7aff;
+  --chart-2: #64d2ff;
+  --chart-3: #30d158;
+  --chart-4: #ffb340;
+  --shadow-card: 0 1px 1px rgba(0, 0, 0, 0.2), 0 10px 30px rgba(0, 0, 0, 0.28);
+  --shadow-pop: 0 20px 60px rgba(0, 0, 0, 0.55);
+  --scrim: rgba(0, 0, 0, 0.45);
+  --grid-line: rgba(255, 255, 255, 0.07);
+  --code-bg: rgba(10, 10, 20, 0.6);
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+  }
+}

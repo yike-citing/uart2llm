@@ -1,0 +1,125 @@
+/* Page styles: providers (模型服务) */
+
+.u2-provider-card {
+  gap: var(--sp-3);
+}
+
+.u2-provider-card.disabled {
+  opacity: 0.62;
+}
+
+.u2-provider-name {
+  font-size: var(--fs-lg);
+}
+
+.u2-provider-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--fs-sm);
+}
+
+.u2-provider-search {
+  width: 180px;
+}
+
+.u2-provider-filter {
+  width: 150px;
+}
+
+.u2-provider-empty {
+  padding: 0 var(--sp-5) var(--sp-5);
+}
+
+.u2-danger-icon:hover:not(:disabled) {
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.u2-mapping-table td:nth-child(2),
+.u2-mapping-table td:nth-child(3) {
+  min-width: 170px;
+}
+
+.u2-mapping-table th:last-child,
+.u2-mapping-table td:last-child {
+  white-space: nowrap;
+  width: 1%;
+}
+
+.u2-mapping-table tr.u2-row-changed td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.u2-mapping-table tr.u2-row-changed {
+  background: var(--accent-soft);
+}
+
+.u2-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: var(--sp-2);
+}
+
+.u2-preset-tile {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-inset);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+
+.u2-preset-tile:hover {
+  border-color: var(--border-strong);
+}
+
+.u2-preset-tile.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.u2-preset-tile strong {
+  font-size: var(--fs-md);
+}
+
+.u2-disc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.u2-disc-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.u2-disc-item:hover {
+  background: var(--bg-hover);
+}
+
+.u2-disc-item.active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.u2-disc-item.published {
+  cursor: default;
+  opacity: 0.7;
+}

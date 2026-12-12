@@ -15,6 +15,11 @@ class SourceManifestTest(unittest.TestCase):
         }
         self.assertEqual(set(), expected - exported)
 
+    def test_local_archive_is_excluded(self):
+        exported = {path.relative_to(ROOT).as_posix() for path in source_files()}
+        leaked = [path for path in exported if path.startswith("web/archive/") or "/archive/" in path]
+        self.assertEqual([], leaked)
+
 
 if __name__ == "__main__":
     unittest.main()

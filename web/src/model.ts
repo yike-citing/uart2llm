@@ -286,12 +286,12 @@ export function explainError(e:unknown) {
  if(lower.includes('wi-fi configuration'))return '新的 Wi-Fi 尚未拿到网络地址，请核对 Wi-Fi 名称与密码是否正确，或先恢复原设置。';
  if(lower.includes('revision conflict'))return `配置同时被另一窗口或操作更新，请刷新页面后再保存一次（${msg}）。`;
  if(lower.includes('claim_requires_boot_button'))return '此开发板已绑定过其他电脑：请按一下板载 BOOT 按钮（30 秒内生效），再点击「重新配对」授权本机。';
- if(lower.includes('pre-provisioned')||lower.includes('device pairing is locked'))return '此开发板已启用企业锁板模式，请在「硬件与网络 → 高级选项」输入管理员配对凭据。';
+ if(lower.includes('pre-provisioned')||lower.includes('device pairing is locked'))return '此开发板已启用企业锁板模式，请在「设备与网络 → 连接 → 企业预置配对凭据」输入管理员配对凭据。';
  if(lower.includes('device disconnected')||lower.includes('uart session closed')||lower.includes('not paired'))return '与开发板的串口连接已断开或尚未配对，请检查 USB 数据线并重新连接。';
- if(lower.includes('all eight tcp channels')||lower.includes('all four tcp channels')||lower.includes('capacity_exceeded'))return '串口并发通道已满，请稍候重试，或在「硬件与网络」中调大排队等待时间。';
+ if(lower.includes('all eight tcp channels')||lower.includes('all four tcp channels')||lower.includes('capacity_exceeded'))return '串口并发通道已满，请稍候重试，或在「系统设置」中调大排队等待时间。';
  if(lower.includes('proxy_paused'))return '本地代理已暂停转发，请点击顶部提示或系统托盘恢复。';
- if(lower.includes('upstream_key_missing')||lower.includes('credential'))return '尚未保存该供应商的 API Key 或密钥无效，请前往「模型与接口」重新填写。';
- if(lower.includes('model_not_found')||lower.includes('provider is not configured'))return '当前选择的模型尚未发布或所属供应商未启用，请前往「模型与接口」检查。';
+ if(lower.includes('upstream_key_missing')||lower.includes('credential'))return '尚未保存该供应商的 API Key 或密钥无效，请前往「模型服务」重新填写。';
+ if(lower.includes('model_not_found')||lower.includes('provider is not configured'))return '当前选择的模型尚未发布或所属供应商未启用，请前往「模型服务」检查。';
  if(lower.includes('bootstrap_required'))return '请从系统托盘点击「打开控制台」一键登录，或输入本机管理员访问令牌。';
  if(lower.includes('administration authentication required'))return '本机管理会话已过期，请从系统托盘重新打开控制台或输入管理员令牌。';
  if(lower.includes('request_too_large')||lower.includes('exceeds 2097152'))return '本次发送的内容体积过大，请精简上下文或开启新对话后再试。';

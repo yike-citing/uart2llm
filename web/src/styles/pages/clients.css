@@ -1,0 +1,77 @@
+/* Page styles: clients (编程工具接入) */
+
+.u2-client-grid {
+  align-items: stretch;
+}
+
+.u2-client-card {
+  gap: var(--sp-3);
+}
+
+.u2-client-card.bound {
+  border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+}
+
+.u2-client-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.u2-client-path svg {
+  flex-shrink: 0;
+}
+
+.u2-client-state {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  min-width: 0;
+}
+
+.u2-client-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+}
+
+.u2-client-pending span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.u2-client-actions {
+  margin-top: auto;
+}
+
+.u2-endpoint-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.u2-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.u2-endpoint-row:last-child {
+  border-bottom: 0;
+}
+
+.u2-endpoint-value {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

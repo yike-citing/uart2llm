@@ -12,8 +12,9 @@ cookies*.txt
 *.log
 docs/test-reports/
 
-# Private local research (never publish)
+# Private local research and local UI archives (never publish)
 research/
+web/archive/
 
 # Reproducible build output
 dist/

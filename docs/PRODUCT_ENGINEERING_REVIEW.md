@@ -94,7 +94,7 @@
   - `AreaChart` 线性渐变 `<linearGradient id="u2-grad-${s.id}">`（[v2-primitives.tsx](../web/src/v2-primitives.tsx#L302)）未使用 `useId()` 做实例隔离，同页渲染多个图表时会发生渐变 ID 冲突。
 
 - **UI-02（P1）：三代 UI 并存债务与 V2 核心运维能力退化**
-  - 当前仓库并存三套前端代码：已弃用的旧版 Web 页面（[pages.tsx](../web/src/pages.tsx)、[dashboard.tsx](../web/src/dashboard.tsx)、[providers.tsx](../web/src/providers.tsx)、[clients.tsx](../web/src/clients.tsx)、[usage.tsx](../web/src/usage.tsx)）、主力 `v2-*.tsx` 页面，以及功能滞后的 C++ wxWidgets 桌面窗口（[main.cpp](../native/src/main.cpp#L1-L84)）。
+  - 历史审查时仓库曾并存三套前端代码：已归档下线的第一代 Web 页面（`pages.tsx`、`dashboard.tsx`、`providers.tsx`、`clients.tsx`、`usage.tsx`）、主力 `v2-*.tsx` 页面，以及功能滞后的 C++ wxWidgets 桌面窗口（[main.cpp](../native/src/main.cpp#L1-L84)）。
   - 新版 V2 在迁移过程中丢失了旧版已实现的专业控制能力：
     - [v2-hardware.tsx](../web/src/v2-hardware.tsx#L663-L788) 缺失 **恢复出厂默认设置（`factory_reset`）、CoreDump 崩溃记录导出与清理、设备端 UART 高波特率切换（`uart.baud` 最高 3 Mbps）、OTA 上传前端体积上限前置校验**；
     - [v2-hardware.tsx](../web/src/v2-hardware.tsx#L785-L786) 将网络诊断与 FreeRTOS 任务栈状态直接 `JSON.stringify` 裸打在 `<pre>` 代码块中，缺乏结构化表格展示；

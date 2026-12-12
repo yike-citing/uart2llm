@@ -11,7 +11,7 @@ SUFFIXES = {'.go','.py','.ps1','.mjs','.json','.ts','.tsx','.css','.html','.h','
 NAMES = {'CMakeLists.txt','Kconfig.projbuild','sdkconfig.defaults','sdkconfig.usb-validation',
          'sdkconfig.cellular-ppp-native-usb','sdkconfig.cellular-rndis-uart','.clang-format'}
 EXCLUDE_DIRS = {'node_modules','dist','build','build-usb','managed_components','evidence',
-                '__pycache__','.pytest_cache','.local','.tools','.git','test-reports'}
+                '__pycache__','.pytest_cache','.local','.tools','.git','test-reports','archive'}
 
 
 def source_files():

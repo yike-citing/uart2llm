@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { request, withDeadline } from './api';
 import {
   InspectorEntry,
@@ -14,6 +14,7 @@ import {
   SessionsPage,
   UsageFacets,
   UsagePage,
+  UsageRecord,
   UsageSummary,
   formatMicrosCost,
   formatSingleCost,
@@ -22,10 +23,30 @@ import {
   usageSuccessRate,
 } from './aggregation';
 import { bytes, fmt, formatTokenCount } from './model';
-import { AreaChart, Badge, Drawer, Segmented, ToggleSwitch, V2Icon } from './v2-primitives';
+import {
+  AreaChart,
+  Badge,
+  Card,
+  CopyButton,
+  Drawer,
+  EmptyState,
+  Field,
+  KV,
+  KVRow,
+  Notify,
+  PageHeader,
+  Segmented,
+  Spinner,
+  Stat,
+  Tabs,
+  ToggleSwitch,
+  V2Icon,
+  useConfirm,
+} from './v2-primitives';
 
 type ObsTab = 'ledger' | 'sessions' | 'local' | 'inspector';
 type RangeKey = 'today' | '24h' | '7d' | '30d';
+const PAGE_SIZE = 50;
 
 function queryBounds(range: RangeKey): { start: Date; end: Date; bucket: string } {
   const end = new Date();
@@ -35,67 +56,74 @@ function queryBounds(range: RangeKey): { start: Date; end: Date; bucket: string 
     return { start, end, bucket: 'hour' };
   }
   const hours = range === '24h' ? 24 : range === '7d' ? 24 * 7 : 24 * 30;
-  return {
-    start: new Date(end.getTime() - hours * 3600 * 1000),
-    end,
-    bucket: range === '24h' ? 'hour' : 'day',
-  };
+  return { start: new Date(end.getTime() - hours * 3600 * 1000), end, bucket: range === '24h' ? 'hour' : 'day' };
 }
 
-export function V2Observability({
-  notify,
-}: {
-  notify: (kind: 'ok' | 'bad', text: string) => void;
-}) {
-  const [tab, setTab] = useState<ObsTab>('ledger');
+/* ---------- Pure helpers (exported for tests) ---------- */
 
-  // Ledger state
+export function outcomeTone(outcome: string): 'ok' | 'bad' | 'warn' {
+  if (outcome === 'succeeded') return 'ok';
+  if (outcome === 'failed' || outcome === 'rejected') return 'bad';
+  return 'warn';
+}
+
+export function pageLabel(offset: number, count: number, total: number): string {
+  if (total <= 0 || count <= 0) return '共 0 条';
+  return `第 ${offset + 1}–${offset + count} 条 / 共 ${total} 条`;
+}
+
+export function validatePriceRule(rule: ModelPrice): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!rule.model_pattern.trim()) errors.model_pattern = '请填写模型匹配模式';
+  for (const key of ['input_per_m', 'output_per_m', 'cache_read_per_m', 'cache_write_per_m'] as const) {
+    const v = rule[key];
+    if (v === undefined) continue;
+    if (!Number.isFinite(v) || v < 0) errors[key] = '请输入不小于 0 的数字';
+  }
+  return errors;
+}
+
+const emptyRule: ModelPrice = { model_pattern: '', currency: 'USD', input_per_m: 1, output_per_m: 3, cache_read_per_m: 0, cache_write_per_m: 0 };
+
+export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: Notify; onNavigate?: (page: string) => void }) {
+  const confirm = useConfirm();
+  const [tab, setTab] = useState<ObsTab>('ledger');
+  const [loading, setLoading] = useState(false);
+
+  // Ledger
   const [range, setRange] = useState<RangeKey>('24h');
   const [providerFilter, setProviderFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [clientFilter, setClientFilter] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState('');
   const [offset, setOffset] = useState(0);
-  const [facets, setFacets] = useState<UsageFacets>({
-    providers: [],
-    models: [],
-    clients: [],
-    protocols: [],
-    outcomes: [],
-  });
+  const [facets, setFacets] = useState<UsageFacets>({ providers: [], models: [], clients: [], protocols: [], outcomes: [] });
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [series, setSeries] = useState<SeriesResult | null>(null);
   const [page, setPage] = useState<UsagePage | null>(null);
+  const [record, setRecord] = useState<UsageRecord | null>(null);
 
-  // Pricing Drawer state
+  // Pricing
   const [pricingOpen, setPricingOpen] = useState(false);
   const [pricing, setPricing] = useState<PricingResponse | null>(null);
-  const [rule, setRule] = useState<ModelPrice>({
-    model_pattern: '',
-    currency: 'USD',
-    input_per_m: 1,
-    output_per_m: 3,
-    cache_read_per_m: 0,
-    cache_write_per_m: 0,
-  });
+  const [rule, setRule] = useState<ModelPrice>(emptyRule);
+  const [ruleErrors, setRuleErrors] = useState<Record<string, string>>({});
 
-  // Gateway multi-turn sessions
+  // Gateway sessions
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
 
-  // Local CLI sessions
-  const [localFilter, setLocalFilter] = useState('');
+  // Local CLI history
+  const [localFilter, setLocalFilter] = useState<'all' | 'claude' | 'codex'>('all');
   const [localList, setLocalList] = useState<LocalSessionSummary[]>([]);
   const [selectedLocalKey, setSelectedLocalKey] = useState('');
   const [localDetail, setLocalDetail] = useState<LocalSessionDetail | null>(null);
 
-  // Live Request Inspector
+  // Inspector
   const [inspStatus, setInspStatus] = useState<InspectorStatus>({ enabled: false, count: 0, capacity: 100 });
   const [inspItems, setInspItems] = useState<InspectorEntrySummary[]>([]);
   const [inspDetail, setInspDetail] = useState<InspectorEntry | null>(null);
-
-  const [loading, setLoading] = useState(false);
 
   const loadLedger = useCallback(async () => {
     setLoading(true);
@@ -106,13 +134,11 @@ export function V2Observability({
       if (modelFilter) common.set('model', modelFilter);
       if (clientFilter) common.set('client_id', clientFilter);
       if (outcomeFilter) common.set('outcome', outcomeFilter);
-
       const reqQ = new URLSearchParams(common);
       reqQ.set('offset', String(offset));
-      reqQ.set('limit', '50');
+      reqQ.set('limit', String(PAGE_SIZE));
       const serQ = new URLSearchParams(common);
       serQ.set('bucket', bucket);
-
       const [fRes, sRes, srRes, pRes] = await Promise.all([
         withDeadline((s) => request('/usage/facets?' + common.toString(), 'GET', undefined, s)),
         withDeadline((s) => request('/usage/summary?' + common.toString(), 'GET', undefined, s)),
@@ -130,6 +156,7 @@ export function V2Observability({
     }
   }, [range, providerFilter, modelFilter, clientFilter, outcomeFilter, offset, notify]);
 
+  // B3: the list no longer depends on the selection, so clicking a session only loads its detail.
   const loadSessions = useCallback(async () => {
     setLoading(true);
     try {
@@ -140,23 +167,19 @@ export function V2Observability({
       )) as SessionsPage;
       const list = Array.isArray(res?.items) ? res.items : [];
       setSessions(list);
-      if (list.length > 0 && !list.some((x) => x.session_id === selectedSessionId)) {
-        setSelectedSessionId(list[0].session_id);
-      }
+      setSelectedSessionId((prev) => (list.some((x) => x.session_id === prev) ? prev : list[0]?.session_id || ''));
     } catch (caught) {
       notify('bad', operationError(caught));
     } finally {
       setLoading(false);
     }
-  }, [selectedSessionId, notify]);
+  }, [notify]);
 
   const loadLocal = useCallback(async () => {
     setLoading(true);
     try {
-      const q = localFilter ? `?client=${localFilter}&limit=80` : '?limit=80';
-      const res = (await withDeadline((s) => request(`/local-sessions${q}`, 'GET', undefined, s))) as {
-        items?: LocalSessionSummary[];
-      };
+      const q = localFilter !== 'all' ? `?client=${localFilter}&limit=80` : '?limit=80';
+      const res = (await withDeadline((s) => request(`/local-sessions${q}`, 'GET', undefined, s))) as { items?: LocalSessionSummary[] };
       setLocalList(Array.isArray(res?.items) ? res.items : []);
     } catch (caught) {
       notify('bad', operationError(caught));
@@ -165,448 +188,435 @@ export function V2Observability({
     }
   }, [localFilter, notify]);
 
-  const loadInspector = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = (await withDeadline((s) => request('/inspector', 'GET', undefined, s))) as {
-        status?: InspectorStatus;
-        items?: InspectorEntrySummary[];
-      };
-      if (res?.status) setInspStatus(res.status);
-      setInspItems(Array.isArray(res?.items) ? res.items : []);
-    } catch (caught) {
-      notify('bad', operationError(caught));
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const loadInspector = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = (await withDeadline((s) => request('/inspector', 'GET', undefined, s))) as { status?: InspectorStatus; items?: InspectorEntrySummary[] };
+        if (res?.status) setInspStatus(res.status);
+        setInspItems(Array.isArray(res?.items) ? res.items : []);
+      } catch (caught) {
+        if (!silent) notify('bad', operationError(caught));
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [notify],
+  );
 
   useEffect(() => {
     if (tab === 'ledger') void loadLedger();
-    else if (tab === 'sessions') void loadSessions();
-    else if (tab === 'local') void loadLocal();
-    else void loadInspector();
-  }, [tab, loadLedger, loadSessions, loadLocal, loadInspector]);
+  }, [tab, loadLedger]);
+  useEffect(() => {
+    if (tab === 'sessions') void loadSessions();
+  }, [tab, loadSessions]);
+  useEffect(() => {
+    if (tab === 'local') void loadLocal();
+  }, [tab, loadLocal]);
+  useEffect(() => {
+    if (tab === 'inspector') void loadInspector();
+  }, [tab, loadInspector]);
 
   useEffect(() => {
     if (tab !== 'sessions' || !selectedSessionId) {
       setSessionDetail(null);
       return;
     }
+    let alive = true;
     void withDeadline((s) => request(`/usage/sessions/${encodeURIComponent(selectedSessionId)}`, 'GET', undefined, s))
-      .then((res) => setSessionDetail(res as SessionDetail))
-      .catch(() => setSessionDetail(null));
+      .then((res) => {
+        if (alive) setSessionDetail(res as SessionDetail);
+      })
+      .catch(() => {
+        if (alive) setSessionDetail(null);
+      });
+    return () => {
+      alive = false;
+    };
   }, [tab, selectedSessionId]);
+
+  // Inspector auto-refresh while capture is on and the page is visible.
+  const inspectorRef = useRef(loadInspector);
+  inspectorRef.current = loadInspector;
+  useEffect(() => {
+    if (tab !== 'inspector' || !inspStatus.enabled) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void inspectorRef.current(true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [tab, inspStatus.enabled]);
+
+  const refreshCurrent = () => {
+    if (tab === 'ledger') void loadLedger();
+    else if (tab === 'sessions') void loadSessions();
+    else if (tab === 'local') void loadLocal();
+    else void loadInspector();
+  };
 
   const openPricing = async () => {
     setPricingOpen(true);
+    setRule(emptyRule);
+    setRuleErrors({});
     try {
-      const res = (await withDeadline((s) => request('/pricing', 'GET', undefined, s))) as PricingResponse;
-      setPricing(res);
+      setPricing((await withDeadline((s) => request('/pricing', 'GET', undefined, s))) as PricingResponse);
     } catch (caught) {
       notify('bad', operationError(caught));
     }
   };
 
-  const saveOverrides = async (nextOverrides: ModelPrice[]) => {
-    if (!pricing) return;
+  const saveOverrides = async (next: ModelPrice[], success: string) => {
+    if (!pricing) return false;
     try {
-      const res = (await withDeadline((s) =>
-        request('/pricing', 'PUT', { pricing: nextOverrides, revision: pricing.revision }, s),
-      )) as PricingResponse;
-      setPricing(res);
-      notify('ok', '计费单价覆盖规则已保存');
+      setPricing((await withDeadline((s) => request('/pricing', 'PUT', { pricing: next, revision: pricing.revision }, s))) as PricingResponse);
+      notify('ok', success);
+      return true;
+    } catch (caught) {
+      notify('bad', operationError(caught));
+      return false;
+    }
+  };
+
+  const submitRule = async () => {
+    const errors = validatePriceRule(rule);
+    setRuleErrors(errors);
+    if (Object.keys(errors).length || !pricing) return;
+    const pattern = rule.model_pattern.trim();
+    const ok = await saveOverrides([...pricing.overrides.filter((x) => x.model_pattern !== pattern), { ...rule, model_pattern: pattern }], `已保存单价规则 ${pattern}。`);
+    if (ok) setRule(emptyRule);
+  };
+
+  const removeRule = async (pattern: string) => {
+    if (!pricing) return;
+    const ok = await confirm({ title: `删除单价规则「${pattern}」？`, message: '删除后该模型将回退到内置价格表计费。', confirmText: '删除', tone: 'danger' });
+    if (ok) await saveOverrides(pricing.overrides.filter((x) => x.model_pattern !== pattern), `已删除单价规则 ${pattern}。`);
+  };
+
+  const toggleInspector = async (enabled: boolean) => {
+    try {
+      const res = (await withDeadline((s) => request('/inspector/toggle', 'POST', { enabled, ttl_minutes: 15 }, s))) as { status: InspectorStatus };
+      if (res?.status) setInspStatus(res.status);
+      await loadInspector(true);
+      notify('ok', enabled ? '已开启抓包，15 分钟后自动关闭。' : '已停止抓包。');
     } catch (caught) {
       notify('bad', operationError(caught));
     }
   };
+
+  const clearInspector = async () => {
+    const ok = await confirm({ title: '清空抓包记录？', message: '内存中已捕获的请求与响应将被立即删除。', confirmText: '清空', tone: 'danger' });
+    if (!ok) return;
+    try {
+      await withDeadline((s) => request('/inspector/clear', 'POST', {}, s));
+      setInspItems([]);
+      setInspDetail(null);
+      await loadInspector(true);
+      notify('ok', '抓包记录已清空。');
+    } catch (caught) {
+      notify('bad', operationError(caught));
+    }
+  };
+
+  const filtersActive = Boolean(providerFilter || modelFilter || clientFilter || outcomeFilter);
+  const resetFilters = () => {
+    setOffset(0);
+    setProviderFilter('');
+    setModelFilter('');
+    setClientFilter('');
+    setOutcomeFilter('');
+  };
+  const filterSelect = (label: string, value: string, set: (v: string) => void, options: string[], render: (v: string) => string = (v) => v) => (
+    <select
+      className="u2-select sm u2-obs-filter"
+      aria-label={label}
+      value={value}
+      onChange={(e) => {
+        setOffset(0);
+        set(e.target.value);
+      }}
+    >
+      <option value="">{label}</option>
+      {options.map((o) => (
+        <option key={o} value={o}>
+          {render(o)}
+        </option>
+      ))}
+    </select>
+  );
 
   const buckets = series?.buckets || [];
   const serLabels = buckets.map((b) =>
     new Date(b.start).toLocaleString('zh-CN', range === 'today' || range === '24h' ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit' }),
   );
   const serLines = [
-    { id: 'obs-in', label: '输入 Token', color: '#22d3ee', values: buckets.map((b) => b.input_tokens) },
-    { id: 'obs-out', label: '输出 Token', color: '#818cf8', values: buckets.map((b) => b.output_tokens) },
-    { id: 'obs-cache', label: '缓存命中', color: '#10b981', values: buckets.map((b) => b.cache_read_tokens) },
+    { id: 'obs-in', label: '输入', color: 'var(--chart-1)', values: buckets.map((b) => b.input_tokens) },
+    { id: 'obs-out', label: '输出', color: 'var(--chart-2)', values: buckets.map((b) => b.output_tokens) },
+    { id: 'obs-cache', label: '缓存命中', color: 'var(--chart-3)', values: buckets.map((b) => b.cache_read_tokens) },
   ];
-
   const items = page?.items || [];
 
   return (
-    <>
-      <header className="u2-page-head">
-        <div>
-          <h1>用量账单、会话与实时抓包</h1>
-          <p>精确核算每次推理的 Token、首字延迟 TTFT、吞吐 TPS 与估算费用，支持本地 CLI 历史回溯与实时载荷调试。</p>
-        </div>
-        <div className="u2-page-actions">
-          <Segmented
-            ariaLabel="可观测性工作区"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { id: 'ledger', label: '用量与计费' },
-              { id: 'sessions', label: '网关多轮会话' },
-              { id: 'local', label: '本机 CLI 历史' },
-              { id: 'inspector', label: '实时抓包调试' },
-            ]}
-          />
-          <button
-            type="button"
-            className="u2-btn"
-            disabled={loading}
-            onClick={() => {
-              if (tab === 'ledger') void loadLedger();
-              else if (tab === 'sessions') void loadSessions();
-              else if (tab === 'local') void loadLocal();
-              else void loadInspector();
-            }}
-          >
-            <V2Icon name="refresh" size={15} />
+    <div className="stack-lg">
+      <PageHeader
+        title="用量与日志"
+        subtitle="核算每次调用的 Token、延迟与费用，回看会话轨迹，并可临时抓包排查问题。"
+        actions={
+          <button type="button" className="u2-btn" disabled={loading} onClick={refreshCurrent}>
+            {loading ? <Spinner /> : <V2Icon name="refresh" size={15} />}
             刷新
           </button>
-        </div>
-      </header>
+        }
+      />
+
+      <Tabs
+        ariaLabel="用量与日志分区"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { id: 'ledger', label: '用量账单', icon: 'coin' },
+          { id: 'sessions', label: '网关会话', icon: 'route' },
+          { id: 'local', label: '本机 CLI 历史', icon: 'history' },
+          { id: 'inspector', label: '实时抓包', icon: 'eye', badge: inspStatus.enabled ? <span className="u2-dot ok pulse" /> : undefined },
+        ]}
+      />
 
       {tab === 'ledger' && (
-        <>
-          <section className="u2-panel">
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Segmented
-                ariaLabel="时间区间"
-                value={range}
-                onChange={(r) => {
-                  setOffset(0);
-                  setRange(r);
-                }}
-                options={[
-                  { id: 'today', label: '今日' },
-                  { id: '24h', label: '近 24 小时' },
-                  { id: '7d', label: '近 7 天' },
-                  { id: '30d', label: '近 30 天' },
-                ]}
-              />
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <select
-                  className="u2-select sm"
-                  style={{ width: 145 }}
-                  aria-label="按供应商筛选"
-                  value={providerFilter}
-                  onChange={(e) => {
-                    setOffset(0);
-                    setProviderFilter(e.target.value);
-                  }}
-                >
-                  <option value="">全部供应商</option>
-                  {facets.providers.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="u2-select sm"
-                  style={{ width: 170 }}
-                  aria-label="按模型筛选"
-                  value={modelFilter}
-                  onChange={(e) => {
-                    setOffset(0);
-                    setModelFilter(e.target.value);
-                  }}
-                >
-                  <option value="">全部模型</option>
-                  {facets.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="u2-select sm"
-                  style={{ width: 130 }}
-                  aria-label="按客户端筛选"
-                  value={clientFilter}
-                  onChange={(e) => {
-                    setOffset(0);
-                    setClientFilter(e.target.value);
-                  }}
-                >
-                  <option value="">全部客户端</option>
-                  {facets.clients.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="u2-select sm"
-                  style={{ width: 110 }}
-                  aria-label="按结果筛选"
-                  value={outcomeFilter}
-                  onChange={(e) => {
-                    setOffset(0);
-                    setOutcomeFilter(e.target.value);
-                  }}
-                >
-                  <option value="">全部状态</option>
-                  {facets.outcomes.map((o) => (
-                    <option key={o} value={o}>
-                      {outcomeLabels[o] || o}
-                    </option>
-                  ))}
-                </select>
-                <button type="button" className="u2-btn primary sm" onClick={() => void openPricing()}>
-                  <V2Icon name="sliders" size={14} />
-                  计费单价设置
+        <div className="stack-lg" role="tabpanel" aria-labelledby="tab-ledger">
+          <div className="u2-obs-toolbar">
+            <Segmented
+              ariaLabel="时间范围"
+              value={range}
+              onChange={(r) => {
+                setOffset(0);
+                setRange(r);
+              }}
+              options={[
+                { id: 'today', label: '今日' },
+                { id: '24h', label: '24 小时' },
+                { id: '7d', label: '7 天' },
+                { id: '30d', label: '30 天' },
+              ]}
+            />
+            <div className="row wrap">
+              {filterSelect('全部服务商', providerFilter, setProviderFilter, facets.providers)}
+              {filterSelect('全部模型', modelFilter, setModelFilter, facets.models)}
+              {filterSelect('全部客户端', clientFilter, setClientFilter, facets.clients)}
+              {filterSelect('全部状态', outcomeFilter, setOutcomeFilter, facets.outcomes, (o) => outcomeLabels[o] || o)}
+              {filtersActive && (
+                <button type="button" className="u2-btn ghost sm" onClick={resetFilters}>
+                  重置筛选
                 </button>
-              </div>
+              )}
+              <button type="button" className="u2-btn sm" onClick={() => void openPricing()}>
+                <V2Icon name="sliders" size={14} />
+                计费单价
+              </button>
             </div>
+          </div>
 
-            <div className="u2-kv-grid">
-              <div className="u2-kv">
-                <span>请求总数 / 成功率</span>
-                <strong className="mono">
-                  {summary ? `${summary.total} 次 (${summary.total > 0 ? usageSuccessRate(summary) : '—'})` : '—'}
-                </strong>
-              </div>
-              <div className="u2-kv">
-                <span>总 Token（输入 / 缓存 / 输出）</span>
-                <strong className="mono">
-                  {summary
-                    ? `${formatTokenCount(summary.tokens.total)} (${formatTokenCount(summary.tokens.input)} / ${formatTokenCount(summary.tokens.cache_read)} / ${formatTokenCount(summary.tokens.output)})`
-                    : '—'}
-                </strong>
-              </div>
-              <div className="u2-kv">
-                <span>区间估算总费用</span>
-                <strong className="mono">{summary ? formatMicrosCost(summary.cost_by_currency) : '—'}</strong>
-              </div>
-              <div className="u2-kv">
-                <span>本地持久化库记录数</span>
-                <strong className="mono">{summary ? `${summary.status.retained} 条` : '—'}</strong>
-              </div>
-            </div>
-
-            <AreaChart series={serLines} labels={serLabels} emptyText="当前筛选条件下尚无时序样本。" height={185} />
+          <section className="grid-4">
+            <Stat label="请求数" icon="bolt" value={summary ? fmt(summary.total) : '—'} sub={<span>成功率 {summary && summary.total > 0 ? usageSuccessRate(summary) : '—'}</span>} />
+            <Stat
+              label="Token 总量"
+              icon="token"
+              value={summary ? formatTokenCount(summary.tokens.total) : '—'}
+              sub={summary ? <span>入 {formatTokenCount(summary.tokens.input)} · 缓存 {formatTokenCount(summary.tokens.cache_read)} · 出 {formatTokenCount(summary.tokens.output)}</span> : undefined}
+            />
+            <Stat label="估算费用" icon="coin" value={summary ? formatMicrosCost(summary.cost_by_currency) : '—'} sub={<span>按单价规则自动结算</span>} />
+            <Stat label="本地记录" icon="server" value={summary ? fmt(summary.status.retained) : '—'} unit={summary ? '条' : undefined} sub={summary?.status.truncated ? <span className="text-warn">较早的记录已截断</span> : <span>保存在本机</span>} />
           </section>
 
-          <section className="u2-panel">
-            <div className="u2-panel-head">
-              <div>
-                <h2 className="u2-panel-title">请求账单明细</h2>
-                <p className="u2-panel-sub">共 {page?.total ?? 0} 条记录，按结束时间倒序排列。</p>
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="u2-btn sm"
-                  disabled={offset === 0}
-                  onClick={() => setOffset((o) => Math.max(0, o - 50))}
-                >
+          <Card title="Token 趋势">
+            <AreaChart series={serLines} labels={serLabels} emptyText="当前筛选条件下没有数据。" height={200} />
+          </Card>
+
+          <Card
+            variant="flush"
+            title="请求明细"
+            sub="按完成时间倒序；点击任意行查看完整信息。"
+            footer={
+              <>
+                <span className="u2-hint grow">{pageLabel(offset, items.length, page?.total ?? 0)}</span>
+                <button type="button" className="u2-btn sm" disabled={offset === 0} onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}>
                   上一页
                 </button>
-                <button
-                  type="button"
-                  className="u2-btn sm"
-                  disabled={!page || offset + items.length >= page.total}
-                  onClick={() => setOffset((o) => o + 50)}
-                >
+                <button type="button" className="u2-btn sm" disabled={!page || offset + items.length >= page.total} onClick={() => setOffset((o) => o + PAGE_SIZE)}>
                   下一页
                 </button>
+              </>
+            }
+          >
+            {items.length === 0 ? (
+              <div className="u2-obs-pad">
+                <EmptyState compact text={filtersActive ? '没有符合筛选条件的记录。' : '这个时间范围内还没有请求记录。'} />
               </div>
-            </div>
-            <div className="u2-table-wrap">
-              <table className="u2-table">
-                <thead>
-                  <tr>
-                    <th>完成时间</th>
-                    <th>客户端 / 供应商</th>
-                    <th>模型 / 路由方式</th>
-                    <th>状态</th>
-                    <th>耗时 / TTFT / TPS</th>
-                    <th>Token (入 / 缓 / 出)</th>
-                    <th>费用</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.length === 0 ? (
+            ) : (
+              <div className="u2-table-wrap u2-obs-table">
+                <table className="u2-table">
+                  <thead>
                     <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: 24 }}>
-                        当前筛选条件下无记录。
-                      </td>
+                      <th>完成时间</th>
+                      <th>模型</th>
+                      <th>客户端 / 服务商</th>
+                      <th>状态</th>
+                      <th className="num">耗时 / 首字</th>
+                      <th className="num">Token</th>
+                      <th className="num">费用</th>
                     </tr>
-                  ) : (
-                    items.map((r) => (
-                      <tr key={r.id}>
-                        <td className="mono">{new Date(r.finished_at || r.started_at).toLocaleString('zh-CN')}</td>
+                  </thead>
+                  <tbody>
+                    {items.map((r) => (
+                      <tr
+                        key={r.id}
+                        className="clickable"
+                        tabIndex={0}
+                        onClick={() => setRecord(r)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setRecord(r);
+                          }
+                        }}
+                      >
+                        <td className="mono nowrap">{new Date(r.finished_at || r.started_at).toLocaleString('zh-CN')}</td>
+                        <td>
+                          <div className="row-sm">
+                            <span className="mono strong">{r.public_model || r.source_model || '—'}</span>
+                            {r.bridged && <Badge tone="accent">桥接</Badge>}
+                          </div>
+                          <div className="sub mono">{r.endpoint}</div>
+                        </td>
                         <td>
                           <div>{r.client_id || 'api'}</div>
-                          <div className="u2-hint">{r.provider_name || r.provider_id || 'default'}</div>
-                        </td>
-                        <td className="mono">
-                          <div>
-                            {r.public_model || r.source_model || '—'}
-                            {r.bridged && (
-                              <span style={{ marginLeft: 6 }}>
-                                <Badge tone="accent">桥接</Badge>
-                              </span>
-                            )}
-                          </div>
-                          <div className="u2-hint">{r.endpoint}</div>
+                          <div className="sub">{r.provider_name || r.provider_id || '默认'}</div>
                         </td>
                         <td>
-                          <Badge tone={r.outcome === 'succeeded' ? 'ok' : r.outcome === 'failed' || r.outcome === 'rejected' ? 'bad' : 'warn'}>
+                          <Badge tone={outcomeTone(r.outcome)}>
                             {outcomeLabels[r.outcome] || r.outcome} {r.http_status || ''}
                           </Badge>
                           {r.error_code && <div className="u2-err-text">{r.error_code}</div>}
                         </td>
-                        <td className="mono">
+                        <td className="num mono">
                           <div>{Math.round(r.duration_ms)} ms</div>
-                          <div className="u2-hint">
-                            TTFT {r.ttft_ms != null ? `${Math.round(r.ttft_ms)}ms` : '—'} ·{' '}
-                            {r.tps != null ? `${r.tps.toFixed(1)}/s` : '—'}
+                          <div className="sub">
+                            {r.ttft_ms != null ? `${Math.round(r.ttft_ms)} ms` : '—'} · {r.tps != null ? `${r.tps.toFixed(1)}/s` : '—'}
                           </div>
                         </td>
-                        <td className="mono">
-                          {r.tokens
-                            ? `${formatTokenCount(r.tokens.input)} / ${formatTokenCount(r.tokens.cache_read)} / ${formatTokenCount(r.tokens.output)}`
-                            : '—'}
+                        <td className="num mono">
+                          {r.tokens ? (
+                            <>
+                              <div>{formatTokenCount(r.tokens.total)}</div>
+                              <div className="sub">
+                                {formatTokenCount(r.tokens.input)} / {formatTokenCount(r.tokens.output)}
+                              </div>
+                            </>
+                          ) : (
+                            '—'
+                          )}
                         </td>
-                        <td className="mono">{formatSingleCost(r.cost_micros, r.currency)}</td>
+                        <td className="num mono">{formatSingleCost(r.cost_micros, r.currency)}</td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {tab === 'sessions' && (
-        <section className="u2-panel">
-          <div className="u2-panel-head">
-            <div>
-              <h2 className="u2-panel-title">网关多轮会话流</h2>
-              <p className="u2-panel-sub">按客户端 Session ID 自动聚合多轮对话轨迹、工具调用次数、延迟与累计花费。</p>
-            </div>
-          </div>
-          <div className="u2-split-detail">
-            <div className="u2-list-scroll">
+        <div className="u2-split" role="tabpanel" aria-labelledby="tab-sessions">
+          <Card title="多轮会话" sub="近 14 天，按会话 ID 聚合。" variant="flush">
+            <div className="u2-split-list">
               {sessions.length === 0 ? (
-                <div className="u2-chart-empty">暂无多轮会话记录。</div>
+                <EmptyState compact text={loading ? '正在加载…' : '暂无多轮会话记录。'} />
               ) : (
                 sessions.map((s) => (
-                  <button
-                    type="button"
-                    key={s.session_id}
-                    className={`u2-list-item ${selectedSessionId === s.session_id ? 'active' : ''}`}
-                    onClick={() => setSelectedSessionId(s.session_id)}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                      <strong className="mono">{s.primary_model || s.session_id.slice(0, 12)}</strong>
+                  <button type="button" key={s.session_id} className={`u2-list-item ${selectedSessionId === s.session_id ? 'active' : ''}`} onClick={() => setSelectedSessionId(s.session_id)}>
+                    <span className="row-between">
+                      <strong className="mono truncate">{s.primary_model || s.session_id.slice(0, 12)}</strong>
                       <Badge tone={s.error_count > 0 ? 'warn' : 'ok'}>{s.turns} 轮</Badge>
-                    </div>
-                    <div className="u2-hint mono" style={{ fontSize: 11 }}>
+                    </span>
+                    <span className="u2-hint mono">
                       {s.client_id} · {formatTokenCount(s.total_tokens)} tok · {formatMicrosCost(s.cost_by_currency)}
-                    </div>
-                    <div className="u2-hint" style={{ fontSize: 11 }}>
-                      {new Date(s.last_at).toLocaleString('zh-CN')}
-                    </div>
+                    </span>
+                    <span className="u2-hint">{new Date(s.last_at).toLocaleString('zh-CN')}</span>
                   </button>
                 ))
               )}
             </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {!sessionDetail ? (
-                <div className="u2-chart-empty" style={{ height: 320 }}>
-                  请选择左侧会话查看每轮调用瀑布流。
+          </Card>
+          <div className="stack">
+            {!sessionDetail ? (
+              <EmptyState icon="route" title="选择一个会话" text="查看每一轮调用的模型、延迟、Token 与费用。" />
+            ) : (
+              <>
+                <div className="u2-kv-grid">
+                  <KV label="会话 ID" value={sessionDetail.summary.session_id} mono />
+                  <KV label="轮次 / 工具调用" value={`${sessionDetail.summary.turns} 轮 · ${sessionDetail.summary.tool_calls} 次`} />
+                  <KV label="Token" value={formatTokenCount(sessionDetail.summary.total_tokens)} mono />
+                  <KV label="总费用" value={formatMicrosCost(sessionDetail.summary.cost_by_currency)} mono />
                 </div>
-              ) : (
-                <>
-                  <div className="u2-kv-grid">
-                    <div className="u2-kv">
-                      <span>Session ID</span>
-                      <strong className="mono">{sessionDetail.summary.session_id}</strong>
-                    </div>
-                    <div className="u2-kv">
-                      <span>轮次 / 工具调用</span>
-                      <strong className="mono">
-                        {sessionDetail.summary.turns} 轮 / {sessionDetail.summary.tool_calls} 次工具
-                      </strong>
-                    </div>
-                    <div className="u2-kv">
-                      <span>会话总费用</span>
-                      <strong className="mono">{formatMicrosCost(sessionDetail.summary.cost_by_currency)}</strong>
-                    </div>
-                  </div>
+                <Card variant="flush" title="调用明细">
                   <div className="u2-table-wrap">
                     <table className="u2-table">
                       <thead>
                         <tr>
                           <th>时间</th>
                           <th>模型</th>
-                          <th>TTFT / TPS</th>
-                          <th>Tokens</th>
+                          <th className="num">首字 / 速度</th>
+                          <th className="num">Token</th>
                           <th>费用 / 状态</th>
                         </tr>
                       </thead>
                       <tbody>
                         {sessionDetail.records.map((r) => (
-                          <tr key={r.id}>
-                            <td className="mono">{new Date(r.finished_at || r.started_at).toLocaleTimeString('zh-CN')}</td>
-                            <td className="mono">
-                              {r.public_model || r.source_model}
-                              {r.bridged && (
-                                <span style={{ marginLeft: 5 }}>
-                                  <Badge tone="accent">桥接</Badge>
-                                </span>
-                              )}
+                          <tr key={r.id} className="clickable" onClick={() => setRecord(r)}>
+                            <td className="mono nowrap">{new Date(r.finished_at || r.started_at).toLocaleTimeString('zh-CN')}</td>
+                            <td>
+                              <span className="mono">{r.public_model || r.source_model}</span> {r.bridged && <Badge tone="accent">桥接</Badge>}
                             </td>
-                            <td className="mono">
-                              {Math.round(r.ttft_ms ?? r.duration_ms)}ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
+                            <td className="num mono">
+                              {Math.round(r.ttft_ms ?? r.duration_ms)} ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
                             </td>
-                            <td className="mono">{r.tokens ? formatTokenCount(r.tokens.total) : '—'}</td>
-                            <td className="mono">
-                              {formatSingleCost(r.cost_micros, r.currency)} · {outcomeLabels[r.outcome] || r.outcome}
+                            <td className="num mono">{r.tokens ? formatTokenCount(r.tokens.total) : '—'}</td>
+                            <td>
+                              <span className="mono">{formatSingleCost(r.cost_micros, r.currency)}</span> <Badge tone={outcomeTone(r.outcome)}>{outcomeLabels[r.outcome] || r.outcome}</Badge>
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
-                </>
-              )}
-            </div>
+                </Card>
+              </>
+            )}
           </div>
-        </section>
+        </div>
       )}
 
       {tab === 'local' && (
-        <section className="u2-panel">
-          <div className="u2-panel-head">
-            <div>
-              <h2 className="u2-panel-title">本机 Claude / Codex 会话记录</h2>
-              <p className="u2-panel-sub">只读扫描 ~/.claude 与 ~/.codex 本地对话轨迹，仅展示脱敏正文并过滤敏感令牌。</p>
-            </div>
-            <Segmented
-              ariaLabel="本地历史筛选"
-              value={(localFilter || 'all') as 'all' | 'claude' | 'codex'}
-              onChange={(v) => setLocalFilter(v === 'all' ? '' : v)}
-              options={[
-                { id: 'all', label: '全部客户端' },
-                { id: 'claude', label: 'Claude Code' },
-                { id: 'codex', label: 'Codex' },
-              ]}
-            />
-          </div>
-          <div className="u2-split-detail">
-            <div className="u2-list-scroll">
+        <div className="u2-split" role="tabpanel" aria-labelledby="tab-local">
+          <Card
+            title="本机会话文件"
+            sub="只读扫描 ~/.claude 与 ~/.codex，敏感令牌已过滤。"
+            variant="flush"
+            actions={
+              <Segmented
+                ariaLabel="客户端"
+                value={localFilter}
+                onChange={setLocalFilter}
+                options={[
+                  { id: 'all', label: '全部' },
+                  { id: 'claude', label: 'Claude' },
+                  { id: 'codex', label: 'Codex' },
+                ]}
+              />
+            }
+          >
+            <div className="u2-split-list">
               {localList.length === 0 ? (
-                <div className="u2-chart-empty">本机暂无可读的 ~/.claude 或 ~/.codex 会话文件。</div>
+                <EmptyState compact text={loading ? '正在加载…' : '本机没有可读取的会话文件。'} />
               ) : (
                 localList.map((s) => {
                   const key = `${s.client}:${s.id}`;
@@ -617,21 +627,18 @@ export function V2Observability({
                       className={`u2-list-item ${selectedLocalKey === key ? 'active' : ''}`}
                       onClick={() => {
                         setSelectedLocalKey(key);
-                        void withDeadline((sig) =>
-                          request(`/local-sessions/${s.client}/${encodeURIComponent(s.id)}`, 'GET', undefined, sig),
-                        )
+                        setLocalDetail(null);
+                        void withDeadline((sig) => request(`/local-sessions/${s.client}/${encodeURIComponent(s.id)}`, 'GET', undefined, sig))
                           .then((res) => setLocalDetail(res as LocalSessionDetail))
                           .catch((e) => notify('bad', operationError(e)));
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                      <span className="row-between">
                         <Badge tone="accent">{s.client}</Badge>
-                        <span className="u2-hint mono">{s.message_count} 条消息</span>
-                      </div>
-                      <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {s.title || s.id}
-                      </strong>
-                      <span className="u2-hint mono" style={{ fontSize: 11 }}>
+                        <span className="u2-hint mono">{s.message_count} 条</span>
+                      </span>
+                      <strong className="truncate">{s.title || s.id}</strong>
+                      <span className="u2-hint mono">
                         {bytes(s.size_bytes)} · {new Date(s.updated_at).toLocaleString('zh-CN')}
                       </span>
                     </button>
@@ -639,252 +646,253 @@ export function V2Observability({
                 })
               )}
             </div>
-
-            <div className="u2-list-scroll">
-              {!localDetail ? (
-                <div className="u2-chart-empty" style={{ height: 320 }}>
-                  选择左侧任意本机对话查看记录。
-                </div>
-              ) : (
-                localDetail.messages.map((m, idx) => (
-                  <div className="u2-panel" key={idx} style={{ padding: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Badge tone={m.role === 'user' ? 'accent' : 'ok'}>{m.role}</Badge>
+          </Card>
+          <div className="stack">
+            {!selectedLocalKey ? (
+              <EmptyState icon="history" title="选择一个本机会话" text="查看 Claude Code / Codex 的历史对话内容。" />
+            ) : !localDetail ? (
+              <div className="u2-empty">
+                <Spinner />
+                <span>正在读取…</span>
+              </div>
+            ) : (
+              <div className="u2-local-messages">
+                {localDetail.messages.map((m, idx) => (
+                  <div className={`u2-local-msg ${m.role === 'user' ? 'user' : ''}`} key={`${idx}-${m.timestamp || ''}`}>
+                    <div className="row-between">
+                      <Badge tone={m.role === 'user' ? 'accent' : 'ok'}>{m.role === 'user' ? '用户' : m.role === 'assistant' ? '助手' : m.role}</Badge>
                       <span className="u2-hint mono">{m.model || ''}</span>
                     </div>
-                    <pre className="u2-code-block" style={{ maxHeight: 220 }}>
-                      {m.content}
-                    </pre>
+                    <pre className="u2-code-block">{m.content}</pre>
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
-        </section>
+        </div>
       )}
 
       {tab === 'inspector' && (
-        <section className="u2-panel">
-          <div className="u2-panel-head">
-            <div>
-              <h2 className="u2-panel-title">
-                实时抓包调试（按需 15 分钟内存环形缓冲区）
+        <div className="stack-lg" role="tabpanel" aria-labelledby="tab-inspector">
+          <Card
+            title="实时抓包"
+            sub={`开启后在内存中记录最近 ${inspStatus.capacity} 次请求的脱敏请求头与正文，15 分钟后自动关闭并清空。`}
+            icon="eye"
+            tone={inspStatus.enabled ? 'accent' : undefined}
+            actions={
+              <div className="row wrap">
                 <Badge tone={inspStatus.enabled ? 'ok' : 'neutral'} dot>
-                  {inspStatus.enabled ? `捕获开启 (${inspStatus.count}/${inspStatus.capacity})` : '已关闭'}
+                  {inspStatus.enabled ? `捕获中 ${inspStatus.count}/${inspStatus.capacity}` : '未开启'}
                 </Badge>
-              </h2>
-              <p className="u2-panel-sub">
-                开启后记录最近 {inspStatus.capacity} 笔请求的完整脱敏 Headers 与 Body，到期自动清空。
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-              <ToggleSwitch
-                label={inspStatus.enabled ? '抓包已启用' : '开启 15 分钟抓包'}
-                checked={inspStatus.enabled}
-                onChange={async (enabled) => {
-                  try {
-                    const res = (await withDeadline((s) =>
-                      request('/inspector/toggle', 'POST', { enabled, ttl_minutes: 15 }, s),
-                    )) as { status: InspectorStatus };
-                    if (res?.status) setInspStatus(res.status);
-                    await loadInspector();
-                    notify('ok', enabled ? '已开启实时抓包（15 分钟后自动过期）' : '已停止抓包');
-                  } catch (caught) {
-                    notify('bad', operationError(caught));
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="u2-btn sm"
-                disabled={inspItems.length === 0}
-                onClick={async () => {
-                  await withDeadline((s) => request('/inspector/clear', 'POST', {}, s));
-                  setInspItems([]);
-                  setInspDetail(null);
-                  await loadInspector();
-                }}
-              >
-                清空缓存
-              </button>
-            </div>
-          </div>
-
-          <div className="u2-split-detail">
-            <div className="u2-list-scroll">
-              {inspItems.length === 0 ? (
-                <div className="u2-chart-empty">
-                  {inspStatus.enabled ? '已就绪，发起模型请求后点击右上角「刷新」即可查看载荷。' : '请先打开「开启 15 分钟抓包」开关。'}
-                </div>
-              ) : (
-                inspItems.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className={`u2-list-item ${inspDetail?.id === item.id ? 'active' : ''}`}
-                    onClick={() => {
-                      void withDeadline((s) => request(`/inspector/${encodeURIComponent(item.id)}`, 'GET', undefined, s))
-                        .then((res) => setInspDetail(res as InspectorEntry))
-                        .catch((e) => notify('bad', operationError(e)));
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                      <strong className="mono">
-                        {item.method} {item.path}
-                      </strong>
-                      <Badge tone={item.status >= 200 && item.status < 300 ? 'ok' : 'bad'}>{item.status}</Badge>
-                    </div>
-                    <div className="u2-hint mono" style={{ fontSize: 11 }}>
-                      {item.public_model || item.source_model || '—'} · {item.duration_ms}ms · {bytes(item.req_bytes)} ➔{' '}
-                      {bytes(item.resp_bytes)}
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <ToggleSwitch label="开启 15 分钟抓包" checked={inspStatus.enabled} onChange={(v) => void toggleInspector(v)} />
+                <button type="button" className="u2-btn sm" disabled={inspItems.length === 0} onClick={() => void clearInspector()}>
+                  <V2Icon name="trash" size={14} />
+                  清空
+                </button>
+              </div>
+            }
+          />
+          <div className="u2-split">
+            <Card variant="flush" title="捕获的请求" sub={inspStatus.enabled ? '每 5 秒自动刷新' : undefined}>
+              <div className="u2-split-list">
+                {inspItems.length === 0 ? (
+                  <EmptyState compact text={inspStatus.enabled ? '已就绪，发起模型请求后会自动出现在这里。' : '请先打开「开启 15 分钟抓包」。'} />
+                ) : (
+                  inspItems.map((item) => (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={`u2-list-item ${inspDetail?.id === item.id ? 'active' : ''}`}
+                      onClick={() =>
+                        void withDeadline((s) => request(`/inspector/${encodeURIComponent(item.id)}`, 'GET', undefined, s))
+                          .then((res) => setInspDetail(res as InspectorEntry))
+                          .catch((e) => notify('bad', operationError(e)))
+                      }
+                    >
+                      <span className="row-between">
+                        <strong className="mono truncate">
+                          {item.method} {item.path}
+                        </strong>
+                        <Badge tone={item.status >= 200 && item.status < 300 ? 'ok' : 'bad'}>{item.status}</Badge>
+                      </span>
+                      <span className="u2-hint mono">
+                        {item.public_model || item.source_model || '—'} · {item.duration_ms} ms · {bytes(item.req_bytes)} → {bytes(item.resp_bytes)}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </Card>
+            <div className="stack">
               {!inspDetail ? (
-                <div className="u2-chart-empty" style={{ height: 320 }}>
-                  点击左侧抓包条目检查脱敏请求/响应头与荷载。
-                </div>
+                <EmptyState icon="eye" title="选择一条捕获记录" text="查看脱敏后的请求 / 响应头与正文。" />
               ) : (
                 <>
-                  <div className="u2-grid-2">
-                    <div>
-                      <div className="u2-hint" style={{ marginBottom: 4 }}>
-                        Request Headers（已脱敏）
-                      </div>
+                  <div className="grid-2">
+                    <div className="stack-xs">
+                      <span className="u2-section-label">请求头（已脱敏）</span>
                       <pre className="u2-code-block">{JSON.stringify(inspDetail.req_headers || {}, null, 2)}</pre>
                     </div>
-                    <div>
-                      <div className="u2-hint" style={{ marginBottom: 4 }}>
-                        Response Headers
-                      </div>
+                    <div className="stack-xs">
+                      <span className="u2-section-label">响应头</span>
                       <pre className="u2-code-block">{JSON.stringify(inspDetail.resp_headers || {}, null, 2)}</pre>
                     </div>
                   </div>
-                  <div>
-                    <div className="u2-hint" style={{ marginBottom: 4 }}>
-                      Request Payload {inspDetail.req_truncated ? '（已截断）' : ''}
+                  {(
+                    [
+                      ['请求正文', inspDetail.req_body, inspDetail.req_truncated],
+                      ['响应正文', inspDetail.resp_body, inspDetail.resp_truncated],
+                    ] as [string, string | undefined, boolean | undefined][]
+                  ).map(([label, body, truncated]) => (
+                    <div className="stack-xs" key={label}>
+                      <div className="row-between">
+                        <span className="u2-section-label">
+                          {label}
+                          {truncated ? '（已截断）' : ''}
+                        </span>
+                        <CopyButton value={body || ''} notify={notify} />
+                      </div>
+                      <pre className="u2-code-block">{body || '（空）'}</pre>
                     </div>
-                    <pre className="u2-code-block">{inspDetail.req_body || '（空）'}</pre>
-                  </div>
-                  <div>
-                    <div className="u2-hint" style={{ marginBottom: 4 }}>
-                      Response Payload {inspDetail.resp_truncated ? '（已截断）' : ''}
-                    </div>
-                    <pre className="u2-code-block">{inspDetail.resp_body || '（空）'}</pre>
-                  </div>
+                  ))}
                 </>
               )}
             </div>
           </div>
-        </section>
+        </div>
       )}
 
-      {/* Pricing Override Drawer */}
-      <Drawer
-        open={pricingOpen}
-        title="模型单价覆盖规则（每百万 Token）"
-        subtitle="自定义模式会优先于内置价格表生效，支持通配符前缀（如 gpt-4*、deepseek*）。"
-        onClose={() => setPricingOpen(false)}
-      >
-        <div className="u2-form-grid">
-          <div className="u2-field">
-            <label>模型匹配模式</label>
-            <input
-              className="u2-input mono"
-              placeholder="例如 claude-sonnet-4* 或 gpt-4.1"
-              value={rule.model_pattern}
-              onChange={(e) => setRule((r) => ({ ...r, model_pattern: e.target.value }))}
-            />
-          </div>
-          <div className="u2-field">
-            <label>计价币种</label>
-            <select
-              className="u2-select"
-              value={rule.currency}
-              onChange={(e) => setRule((r) => ({ ...r, currency: e.target.value === 'CNY' ? 'CNY' : 'USD' }))}
-            >
-              <option value="USD">USD ($)</option>
-              <option value="CNY">CNY (¥)</option>
-            </select>
-          </div>
-          <div className="u2-field">
-            <label>输入单价 / 1M</label>
-            <input
-              className="u2-input mono"
-              type="number"
-              step="0.01"
-              value={rule.input_per_m}
-              onChange={(e) => setRule((r) => ({ ...r, input_per_m: Number(e.target.value) }))}
-            />
-          </div>
-          <div className="u2-field">
-            <label>输出单价 / 1M</label>
-            <input
-              className="u2-input mono"
-              type="number"
-              step="0.01"
-              value={rule.output_per_m}
-              onChange={(e) => setRule((r) => ({ ...r, output_per_m: Number(e.target.value) }))}
-            />
-          </div>
-        </div>
-        <div>
-          <button
-            type="button"
-            className="u2-btn primary sm"
-            disabled={!rule.model_pattern.trim() || !pricing}
-            onClick={() => {
-              if (!pricing) return;
-              const next = [...pricing.overrides.filter((x) => x.model_pattern !== rule.model_pattern.trim()), { ...rule, model_pattern: rule.model_pattern.trim() }];
-              void saveOverrides(next);
-            }}
-          >
-            保存 / 覆盖此规则
-          </button>
-        </div>
-
-        <div className="u2-table-wrap">
-          <table className="u2-table">
-            <thead>
-              <tr>
-                <th>模式</th>
-                <th>来源</th>
-                <th>输入 / 输出 (/1M)</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(pricing?.catalog || []).map((entry) => (
-                <tr key={entry.model_pattern}>
-                  <td className="mono">{entry.model_pattern}</td>
-                  <td>
-                    <Badge tone={entry.built_in ? 'neutral' : 'accent'}>{entry.built_in ? '内置' : '自定义'}</Badge>
-                  </td>
-                  <td className="mono">
-                    {entry.currency === 'CNY' ? '¥' : '$'}
-                    {fmt(entry.input_per_m, 2)} / {fmt(entry.output_per_m, 2)}
-                  </td>
-                  <td>
-                    {!entry.built_in && pricing && (
-                      <button
-                        type="button"
-                        className="u2-btn danger sm"
-                        onClick={() => void saveOverrides(pricing.overrides.filter((x) => x.model_pattern !== entry.model_pattern))}
-                      >
-                        移除
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {/* Request detail */}
+      <Drawer open={Boolean(record)} title="请求详情" subtitle={record ? new Date(record.finished_at || record.started_at).toLocaleString('zh-CN') : ''} onClose={() => setRecord(null)}>
+        {record && (
+          <>
+            <div className="row wrap">
+              <Badge tone={outcomeTone(record.outcome)}>
+                {outcomeLabels[record.outcome] || record.outcome} {record.http_status || ''}
+              </Badge>
+              {record.bridged && <Badge tone="accent">协议桥接</Badge>}
+              {record.streaming && <Badge>流式</Badge>}
+            </div>
+            <div className="u2-kv-list">
+              <KVRow label="对外模型" value={record.public_model || '—'} mono />
+              <KVRow label="上游模型" value={record.source_model || '—'} mono />
+              {record.response_model && <KVRow label="响应模型" value={record.response_model} mono />}
+              <KVRow label="服务商" value={record.provider_name || record.provider_id || '—'} />
+              <KVRow label="客户端" value={record.client_id || 'api'} />
+              <KVRow label="接口" value={`${record.protocol} · ${record.endpoint}`} mono />
+              {record.error_code && <KVRow label="错误码" value={<span className="text-bad">{record.error_code}</span>} mono />}
+              <KVRow label="总耗时" value={`${Math.round(record.duration_ms)} ms`} mono />
+              <KVRow label="首字延迟" value={record.ttft_ms != null ? `${Math.round(record.ttft_ms)} ms` : '—'} mono />
+              <KVRow label="输出速度" value={record.tps != null ? `${record.tps.toFixed(1)} tok/s` : '—'} mono />
+              {record.tokens && (
+                <>
+                  <KVRow label="输入 Token" value={`${fmt(record.tokens.input)}（新 ${fmt(record.tokens.fresh_input)} · 缓存 ${fmt(record.tokens.cache_read)}）`} mono />
+                  {record.tokens.cache_write > 0 && <KVRow label="缓存写入" value={fmt(record.tokens.cache_write)} mono />}
+                  <KVRow label="输出 Token" value={fmt(record.tokens.output)} mono />
+                  {record.tokens.reasoning > 0 && <KVRow label="推理 Token" value={fmt(record.tokens.reasoning)} mono />}
+                </>
+              )}
+              {!record.tokens && <KVRow label="Token" value="上游未提供用量" />}
+              <KVRow label="费用" value={formatSingleCost(record.cost_micros, record.currency)} mono />
+              {record.tool_calls ? <KVRow label="工具调用" value={`${record.tool_calls} 次`} /> : null}
+              <KVRow label="请求 ID" value={record.id} mono />
+              {record.session_id && <KVRow label="会话 ID" value={record.session_id} mono />}
+              <KVRow label="配置版本" value={`r${record.config_revision}`} mono />
+            </div>
+          </>
+        )}
       </Drawer>
-    </>
+
+      {/* Pricing */}
+      <Drawer open={pricingOpen} title="计费单价（每百万 Token）" subtitle="自定义规则优先于内置价格表；支持前缀通配，例如 gpt-4*、deepseek*。" width={680} onClose={() => setPricingOpen(false)}>
+        <Card variant="inset" title="添加 / 覆盖规则">
+          <div className="u2-form-grid">
+            <Field label="模型匹配模式" error={ruleErrors.model_pattern} htmlFor="price-pattern">
+              <input
+                id="price-pattern"
+                className={`u2-input mono ${ruleErrors.model_pattern ? 'invalid' : ''}`}
+                placeholder="例如 claude-sonnet-4*"
+                value={rule.model_pattern}
+                onChange={(e) => setRule((r) => ({ ...r, model_pattern: e.target.value }))}
+              />
+            </Field>
+            <Field label="币种" htmlFor="price-currency">
+              <select id="price-currency" className="u2-select" value={rule.currency} onChange={(e) => setRule((r) => ({ ...r, currency: e.target.value === 'CNY' ? 'CNY' : 'USD' }))}>
+                <option value="USD">USD ($)</option>
+                <option value="CNY">CNY (¥)</option>
+              </select>
+            </Field>
+            {(
+              [
+                ['input_per_m', '输入'],
+                ['output_per_m', '输出'],
+                ['cache_read_per_m', '缓存读取'],
+                ['cache_write_per_m', '缓存写入'],
+              ] as [keyof ModelPrice, string][]
+            ).map(([key, label]) => (
+              <Field key={key} label={`${label} / 1M`} error={ruleErrors[key]} htmlFor={`price-${key}`}>
+                <input
+                  id={`price-${key}`}
+                  className={`u2-input mono ${ruleErrors[key] ? 'invalid' : ''}`}
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={rule[key] === undefined ? '' : String(rule[key])}
+                  onChange={(e) => setRule((r) => ({ ...r, [key]: e.target.value === '' ? undefined : Number(e.target.value) }))}
+                />
+              </Field>
+            ))}
+          </div>
+          <div>
+            <button type="button" className="u2-btn primary sm" disabled={!pricing} onClick={() => void submitRule()}>
+              保存规则
+            </button>
+          </div>
+        </Card>
+        <Card variant="flush" title="当前价格表">
+          <div className="u2-table-wrap">
+            <table className="u2-table">
+              <thead>
+                <tr>
+                  <th>模式</th>
+                  <th>来源</th>
+                  <th className="num">输入 / 输出</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {(pricing?.catalog || []).length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="u2-table-empty">
+                      {pricing ? '暂无价格条目。' : '正在加载…'}
+                    </td>
+                  </tr>
+                ) : (
+                  pricing!.catalog.map((entry) => (
+                    <tr key={entry.model_pattern}>
+                      <td className="mono">{entry.model_pattern}</td>
+                      <td>
+                        <Badge tone={entry.built_in ? 'neutral' : 'accent'}>{entry.built_in ? '内置' : '自定义'}</Badge>
+                      </td>
+                      <td className="num mono">
+                        {entry.currency === 'CNY' ? '¥' : '$'}
+                        {fmt(entry.input_per_m, 2)} / {fmt(entry.output_per_m, 2)}
+                      </td>
+                      <td className="num">
+                        {!entry.built_in && (
+                          <button type="button" className="u2-btn ghost sm icon-only u2-danger-icon" aria-label={`删除规则 ${entry.model_pattern}`} onClick={() => void removeRule(entry.model_pattern)}>
+                            <V2Icon name="trash" size={14} />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </Drawer>
+    </div>
   );
 }

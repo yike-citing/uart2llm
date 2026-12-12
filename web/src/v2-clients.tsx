@@ -1,42 +1,38 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { request, withDeadline } from './api';
-import {
-  CatalogModel,
-  Client,
-  Plan,
-  bindingResult,
-  canApplyPlan,
-  operationError,
-  planKey,
-} from './aggregation';
+import { CatalogModel, Client, Plan, bindingResult, canApplyPlan, operationError, planKey } from './aggregation';
 import { localProtocolURLs, object } from './model';
-import { Badge, Drawer, Segmented, UIContext, V2Icon, copyText } from './v2-primitives';
+import { Badge, Banner, Card, CopyButton, Drawer, EmptyState, Notify, PageHeader, Segmented, UIContext, V2Icon, copyText, useConfirm } from './v2-primitives';
 
-const clientMeta: Record<string, { title: string; subtitle: string; pathHint: string }> = {
-  claude: {
-    title: 'Claude Code',
-    subtitle: '写入 ~/.claude/settings.json（自动支持原生 Anthropic 与 OpenAI 协议无缝桥接）',
-    pathHint: '~/.claude/settings.json',
-  },
-  codex: {
-    title: 'Codex CLI',
-    subtitle: '写入 ~/.codex/config.toml 与 uart2llm-models.json，支持 Responses / Chat 切换',
-    pathHint: '~/.codex/config.toml',
-  },
-  opencode: {
-    title: 'OpenCode',
-    subtitle: '同步 ~/.config/opencode/opencode.json 中的 provider.uart2llm 与主/快模型',
-    pathHint: '~/.config/opencode/opencode.json',
-  },
+const clientMeta: Record<string, { title: string; blurb: string; pathHint: string }> = {
+  claude: { title: 'Claude Code', blurb: '写入 settings.json，OpenAI 兼容模型自动桥接为 Anthropic 协议', pathHint: '~/.claude/settings.json' },
+  codex: { title: 'Codex CLI', blurb: '写入 config.toml 与模型目录，支持 Responses / Chat 两种协议', pathHint: '~/.codex/config.toml' },
+  opencode: { title: 'OpenCode', blurb: '同步 opencode.json 中的 provider.uart2llm 与主/快模型', pathHint: '~/.config/opencode/opencode.json' },
 };
 
-export function V2Clients({
-  ui: u,
-  notify,
-}: {
-  ui: UIContext;
-  notify: (kind: 'ok' | 'bad', text: string) => void;
-}) {
+export type ClientSelection = { model: string; fast: string; wire: string };
+
+/** Describes what "应用" would change compared with the currently bound configuration. */
+export function clientPendingChange(client: Pick<Client, 'id' | 'binding'>, sel: ClientSelection): { changed: boolean; items: string[] } {
+  const b = client.binding;
+  const bound = b?.state === 'active';
+  const items: string[] = [];
+  if (!bound) {
+    if (sel.model) items.push(`接管并使用 ${sel.model}`);
+    return { changed: Boolean(sel.model), items };
+  }
+  if (sel.model && sel.model !== b?.model) items.push(`主模型 ${b?.model || '—'} → ${sel.model}`);
+  if ((client.id === 'claude' || client.id === 'opencode') && sel.fast !== (b?.fast_model || '')) {
+    items.push(`快速模型 ${b?.fast_model || '跟随主模型'} → ${sel.fast || '跟随主模型'}`);
+  }
+  if (client.id === 'codex' && sel.wire && sel.wire !== (b?.wire_api || 'responses')) {
+    items.push(`协议 ${b?.wire_api || 'responses'} → ${sel.wire}`);
+  }
+  return { changed: items.length > 0, items };
+}
+
+export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify: Notify; onNavigate?: (page: string) => void }) {
+  const confirm = useConfirm();
   const [clients, setClients] = useState<Client[]>([]);
   const [catalogByClient, setCatalogByClient] = useState<Record<string, CatalogModel[]>>({});
   const [revision, setRevision] = useState(0);
@@ -64,24 +60,19 @@ export function V2Clients({
         withDeadline((s) => request('/catalog?client=claude&switchboard=1', 'GET', undefined, s)),
         withDeadline((s) => request('/catalog?client=opencode&switchboard=1', 'GET', undefined, s)),
       ]);
-      const cliList = Array.isArray((cliRes as { clients?: Client[] })?.clients)
-        ? (cliRes as { clients: Client[] }).clients
-        : [];
-      const cats: Record<string, CatalogModel[]> = {
-        codex: Array.isArray((codexCat as { models?: CatalogModel[] })?.models) ? (codexCat as { models: CatalogModel[] }).models : [],
-        claude: Array.isArray((claudeCat as { models?: CatalogModel[] })?.models) ? (claudeCat as { models: CatalogModel[] }).models : [],
-        opencode: Array.isArray((openCat as { models?: CatalogModel[] })?.models) ? (openCat as { models: CatalogModel[] }).models : [],
-      };
+      const list = (v: unknown) => (Array.isArray((v as { models?: CatalogModel[] })?.models) ? (v as { models: CatalogModel[] }).models : []);
+      const cliList = Array.isArray((cliRes as { clients?: Client[] })?.clients) ? (cliRes as { clients: Client[] }).clients : [];
+      const cats: Record<string, CatalogModel[]> = { codex: list(codexCat), claude: list(claudeCat), opencode: list(openCat) };
       setClients(cliList);
       setCatalogByClient(cats);
       setRevision(Number((claudeCat as { revision?: number })?.revision ?? (codexCat as { revision?: number })?.revision ?? 0));
       setModelSel((prev) => {
         const next = { ...prev };
         for (const c of cliList) {
-          const list = cats[c.id] || [];
+          const models = cats[c.id] || [];
           const bound = c.binding?.model;
-          if (bound && list.some((m) => m.public_model === bound)) next[c.id] = bound;
-          else if (!next[c.id] || !list.some((m) => m.public_model === next[c.id])) next[c.id] = list[0]?.public_model || '';
+          if (bound && models.some((m) => m.public_model === bound)) next[c.id] = bound;
+          else if (!next[c.id] || !models.some((m) => m.public_model === next[c.id])) next[c.id] = models[0]?.public_model || '';
         }
         return next;
       });
@@ -112,362 +103,348 @@ export function V2Clients({
     void loadAll();
   }, [loadAll, u.config.revision]);
 
-  const liveSwitch = async (c: Client) => {
-    const model = modelSel[c.id];
-    if (!model) return;
+  const titleOf = (c: Client) => clientMeta[c.id]?.title || c.name || c.id;
+
+  const withClientLock = async (c: { id: string }, label: string, fn: () => Promise<void>) => {
     setBusyClient(c.id);
     try {
-      const body: Record<string, string> = { model };
-      if ((c.id === 'claude' || c.id === 'opencode') && fastSel[c.id]) body.fast_model = fastSel[c.id];
-      if (c.id === 'codex' && wireSel[c.id]) body.wire_api = wireSel[c.id];
-      const res = (await withDeadline((s) => request(`/clients/${c.id}/switch`, 'POST', body, s))) as {
-        binding?: Client['binding'];
-      };
+      await u.run(
+        async () => {
+          try {
+            await fn();
+          } catch (caught) {
+            // Keep the integration-specific wording (e.g. 409 "重新检测并预览").
+            throw new Error(operationError(caught));
+          }
+        },
+        '',
+        label,
+      );
+    } finally {
+      setBusyClient('');
+    }
+  };
+
+  const bodyFor = (c: Client, extra: Record<string, unknown> = {}) => {
+    const body: Record<string, unknown> = { model: modelSel[c.id], ...extra };
+    if ((c.id === 'claude' || c.id === 'opencode') && fastSel[c.id]) body.fast_model = fastSel[c.id];
+    if (c.id === 'codex' && wireSel[c.id]) body.wire_api = wireSel[c.id];
+    return body;
+  };
+
+  const applySwitch = (c: Client) =>
+    withClientLock(c, `正在写入 ${titleOf(c)} 配置`, async () => {
+      const res = (await withDeadline((s) => request(`/clients/${c.id}/switch`, 'POST', bodyFor(c), s))) as { binding?: Client['binding'] };
       const outcome = res?.binding ? bindingResult(res.binding) : { ok: true, text: '客户端配置已应用。' };
-      notify(outcome.ok ? 'ok' : 'bad', `${c.name || c.id}：${outcome.text}`);
+      notify(outcome.ok ? 'ok' : 'bad', `${titleOf(c)}：${outcome.text}`);
       setPlan(null);
       await loadAll();
-    } catch (caught) {
-      notify('bad', operationError(caught));
-    } finally {
-      setBusyClient('');
-    }
-  };
+    });
 
-  const previewPlan = async (c: Client) => {
-    const model = modelSel[c.id];
-    if (!model) return;
-    setBusyClient(c.id);
-    try {
-      const body: Record<string, unknown> = {
-        model,
-        revision,
-        version: c.version || '',
-        switchboard: true,
-      };
-      if ((c.id === 'claude' || c.id === 'opencode') && fastSel[c.id]) body.fast_model = fastSel[c.id];
-      if (c.id === 'codex' && wireSel[c.id]) body.wire_api = wireSel[c.id];
-      const result = (await withDeadline((s) => request(`/clients/${c.id}/plan`, 'POST', body, s))) as Plan;
+  const previewPlan = (c: Client) =>
+    withClientLock(c, `正在生成 ${titleOf(c)} 改动预览`, async () => {
+      const result = (await withDeadline((s) =>
+        request(`/clients/${c.id}/plan`, 'POST', bodyFor(c, { revision, version: c.version || '', switchboard: true }), s),
+      )) as Plan;
       setPlan(result);
-      setPlanExpected(planKey(c.id, model, c.version || '', revision));
-    } catch (caught) {
-      notify('bad', operationError(caught));
-    } finally {
-      setBusyClient('');
-    }
-  };
+      setPlanExpected(planKey(c.id, modelSel[c.id], c.version || '', revision));
+    });
 
-  const applyPlan = async () => {
+  const applyPlan = () => {
     if (!plan) return;
-    setBusyClient(plan.client_id);
-    try {
-      const res = (await withDeadline((s) =>
-        request(`/clients/${plan.client_id}/apply`, 'POST', { plan_id: plan.plan_id, revision: plan.revision }, s),
-      )) as { binding?: Client['binding'] };
+    void withClientLock({ id: plan.client_id }, '正在写入配置', async () => {
+      const res = (await withDeadline((s) => request(`/clients/${plan.client_id}/apply`, 'POST', { plan_id: plan.plan_id, revision: plan.revision }, s))) as {
+        binding?: Client['binding'];
+      };
       const outcome = res?.binding ? bindingResult(res.binding) : { ok: true, text: '客户端配置已写入。' };
       notify(outcome.ok ? 'ok' : 'bad', outcome.text);
       setPlan(null);
       await loadAll();
-    } catch (caught) {
-      notify('bad', operationError(caught));
-    } finally {
-      setBusyClient('');
-    }
+    });
   };
 
   const restoreClient = async (c: Client) => {
-    setBusyClient(c.id);
-    try {
-      const res = (await withDeadline((s) => request(`/clients/${c.id}/restore`, 'POST', {}, s))) as {
-        binding?: Client['binding'];
-      };
+    const ok = await confirm({
+      title: `恢复 ${titleOf(c)} 的原配置？`,
+      message: '将用接入前自动备份的配置文件覆盖当前配置，该客户端将不再经过本机代理。',
+      confirmText: '恢复原配置',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    await withClientLock(c, `正在恢复 ${titleOf(c)} 配置`, async () => {
+      const res = (await withDeadline((s) => request(`/clients/${c.id}/restore`, 'POST', {}, s))) as { binding?: Client['binding'] };
       const outcome = res?.binding ? bindingResult(res.binding, true) : { ok: true, text: '已恢复接入前配置。' };
       notify(outcome.ok ? 'ok' : 'bad', outcome.text);
       await loadAll();
-    } catch (caught) {
-      notify('bad', operationError(caught));
-    } finally {
-      setBusyClient('');
-    }
+    });
   };
 
   const urls = localProtocolURLs(u.config.effective_listeners?.api_listen);
   const canApply = plan
     ? canApplyPlan(
         plan,
-        planKey(
-          plan.client_id,
-          modelSel[plan.client_id] || plan.model,
-          clients.find((x) => x.id === plan.client_id)?.version || '',
-          revision,
-        ),
+        planKey(plan.client_id, modelSel[plan.client_id] || plan.model, clients.find((x) => x.id === plan.client_id)?.version || '', revision),
         planExpected,
         revision,
       )
     : false;
 
   return (
-    <>
-      <header className="u2-page-head">
-        <div>
-          <h1>软件一键接入（自动完成凭据配置）</h1>
-          <p>全自动为 Claude Code / Codex / OpenCode 写入配置并生成专属安全令牌，无需手动生成或复制任何密钥。</p>
-        </div>
-        <div className="u2-page-actions">
+    <div className="stack-lg">
+      <PageHeader
+        title="编程工具接入"
+        subtitle="一键为 Claude Code / Codex / OpenCode 写入本机代理配置，无需手动复制密钥。"
+        actions={
           <button type="button" className="u2-btn" disabled={loading} onClick={() => void loadAll()}>
             <V2Icon name="refresh" size={15} />
-            重新检测本机客户端
+            重新检测
           </button>
+        }
+      />
+
+      {loading && clients.length === 0 ? (
+        <div className="grid-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="u2-card">
+              <div className="u2-skeleton" style={{ height: 20, width: '40%' }} />
+              <div className="u2-skeleton" style={{ height: 14 }} />
+              <div className="u2-skeleton" style={{ height: 36 }} />
+            </div>
+          ))}
         </div>
-      </header>
-
-      <section className="u2-grid-3">
-        {clients.map((c) => {
-          const meta = clientMeta[c.id] || { title: c.name || c.id, subtitle: c.config_path, pathHint: c.config_path };
-          const models = catalogByClient[c.id] || [];
-          const isBound = c.binding?.state === 'active';
-          const selected = modelSel[c.id] || '';
-          const selectedObj = models.find((m) => m.public_model === selected);
-          const busy = busyClient === c.id || u.blocked;
-
-          return (
-            <article className={`u2-client-card ${isBound ? 'bound' : ''}`} key={c.id}>
-              <div className="u2-panel-head">
-                <div>
-                  <h2 className="u2-panel-title">
-                    {meta.title}
-                    <Badge tone={isBound ? 'ok' : c.available ? 'neutral' : 'warn'} dot>
-                      {isBound ? '已接管' : c.available ? '未接管' : '未安装 CLI'}
-                    </Badge>
-                  </h2>
-                  <p className="u2-panel-sub">{meta.subtitle}</p>
+      ) : clients.length === 0 ? (
+        <EmptyState icon="plug" title="未检测到可接入的客户端" text="请确认本机已安装 Claude Code、Codex 或 OpenCode 后点击「重新检测」。" />
+      ) : (
+        <section className="grid-3 u2-client-grid">
+          {clients.map((c) => {
+            const meta = clientMeta[c.id] || { title: c.name || c.id, blurb: c.config_path, pathHint: c.config_path };
+            const models = catalogByClient[c.id] || [];
+            const bound = c.binding?.state === 'active';
+            const sel: ClientSelection = { model: modelSel[c.id] || '', fast: fastSel[c.id] || '', wire: wireSel[c.id] || '' };
+            const pending = clientPendingChange(c, sel);
+            const selectedObj = models.find((m) => m.public_model === sel.model);
+            const busy = busyClient === c.id;
+            const disabled = busy || u.blocked;
+            return (
+              <article key={c.id} className={`u2-card u2-client-card ${bound ? 'bound' : ''}`}>
+                <div className="u2-card-head">
+                  <div className="u2-card-heading">
+                    <span className="u2-card-icon">
+                      <V2Icon name="terminal" size={18} />
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <h2 className="u2-card-title">{meta.title}</h2>
+                      <p className="u2-card-sub">{meta.blurb}</p>
+                    </div>
+                  </div>
+                  <Badge tone={bound ? 'ok' : c.available ? 'neutral' : 'warn'} dot>
+                    {bound ? '已接管' : c.available ? '未接管' : '未安装'}
+                  </Badge>
                 </div>
-              </div>
 
-              <div className="u2-kv-grid">
-                <div className="u2-kv">
-                  <span>配置文件路径</span>
-                  <strong className="mono">{c.config_path || meta.pathHint}</strong>
+                <div className="u2-client-path mono truncate" title={c.config_path || meta.pathHint}>
+                  <V2Icon name="logs" size={13} />
+                  {c.config_path || meta.pathHint}
                 </div>
-                <div className="u2-kv">
-                  <span>当前模型 / 状态</span>
-                  <strong className="mono">{c.binding?.model || (c.state === 'unconfigured' ? '尚未绑定' : c.state) || '尚未绑定'}</strong>
-                </div>
-              </div>
 
-              <div className="u2-field">
-                <label>
-                  <span>主模型 (Primary Model)</span>
-                  {selectedObj?.bridged && <Badge tone="accent">OpenAI ➔ Anthropic 桥接</Badge>}
-                </label>
-                <select
-                  className="u2-select mono"
-                  value={selected}
-                  disabled={busy || models.length === 0}
-                  onChange={(e) => setModelSel((p) => ({ ...p, [c.id]: e.target.value }))}
-                >
-                  {models.length === 0 ? (
-                    <option value="">请先在「上游与模型」中发布模型</option>
-                  ) : (
-                    models.map((m) => (
-                      <option key={m.id} value={m.public_model}>
-                        {m.public_model} — {m.provider_name}
-                        {m.bridged ? ' [自动桥接]' : ' [原生协议]'}
-                      </option>
-                    ))
+                <div className="u2-client-state">
+                  <span className="u2-hint">当前生效</span>
+                  <strong className="mono truncate">{bound ? c.binding?.model : '未经过本机代理'}</strong>
+                  {pending.changed && bound && (
+                    <div className="u2-client-pending">
+                      {pending.items.map((t) => (
+                        <span key={t}>
+                          <V2Icon name="arrow" size={12} /> {t}
+                        </span>
+                      ))}
+                    </div>
                   )}
-                </select>
-              </div>
-
-              {(c.id === 'claude' || c.id === 'opencode') && (
-                <div className="u2-field">
-                  <label>快速轻量模型 (Fast / Haiku 模型，可选)</label>
-                  <select
-                    className="u2-select mono"
-                    value={fastSel[c.id] || ''}
-                    disabled={busy || models.length === 0}
-                    onChange={(e) => setFastSel((p) => ({ ...p, [c.id]: e.target.value }))}
-                  >
-                    <option value="">跟随主模型</option>
-                    {models.map((m) => (
-                      <option key={m.id} value={m.public_model}>
-                        {m.public_model} ({m.provider_name})
-                      </option>
-                    ))}
-                  </select>
                 </div>
-              )}
 
-              {c.id === 'codex' && (
-                <div className="u2-field">
-                  <label>Codex Wire API 协议模式</label>
-                  <Segmented
-                    ariaLabel="Codex wire_api 模式"
-                    value={(wireSel.codex || 'responses') as 'responses' | 'chat'}
-                    onChange={(v) => setWireSel((p) => ({ ...p, codex: v }))}
-                    options={[
-                      { id: 'responses', label: 'Responses (推荐)' },
-                      { id: 'chat', label: 'Chat Completions' },
-                    ]}
-                  />
-                </div>
-              )}
-
-              {c.binding?.warnings?.length ? (
-                <div className="u2-alert warn">
-                  <span>{Array.from(new Set(c.binding.warnings)).join('；')}</span>
-                </div>
-              ) : null}
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'auto' }}>
-                <button
-                  type="button"
-                  className="u2-btn primary"
-                  disabled={busy || !selected}
-                  onClick={() => void liveSwitch(c)}
-                >
-                  <V2Icon name="bolt" size={14} />
-                  {busyClient === c.id ? '写入中…' : '一键热切换'}
-                </button>
-                <button type="button" className="u2-btn" disabled={busy || !selected} onClick={() => void previewPlan(c)}>
-                  预览 Diff
-                </button>
-                <button
-                  type="button"
-                  className="u2-btn ghost"
-                  disabled={busy || c.state === 'unconfigured'}
-                  onClick={() => void restoreClient(c)}
-                >
-                  恢复原配置
-                </button>
-              </div>
-            </article>
-          );
-        })}
-      </section>
-
-      {/* Manual SDK / Custom App Endpoints & Token */}
-      <details className="u2-advanced">
-        <summary>进阶：接入 Cherry Studio / Chatbox / Cursor 或 Python SDK（手动填写入口与令牌）</summary>
-        <section className="u2-panel" style={{ border: 'none', padding: '6px 0 0', boxShadow: 'none', background: 'transparent' }}>
-          <div className="u2-panel-head">
-            <div>
-              <h2 className="u2-panel-title">第三方工具 &amp; SDK 本地入口参数</h2>
-              <p className="u2-panel-sub">如果使用除 Claude Code / Codex / OpenCode 以外的工具，可将下方本机入口与自动生成的令牌填入软件的自定义接口栏。</p>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="u2-btn primary sm"
-                disabled={u.blocked}
-                onClick={() =>
-                  void u.run(async () => {
-                    const res = object(await request('/api-token'));
-                    await copyText(String(res.token || ''));
-                    notify('ok', '本机 API Key 已复制到剪贴板');
-                  }, '本机 API Key 已复制。')
-                }
-              >
-                <V2Icon name="copy" size={14} />
-                复制本机 API Key
-              </button>
-              <button
-                type="button"
-                className="u2-btn sm"
-                disabled={u.blocked}
-                onClick={() =>
-                  void u.run(async () => {
-                    const res = object(await request('/api-token'));
-                    setToken(String(res.token || ''));
-                  }, '令牌将在 30 秒后自动隐藏。')
-                }
-              >
-                <V2Icon name="eye" size={14} />
-                临时显示 30s
-              </button>
-            </div>
-          </div>
-
-          {token && (
-            <div className="u2-alert ok">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
-                <span className="u2-hint">本机 API Key：</span>
-                <code className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {token}
-                </code>
-              </div>
-              <button type="button" className="u2-btn sm" onClick={() => setToken('')}>
-                隐藏
-              </button>
-            </div>
-          )}
-
-          <div className="u2-grid-3">
-            {[
-              { label: 'OpenAI 统一入口 (/v1)', val: urls.openai, hint: '自动分流 Chat Completions 与 Responses' },
-              { label: 'Anthropic SDK Base URL', val: urls.anthropicSDK, hint: 'Claude SDK / Cursor 填入此处（不含 /v1）' },
-              { label: 'Anthropic HTTP 完整前缀', val: urls.anthropicHTTP, hint: '直接调用 /messages 等 REST 端点' },
-            ].map((item) => (
-              <div className="u2-kv" key={item.label}>
-                <span>{item.label}</span>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
-                  <code className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                    {item.val || '等待监听地址…'}
-                  </code>
-                  <button
-                    type="button"
-                    className="u2-btn sm icon-only"
-                    aria-label={`复制 ${item.label}`}
-                    disabled={!item.val}
-                    onClick={() =>
-                      void copyText(item.val)
-                        .then(() => notify('ok', `已复制 ${item.label}`))
-                        .catch((e) => notify('bad', operationError(e)))
+                {models.length === 0 ? (
+                  <EmptyState
+                    compact
+                    text="还没有可供此工具使用的模型。"
+                    action={
+                      onNavigate && (
+                        <button type="button" className="u2-btn sm tonal" onClick={() => onNavigate('providers')}>
+                          去添加模型
+                        </button>
+                      )
                     }
-                  >
-                    <V2Icon name="copy" size={14} />
+                  />
+                ) : (
+                  <div className="stack-sm">
+                    <div className="u2-field">
+                      <label htmlFor={`model-${c.id}`}>
+                        <span>主模型</span>
+                        {selectedObj?.bridged && <Badge tone="accent">协议桥接</Badge>}
+                      </label>
+                      <select
+                        id={`model-${c.id}`}
+                        className="u2-select mono"
+                        value={sel.model}
+                        disabled={disabled}
+                        onChange={(e) => setModelSel((p) => ({ ...p, [c.id]: e.target.value }))}
+                      >
+                        {models.map((m) => (
+                          <option key={m.id} value={m.public_model}>
+                            {m.public_model} — {m.provider_name}
+                            {m.bridged ? '（桥接）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {(c.id === 'claude' || c.id === 'opencode') && (
+                      <div className="u2-field">
+                        <label htmlFor={`fast-${c.id}`}>快速模型（可选）</label>
+                        <select
+                          id={`fast-${c.id}`}
+                          className="u2-select mono"
+                          value={sel.fast}
+                          disabled={disabled}
+                          onChange={(e) => setFastSel((p) => ({ ...p, [c.id]: e.target.value }))}
+                        >
+                          <option value="">跟随主模型</option>
+                          {models.map((m) => (
+                            <option key={m.id} value={m.public_model}>
+                              {m.public_model} — {m.provider_name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {c.id === 'codex' && (
+                      <div className="u2-field">
+                        <span className="u2-field-label">接口协议</span>
+                        <Segmented
+                          ariaLabel="Codex 接口协议"
+                          value={(sel.wire || 'responses') as 'responses' | 'chat'}
+                          disabled={disabled}
+                          onChange={(v) => setWireSel((p) => ({ ...p, codex: v }))}
+                          options={[
+                            { id: 'responses', label: 'Responses（推荐）' },
+                            { id: 'chat', label: 'Chat Completions' },
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {c.binding?.warnings?.length ? <Banner tone="warn">{Array.from(new Set(c.binding.warnings)).join('；')}</Banner> : null}
+
+                <div className="u2-card-foot u2-client-actions">
+                  <button type="button" className="u2-btn ghost sm" disabled={disabled || c.state === 'unconfigured'} onClick={() => void restoreClient(c)}>
+                    恢复原配置
+                  </button>
+                  <span className="grow" />
+                  <button type="button" className="u2-btn sm" disabled={disabled || !sel.model} onClick={() => void previewPlan(c)}>
+                    预览改动
+                  </button>
+                  <button type="button" className="u2-btn primary sm" disabled={disabled || !sel.model || !pending.changed} onClick={() => void applySwitch(c)}>
+                    {busy ? '写入中…' : bound ? '应用' : '一键接管'}
                   </button>
                 </div>
-                <span style={{ marginTop: 4 }}>{item.hint}</span>
-              </div>
-            ))}
-          </div>
+              </article>
+            );
+          })}
         </section>
-      </details>
+      )}
+
+      <Card title="其他工具 / SDK 手动接入" sub="Cherry Studio、Chatbox、Cursor 或 Python SDK 等：把下面的地址和本机 API Key 填入软件的自定义接口设置。" icon="link">
+        <div className="u2-endpoint-list">
+          {[
+            { label: 'OpenAI 兼容地址', val: urls.openai, hint: '同时支持 Chat Completions 与 Responses' },
+            { label: 'Anthropic SDK Base URL', val: urls.anthropicSDK, hint: 'Claude SDK / Cursor 等填写此地址（不含 /v1）' },
+            { label: 'Anthropic HTTP 前缀', val: urls.anthropicHTTP, hint: '直接调用 /messages 等 REST 接口' },
+          ].map((item) => (
+            <div className="u2-endpoint-row" key={item.label}>
+              <div className="stack-xs grow">
+                <span className="strong text-sm">{item.label}</span>
+                <span className="u2-hint">{item.hint}</span>
+              </div>
+              <code className="u2-inline-code u2-endpoint-value">{item.val || '等待监听地址…'}</code>
+              <CopyButton value={item.val} label={`复制 ${item.label}`} notify={notify} iconOnly />
+            </div>
+          ))}
+          <div className="u2-endpoint-row">
+            <div className="stack-xs grow">
+              <span className="strong text-sm">本机 API Key</span>
+              <span className="u2-hint">仅对本机代理有效，不是上游服务商的密钥。</span>
+            </div>
+            <code className="u2-inline-code u2-endpoint-value">{token || '••••••••••••••••'}</code>
+            <button
+              type="button"
+              className="u2-btn ghost sm"
+              disabled={u.blocked}
+              onClick={() =>
+                void u.run(
+                  async () => {
+                    if (token) {
+                      setToken('');
+                      return;
+                    }
+                    const res = object(await request('/api-token'));
+                    setToken(String(res.token || ''));
+                  },
+                  '',
+                  '正在读取本机 API Key',
+                )
+              }
+            >
+              <V2Icon name="eye" size={14} />
+              {token ? '隐藏' : '显示 30 秒'}
+            </button>
+            <button
+              type="button"
+              className="u2-btn ghost sm icon-only"
+              aria-label="复制本机 API Key"
+              title="复制本机 API Key"
+              disabled={u.blocked}
+              onClick={() =>
+                void u.run(
+                  async () => {
+                    const res = object(await request('/api-token'));
+                    await copyText(String(res.token || ''));
+                  },
+                  '本机 API Key 已复制。',
+                  '正在复制本机 API Key',
+                )
+              }
+            >
+              <V2Icon name="copy" size={14} />
+            </button>
+          </div>
+        </div>
+      </Card>
 
       <Drawer
         open={Boolean(plan)}
-        title={`配置写入预览 · ${plan?.client_id || ''}`}
-        subtitle={plan ? `目标模型：${plan.model} · 配置版本 r${plan.revision}` : ''}
+        title={`改动预览 · ${plan ? clientMeta[plan.client_id]?.title || plan.client_id : ''}`}
+        subtitle={plan ? `目标模型 ${plan.model} · 配置版本 r${plan.revision}${plan.restart_required ? ' · 需重启客户端生效' : ''}` : ''}
         onClose={() => setPlan(null)}
         footer={
           <>
             <button type="button" className="u2-btn" onClick={() => setPlan(null)}>
               取消
             </button>
-            <button type="button" className="u2-btn primary" disabled={!canApply || Boolean(busyClient)} onClick={() => void applyPlan()}>
-              确认写入配置并自动备份
+            <button type="button" className="u2-btn primary" disabled={!canApply || Boolean(busyClient) || u.blocked} onClick={applyPlan}>
+              确认写入（自动备份原文件）
             </button>
           </>
         }
       >
         {plan && (
           <>
-            {plan.warnings?.length ? (
-              <div className="u2-alert warn">
-                <span>{Array.from(new Set(plan.warnings)).join('；')}</span>
-              </div>
-            ) : null}
+            {!plan.can_apply && <Banner tone="bad">当前预览不可应用，请重新检测后再试。</Banner>}
+            {plan.warnings?.length ? <Banner tone="warn">{Array.from(new Set(plan.warnings)).join('；')}</Banner> : null}
             {plan.files.map((f) => (
-              <div className="u2-panel" key={f.path} style={{ padding: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <code className="mono" style={{ fontSize: 12 }}>
-                    {f.path}
-                  </code>
-                  <Badge tone="accent">{f.action}</Badge>
-                </div>
+              <Card key={f.path} variant="flush" title={<span className="mono text-sm break">{f.path}</span>} actions={<Badge tone="accent">{f.action}</Badge>}>
                 {f.changes.length === 0 ? (
-                  <span className="u2-hint">内容无需变更或全量生成。</span>
+                  <p className="u2-hint" style={{ padding: '0 20px 16px' }}>
+                    内容无需变更或将完整生成。
+                  </p>
                 ) : (
                   <div className="u2-table-wrap">
                     <table className="u2-table">
@@ -475,28 +452,26 @@ export function V2Clients({
                         <tr>
                           <th>字段</th>
                           <th>原值</th>
-                          <th>新值（脱敏）</th>
+                          <th>新值（已脱敏）</th>
                         </tr>
                       </thead>
                       <tbody>
                         {f.changes.map((ch, idx) => (
-                          <tr key={idx}>
+                          <tr key={`${ch.field}-${idx}`}>
                             <td className="mono">{ch.field}</td>
-                            <td className="mono">{ch.before || '—'}</td>
-                            <td className="mono" style={{ color: 'var(--accent)' }}>
-                              {ch.after}
-                            </td>
+                            <td className="mono muted">{ch.before || '—'}</td>
+                            <td className="mono text-accent">{ch.after}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 )}
-              </div>
+              </Card>
             ))}
           </>
         )}
       </Drawer>
-    </>
+    </div>
   );
 }

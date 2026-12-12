@@ -7,7 +7,7 @@
 ## 1. 编译前端并嵌入 Go（`web/` ➔ `internal/ui/assets/`）
 
 ```powershell
-# 安装依赖、执行 tsc / vite 构建、运行全部 206 项 Vitest 测试并更新 Go 嵌入资源
+# 安装依赖、执行 tsc / vite 构建、运行全部 Vitest 测试并更新 Go 嵌入资源
 .\scripts\build-ui.ps1
 
 # 本机已有 web/node_modules 时可跳过联网安装
@@ -20,13 +20,13 @@
 
 ```powershell
 # 完整 Windows 单文件 GUI 托盘程序
-go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=2.0.0" -o dist\release\uart2llm-agent-windows-x64.exe .\cmd\uart2llm
+go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=0.6.0" -o dist\release\uart2llm-agent-windows-x64.exe .\cmd\uart2llm
 
 # 带标准控制台输出的调试 CLI
 go build -trimpath -o dist\uart2llm-cli.exe .\cmd\uart2llm
 ```
 
-（PowerShell 7 环境中也可直接运行 `.\scripts\build-agent.ps1 -Version 2.0.0`。）
+（PowerShell 7 环境中也可直接运行 `.\scripts\build-agent.ps1 -Version 0.6.0`。）
 
 ---
 

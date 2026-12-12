@@ -50,4 +50,4 @@
    ```powershell
    esptool --chip esp32s3 -p COM4 -b 460800 write-flash 0x0 bootloader.bin 0x8000 partition-table.bin 0xf000 ota_data_initial.bin 0x12000 .local/board-01/pairing.bin 0x20000 uart2llm.bin
    ```
-3. 此后该设备在初始化时读取到 `pairing` 分区中存在预置凭据（无 `auto` 认领标志），将永久拒绝自动重认领；员工在使用时只需打开 Web 控制台 **「串口与网络」**，展开右侧 **`高级选项：手动输入企业预置配对凭据`**，填入 `.local/board-01/pairing.json` 中的用户名密码一次即可。
+3. 此后该设备在初始化时读取到 `pairing` 分区中存在预置凭据（无 `auto` 认领标志），将永久拒绝自动重认领；员工在使用时只需打开 Web 控制台 **「设备与网络 ➔ 连接」**，展开下方的 **`企业预置配对凭据（锁板模式）`**，填入 `.local/board-01/pairing.json` 中的用户名密码一次即可。
