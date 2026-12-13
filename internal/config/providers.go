@@ -125,7 +125,9 @@ func (p Provider) Validate() error {
 	}
 	for k, v := range p.Headers {
 		lk := strings.ToLower(strings.TrimSpace(k))
-		if lk == "authorization" || strings.Contains(lk, "api-key") || strings.Contains(lk, "token") {
+		if strings.Contains(lk, "auth") || strings.Contains(lk, "key") ||
+			strings.Contains(lk, "token") || strings.Contains(lk, "secret") ||
+			strings.Contains(lk, "cookie") {
 			return errors.New("provider headers cannot contain credentials")
 		}
 		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {

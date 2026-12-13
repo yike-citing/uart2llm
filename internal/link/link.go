@@ -74,7 +74,7 @@ func New(rw io.ReadWriteCloser, opts Options) *Link {
 		panic(err)
 	}
 	l.session = binary.LittleEndian.Uint32(seed[:])
-	if l.session == 0 {
+	if l.session == 0 || l.session == ^uint32(0) {
 		l.session = 1
 	}
 	for i := range l.channels {

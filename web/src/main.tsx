@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { loginWithToken, request, withDeadline } from './api';
+import { consumeBootstrapHash, loginWithToken, onAuthRequired, request, withDeadline } from './api';
 import { applyTheme, loadTheme, useTheme } from './theme';
 
 // Apply the saved theme before the first paint to avoid a flash.
@@ -105,6 +105,10 @@ function App() {
 
   useEffect(() => {
     const change = () => {
+      if (location.hash.startsWith('#boot=')) {
+        if (consumeBootstrapHash()) setAttempt((a) => a + 1);
+        return;
+      }
       const next = resolveV2Page(location.hash);
       if (next !== pageRef.current && hasUnsavedChanges()) {
         void confirm({
@@ -242,6 +246,14 @@ function App() {
   );
 
   useEffect(() => {
+    return onAuthRequired(() => {
+      setConnected(false);
+      setLoading(false);
+      setError('本机管理会话已过期，请从系统托盘重新打开控制台或输入管理员令牌。');
+    });
+  }, []);
+
+  useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
@@ -363,16 +375,25 @@ function App() {
 
   useEffect(() => {
     if (!pending && !checkingTransaction) return;
+    if (checkingTransaction && (!state.connected || !state.paired)) {
+      setCheckingTransaction(false);
+      return;
+    }
     let alive = true;
     let running = false;
+    const startedAt = Date.now();
     const timer = setInterval(() => {
       if (running) return;
+      if (checkingTransaction && !pending && Date.now() - startedAt > 35000) {
+        setCheckingTransaction(false);
+        return;
+      }
       running = true;
       void request('/config')
         .then((v) => {
           if (alive) {
             const c = acceptConfig(v);
-            if (!c.device?.pending && c.device) setCheckingTransaction(false);
+            if (!c.device?.pending) setCheckingTransaction(false);
           }
         })
         .catch(() => {})
@@ -384,7 +405,7 @@ function App() {
       alive = false;
       clearInterval(timer);
     };
-  }, [pending, checkingTransaction, acceptConfig]);
+  }, [pending, checkingTransaction, state.connected, state.paired, acceptConfig]);
 
   const d = object(state.device);
   const net = object(d.network);
@@ -438,11 +459,18 @@ function App() {
     return run(
       async () => {
         setCheckingTransaction(true);
+        let patchFailed = false;
         try {
           await request('/config', 'PATCH', { device: patch });
+        } catch (err) {
+          patchFailed = true;
+          throw err;
         } finally {
-          await readConfig();
-          await refresh();
+          const latestCfg = await readConfig().catch(() => null);
+          await refresh().catch(() => {});
+          if (patchFailed && !latestCfg?.device?.pending) {
+            setCheckingTransaction(false);
+          }
         }
       },
       '设备设置已临时应用，请在倒计时内确认保存。',
@@ -594,7 +622,7 @@ function App() {
                         <button
                           type="button"
                           className="u2-btn primary sm"
-                          disabled={blocked || !pending || left === 0}
+                          disabled={blocked || checkingTransaction || !pending || left === 0}
                           onClick={() =>
                             void run(
                               async () => {
@@ -678,7 +706,10 @@ function App() {
               </div>
               {page === 'clients' && <V2Clients ui={ui} notify={notify} onNavigate={navigate} />}
               {page === 'providers' && <V2Providers ui={ui} notify={notify} onNavigate={navigate} />}
-              {page === 'hardware' && <V2Hardware ui={ui} initialTab={hwTab} notify={notify} onNavigate={navigate} />}
+              {/* Hardware stays mounted so an active blank-board ROM flash survives navigation. */}
+              <div style={{ display: page === 'hardware' ? 'contents' : 'none' }} aria-hidden={page !== 'hardware'}>
+                <V2Hardware ui={ui} initialTab={hwTab} notify={notify} onNavigate={navigate} />
+              </div>
               {page === 'observability' && <V2Observability notify={notify} onNavigate={navigate} />}
               {page === 'settings' && <V2Settings ui={ui} theme={theme} onTheme={setTheme} notify={notify} onNavigate={navigate} />}
 

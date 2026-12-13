@@ -35,7 +35,7 @@ import (
 	"uart2llm/internal/ui"
 )
 
-var version = "0.6.0"
+var version = "0.6.1"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] != "serve" {
@@ -252,7 +252,11 @@ func run(args []string) error {
 		if len(args) > 3 {
 			var b []byte
 			if args[3] == "-" {
-				b, e = io.ReadAll(io.LimitReader(os.Stdin, 65537))
+				const maxAdminStdin = int64(config.MaxModelMappingsBytes + 64*1024)
+				b, e = io.ReadAll(io.LimitReader(os.Stdin, maxAdminStdin+1))
+				if e == nil && int64(len(b)) > maxAdminStdin {
+					return fmt.Errorf("admin stdin exceeds %d bytes", maxAdminStdin)
+				}
 			} else {
 				b, e = os.ReadFile(args[3])
 			}
@@ -360,7 +364,7 @@ func adminRequest(c *config.Store, s credentials.Store, method, path string, bod
 		r.Header.Set("Content-Type", "application/json")
 	}
 	headerTimeout := 2 * time.Minute
-	if path == "/firmware" {
+	if path == "/firmware" || path == "/firmware/builtin" || path == "/flash-blank" {
 		headerTimeout = 0
 	}
 	cl := http.Client{Transport: &http.Transport{Proxy: nil, ResponseHeaderTimeout: headerTimeout}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

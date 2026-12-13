@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -163,6 +164,11 @@ func (s *Server) serveAggregation(w http.ResponseWriter, r *http.Request, path s
 			var updatedRevision uint64
 			updated, updatedRevision, _, err = s.Config.AddProviderModelsAtRevision(provider.ID, in.Models, revision)
 			if err == nil {
+				if s.Gateway != nil && s.Secrets != nil {
+					if key, keyErr := s.Secrets.Get(provider.CredentialRef); keyErr == nil && strings.TrimSpace(key) != "" {
+						s.Gateway.ScheduleProviderDiscovery(context.Background(), updated, provider, key, updatedRevision)
+					}
+				}
 				result = s.providerSnapshot(updated, updatedRevision)
 			}
 		}
@@ -522,6 +528,7 @@ func (s *Server) importLegacyProviders(h config.Host, revision uint64) (map[stri
 		existing[p.ID] = true
 	}
 	imported := 0
+	pendingSecrets := map[string]string{}
 	addCandidate := func(id, name, baseURL, protocol, secretSlot string) error {
 		if existing[id] || strings.TrimSpace(baseURL) == "" {
 			return nil
@@ -529,9 +536,7 @@ func (s *Server) importLegacyProviders(h config.Host, revision uint64) (map[stri
 		ref := "provider-" + id
 		key, keyErr := s.Secrets.Get(secretSlot)
 		if keyErr == nil && strings.TrimSpace(key) != "" {
-			if err := s.Secrets.Set(ref, key); err != nil {
-				return err
-			}
+			pendingSecrets[ref] = key
 		}
 		providers = append(providers, config.Provider{
 			ID:             id,
@@ -576,6 +581,21 @@ func (s *Server) importLegacyProviders(h config.Host, revision uint64) (map[stri
 		return out, nil
 	}
 	normalized := config.NormalizeProviders(providers)
+	var existingMappings []config.ModelMapping
+	if h.ModelMappings != nil {
+		existingMappings = *h.ModelMappings
+	}
+	if err := config.ValidateProvidersAndMappings(normalized, existingMappings); err != nil {
+		return nil, err
+	}
+	if err := config.ValidateProviderCredentialRefs(normalized); err != nil {
+		return nil, err
+	}
+	for ref, key := range pendingSecrets {
+		if err := s.Secrets.Set(ref, key); err != nil {
+			return nil, err
+		}
+	}
 	raw, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, err

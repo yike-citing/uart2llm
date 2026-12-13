@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -71,6 +73,7 @@ type port struct {
 	h               syscall.Handle
 	mu              sync.Mutex
 	closed          bool
+	readDeadline    time.Time
 	readMu, writeMu sync.Mutex
 }
 
@@ -159,6 +162,12 @@ func (p *port) SetControlLines(dtr, rts bool) error {
 	}
 	return nil
 }
+func (p *port) SetReadDeadline(t time.Time) error {
+	p.mu.Lock()
+	p.readDeadline = t
+	p.mu.Unlock()
+	return nil
+}
 func (p *port) Flush() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -215,9 +224,21 @@ func (p *port) Read(b []byte) (int, error) {
 	p.readMu.Lock()
 	defer p.readMu.Unlock()
 	for {
+		p.mu.Lock()
+		dl := p.readDeadline
+		p.mu.Unlock()
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			return 0, os.ErrDeadlineExceeded
+		}
 		n, e := p.transfer(b, false)
 		if n > 0 || e != nil {
 			return n, e
+		}
+		p.mu.Lock()
+		dl = p.readDeadline
+		p.mu.Unlock()
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			return 0, os.ErrDeadlineExceeded
 		}
 	}
 }

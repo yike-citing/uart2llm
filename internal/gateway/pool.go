@@ -22,6 +22,7 @@ type poolKey struct {
 	connectTimeout int
 	headerTimeout  int
 	idleTimeout    int
+	queueTimeout   int
 	tlsConfig      *tls.Config
 }
 
@@ -58,7 +59,8 @@ func (p *upstreamPool) currentEpoch(d Dialer) uint64 {
 	return 0
 }
 
-func (p *upstreamPool) transport(d Dialer, key poolKey, queueTimeout int) *http.Transport {
+func (p *upstreamPool) transport(d Dialer, key poolKey) *http.Transport {
+	queueTimeout := key.queueTimeout
 	var staleTrs []*http.Transport
 	var staleConns []*pooledConn
 	defer func() {
@@ -91,7 +93,8 @@ func (p *upstreamPool) transport(d Dialer, key poolKey, queueTimeout int) *http.
 	if idleTimeout <= 0 {
 		idleTimeout = 120 * time.Second
 	}
-	tr := &http.Transport{
+	var tr *http.Transport
+	tr = &http.Transport{
 		Proxy:                 nil,
 		DisableKeepAlives:     false,
 		DisableCompression:    false,
@@ -103,6 +106,10 @@ func (p *upstreamPool) transport(d Dialer, key poolKey, queueTimeout int) *http.
 		ResponseHeaderTimeout: headerTimeout,
 		TLSHandshakeTimeout:   connectTimeout,
 		TLSClientConfig:       key.tlsConfig,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout: 15 * time.Second,
+			PingTimeout:     5 * time.Second,
+		},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			dialWait := connectTimeout
 			if queueTimeout > 0 && time.Duration(queueTimeout)*time.Second < dialWait {
@@ -116,6 +123,11 @@ func (p *upstreamPool) transport(d Dialer, key poolKey, queueTimeout int) *http.
 				if err == nil {
 					pc := &pooledConn{Conn: &idleConn{Conn: c, idle: idleTimeout}, pool: p}
 					p.mu.Lock()
+					if p.items == nil || p.items[key] != tr {
+						p.mu.Unlock()
+						_ = c.Close()
+						return nil, net.ErrClosed
+					}
 					if p.conns == nil {
 						p.conns = make(map[*pooledConn]struct{})
 					}

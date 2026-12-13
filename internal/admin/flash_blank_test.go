@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"uart2llm/internal/espflash"
 	"uart2llm/internal/serialport"
@@ -65,10 +66,11 @@ func (f *fakeROMSerial) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (f *fakeROMSerial) Close() error                 { return nil }
-func (f *fakeROMSerial) SetMode(int, bool) error      { return nil }
-func (f *fakeROMSerial) SetControlLines(bool, bool) error { return nil }
-func (f *fakeROMSerial) Flush() error                 { return nil }
+func (f *fakeROMSerial) Close() error                       { return nil }
+func (f *fakeROMSerial) SetMode(int, bool) error            { return nil }
+func (f *fakeROMSerial) SetControlLines(bool, bool) error   { return nil }
+func (f *fakeROMSerial) SetReadDeadline(time.Time) error    { return nil }
+func (f *fakeROMSerial) Flush() error                       { return nil }
 
 func TestFlashBlankPresetsAndStreaming(t *testing.T) {
 	s := testAdmin(t)

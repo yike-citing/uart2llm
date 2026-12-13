@@ -46,6 +46,8 @@ def main() -> int:
                                 "-DCONFIG_ESP_CONSOLE_UART_TX_GPIO=43", "-DCONFIG_ESP_CONSOLE_UART_RX_GPIO=44"], False, True),
         ("console-pin", ["-DCONFIG_ESP_CONSOLE_UART=1", "-DCONFIG_ESP_CONSOLE_UART_NUM=0",
                          "-DCONFIG_ESP_CONSOLE_UART_TX_GPIO=4", "-DCONFIG_ESP_CONSOLE_UART_RX_GPIO=44"], False, True),
+        ("boot-gpio0", ["-UCONFIG_U2_CELLULAR_POWER_ENABLE_GPIO", "-DCONFIG_U2_CELLULAR_POWER_ENABLE_GPIO=0"], False, True),
+        ("nonexistent-gpio23", ["-UCONFIG_U2_CELLULAR_UART_TX", "-DCONFIG_U2_CELLULAR_UART_TX=23"], False, True),
         ("rndis-power", ["-DCONFIG_U2_CELLULAR_RNDIS_DRIVER=1",
                          "-DCONFIG_U2_CELLULAR_USB_HOST_WIRED=1",
                          "-DCONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO=9",

@@ -28,6 +28,20 @@ type Dialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
 }
 
+type legacyAnthropicBridgeKey struct{}
+
+// WithLegacyAnthropicBridge marks an internal admin playground request so that
+// when no model mappings are configured and Anthropic is disabled in legacy
+// single-upstream mode, the gateway bridges the request onto UpstreamURL.
+func WithLegacyAnthropicBridge(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyAnthropicBridgeKey{}, true)
+}
+
+func hasLegacyAnthropicBridge(ctx context.Context) bool {
+	v, _ := ctx.Value(legacyAnthropicBridgeKey{}).(bool)
+	return v
+}
+
 var errRequestBodyTooLarge = errors.New("request body exceeds 2097152 bytes")
 
 type Gateway struct {
@@ -234,8 +248,12 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		if observedKey != "" && selectedProvider.ID == "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
 			g.observeOpenAIRequest(cfg, revision, observedKey, selected.protocol, observedAlternate, o.status, success && o.terminalSeen)
 		}
-		if observedKey != "" && observedProvider.ID != "" && selectedProvider.ID != "" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation && o.upstreamAttempted {
-			g.observeProviderOpenAIRequest(observedProvider, observedKey, revision, selected.protocol, observedProviderPath, o.status, success && o.terminalSeen)
+		wireProto := selected.protocol
+		if bridged {
+			wireProto = ProtocolChat
+		}
+		if observedKey != "" && observedProvider.ID != "" && selectedProvider.ID != "" && (wireProto == ProtocolChat || wireProto == ProtocolResponses) && selected.generation && o.upstreamAttempted {
+			g.observeProviderOpenAIRequest(observedProvider, observedKey, revision, wireProto, observedProviderPath, o.status, success && o.terminalSeen)
 			if !success {
 				// A failed real request does not replay or switch providers. It may,
 				// however, trigger the bounded OPTIONS discovery for the next request.
@@ -344,13 +362,21 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		}
 	}
 	selectedProvider, upstreamModel, mapped, bridged = g.providerRoute(cfg, selected, r)
+	legacyBridged := false
+	if selectedProvider.ID == "" && !mapped && selected.protocol == ProtocolAnthropic && !protocolEnabled(cfg, selected.protocol) && hasLegacyAnthropicBridge(r.Context()) && strings.TrimSpace(cfg.UpstreamURL) != "" {
+		if pm, modelErr := requestModel(r); modelErr == nil && strings.TrimSpace(pm) != "" {
+			upstreamModel = strings.TrimSpace(pm)
+			bridged = true
+			legacyBridged = true
+		}
+	}
 	if ledger != nil {
 		ledger.route(cfg, selected, selectedProvider, upstreamModel, mapped, r)
 	}
 	// Legacy protocol switches apply only to the legacy single-upstream service.
 	// A configured mapping selects its named provider and is gated by that
 	// provider's native protocol instead of the old global switch.
-	if selectedProvider.ID == "" && !mapped && !protocolEnabled(cfg, selected.protocol) {
+	if selectedProvider.ID == "" && !mapped && !legacyBridged && !protocolEnabled(cfg, selected.protocol) {
 		g.writeError(w, selected.protocol, 404, "protocol_disabled", string(selected.protocol)+" protocol is disabled")
 		return
 	}
@@ -381,12 +407,16 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		}
 	}
 	g.Requests.Add(1)
-	key, e := g.keyForProvider(cfg, selected.protocol, selectedProvider)
+	wireProtocol := selected.protocol
+	if bridged {
+		wireProtocol = ProtocolChat
+	}
+	key, e := g.keyForProvider(cfg, wireProtocol, selectedProvider)
 	if e != nil || key == "" {
 		g.writeError(w, selected.protocol, 503, "upstream_key_missing", "configure an upstream API key")
 		return
 	}
-	targetURL := g.targetURLForProvider(cfg, selected.protocol, selectedProvider)
+	targetURL := g.targetURLForProvider(cfg, wireProtocol, selectedProvider)
 	target, e := url.Parse(targetURL)
 	if e != nil || target.Scheme != "https" {
 		g.writeError(w, selected.protocol, 500, "invalid_upstream", "invalid upstream configuration")
@@ -400,23 +430,33 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			target.RawPath = escaped
 		}
 	}
-	if selectedProvider.ID == "" && cfg.OpenAIUnified && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) {
+	if selectedProvider.ID == "" && cfg.OpenAIUnified && (wireProtocol == ProtocolChat || wireProtocol == ProtocolResponses) {
 		observedKey = key
 		if routeUsesOpenAIDiscovery(selected) {
-			observedAlternate = g.selectedOpenAIAlternate(cfg, revision, key, selected.protocol)
+			observedAlternate = g.selectedOpenAIAlternate(cfg, revision, key, wireProtocol)
+		} else if legacyBridged {
+			observedAlternate = g.selectedOpenAIAlternate(cfg, revision, key, ProtocolChat)
 		}
-	} else if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) && selected.generation {
+	} else if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (wireProtocol == ProtocolChat || wireProtocol == ProtocolResponses) && selected.generation {
 		observedProvider, observedKey = selectedProvider, key
 	}
 	namedPath := ""
-	if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (selected.protocol == ProtocolChat || selected.protocol == ProtocolResponses) {
-		namedPath = g.cachedProviderPath(selectedProvider, key, revision, selected.protocol)
+	if selectedProvider.ID != "" && selectedProvider.NativeProtocol() == "openai" && (wireProtocol == ProtocolChat || wireProtocol == ProtocolResponses) {
+		namedPath = g.cachedProviderPath(selectedProvider, key, revision, wireProtocol)
 		if selected.generation {
-			observedProviderPath = providerObservationPath(target, r.URL, selected)
+			obsRoute := selected
+			obsURL := r.URL
+			if bridged {
+				obsRoute = route{protocol: ProtocolChat, upstream: "/v1/chat/completions", generation: true, pathAllowed: true}
+				obsURL = &url.URL{Path: "/v1/chat/completions"}
+			}
+			observedProviderPath = providerObservationPath(target, obsURL, obsRoute)
 			if namedPath != "" {
 				observedProviderPath = namedPath
 			}
 		}
+	} else if legacyBridged && observedAlternate {
+		namedPath, _ = targetPathMode(target, &url.URL{Path: "/v1/chat/completions"}, route{protocol: ProtocolChat, upstream: "/v1/chat/completions"}, true)
 	}
 	headerTimeout := cfg.HeaderTimeout
 	if mapped && selectedProvider.TimeoutSeconds > 0 {
@@ -430,9 +470,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 			connectTimeout: cfg.ConnectTimeout,
 			headerTimeout:  headerTimeout,
 			idleTimeout:    cfg.IdleTimeout,
+			queueTimeout:   cfg.QueueTimeout,
 			tlsConfig:      g.TLSConfig,
 		}
-		tr = g.pool.transport(g.Dialer, keyPool, cfg.QueueTimeout)
+		tr = g.pool.transport(g.Dialer, keyPool)
 	} else {
 		// Unpooled fallback disables connection reuse and compression when explicitly requested.
 		tr = &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true, ForceAttemptHTTP2: false, MaxConnsPerHost: 1, ResponseHeaderTimeout: time.Duration(headerTimeout) * time.Second, TLSHandshakeTimeout: time.Duration(cfg.ConnectTimeout) * time.Second, TLSClientConfig: g.TLSConfig}
@@ -445,7 +486,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		defer tr.CloseIdleConnections()
 	}
 	if bridged {
-		g.serveBridgedAnthropic(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r, cfg, selected, selectedProvider, upstreamModel, publicModel, key, target, tr, o, ledger)
+		g.serveBridgedAnthropic(&idleWriter{ResponseWriter: w, idle: time.Duration(cfg.IdleTimeout) * time.Second}, r, cfg, selected, selectedProvider, upstreamModel, publicModel, key, target, namedPath, tr, o, ledger)
 		return
 	}
 	p := &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, BufferPool: buffers{}, ErrorLog: log.New(failureWriter{g}, "", 0), Rewrite: func(pr *httputil.ProxyRequest) {
@@ -1132,18 +1173,19 @@ func (c *inspectCapture) addReq(p []byte) {
 	if len(p) == 0 {
 		return
 	}
+	const captureLimit = inspector.MaxBodyBytes + 256
 	c.mu.Lock()
 	c.reqTotal += len(p)
-	if !c.reqTruncated {
-		rem := inspector.MaxBodyBytes - c.reqBuf.Len()
+	if c.reqBuf.Len() < captureLimit {
+		rem := captureLimit - c.reqBuf.Len()
 		if len(p) <= rem {
 			_, _ = c.reqBuf.Write(p)
 		} else {
-			if rem > 0 {
-				_, _ = c.reqBuf.Write(p[:rem])
-			}
-			c.reqTruncated = true
+			_, _ = c.reqBuf.Write(p[:rem])
 		}
+	}
+	if c.reqTotal > inspector.MaxBodyBytes {
+		c.reqTruncated = true
 	}
 	c.mu.Unlock()
 }
@@ -1152,18 +1194,19 @@ func (c *inspectCapture) addResp(p []byte) {
 	if len(p) == 0 {
 		return
 	}
+	const captureLimit = inspector.MaxBodyBytes + 256
 	c.mu.Lock()
 	c.respTotal += len(p)
-	if !c.respTruncated {
-		rem := inspector.MaxBodyBytes - c.respBuf.Len()
+	if c.respBuf.Len() < captureLimit {
+		rem := captureLimit - c.respBuf.Len()
 		if len(p) <= rem {
 			_, _ = c.respBuf.Write(p)
 		} else {
-			if rem > 0 {
-				_, _ = c.respBuf.Write(p[:rem])
-			}
-			c.respTruncated = true
+			_, _ = c.respBuf.Write(p[:rem])
 		}
+	}
+	if c.respTotal > inspector.MaxBodyBytes {
+		c.respTruncated = true
 	}
 	c.mu.Unlock()
 }

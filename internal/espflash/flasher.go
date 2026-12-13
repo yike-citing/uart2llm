@@ -221,6 +221,14 @@ func (f *Flasher) readFrame(ctx context.Context, timeout time.Duration) ([]byte,
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
+	if f.Port != nil {
+		_ = f.Port.SetReadDeadline(deadline)
+		defer func() {
+			if f.Port != nil {
+				_ = f.Port.SetReadDeadline(time.Time{})
+			}
+		}()
+	}
 	inFrame := false
 	var buf []byte
 	one := make([]byte, 1)
@@ -250,6 +258,12 @@ func (f *Flasher) readFrame(ctx context.Context, timeout time.Duration) ([]byte,
 				}
 			}
 			continue
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("ROM bootloader read timeout")
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, err
@@ -660,7 +674,7 @@ func LoadBundle(dir string) (*Bundle, error) {
 	}
 	return buildBundle(dir, raw, func(relFile string) ([]byte, string, error) {
 		cleanRel := filepath.FromSlash(relFile)
-		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+		if !filepath.IsLocal(relFile) || !filepath.IsLocal(cleanRel) {
 			return nil, "", fmt.Errorf("unsafe flash segment path %q", relFile)
 		}
 		data, err := os.ReadFile(filepath.Join(dir, cleanRel))

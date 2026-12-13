@@ -1,11 +1,15 @@
 package serialport
 
-import "io"
+import (
+	"io"
+	"time"
+)
 
 type Port interface {
 	io.ReadWriteCloser
 	SetMode(baud int, flow bool) error
 	SetControlLines(dtr, rts bool) error
+	SetReadDeadline(t time.Time) error
 	Flush() error
 }
 

@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { request, withDeadline } from './api';
 import { ModelMetadata, ProviderPreset, operationError } from './aggregation';
 import { Obj, number, object, providerIdentity, validateNamespaceURL } from './model';
-import { providerSnapshot, saveProviderFlow } from './provider-flow';
+import { mappingValidation, providerSnapshot, saveProviderFlow } from './provider-flow';
 import { useUnsavedChanges } from './unsaved';
 import {
   Badge,
@@ -121,6 +121,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   const [discSelected, setDiscSelected] = useState<string[]>([]);
   const [discSearch, setDiscSearch] = useState('');
   const [discPath, setDiscPath] = useState('');
+  const discAbortRef = useRef<AbortController | null>(null);
 
   // Metadata
   const [metaKey, setMetaKey] = useState<string | null>(null);
@@ -169,9 +170,23 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     void loadProviders();
   }, [loadProviders]);
 
+  useEffect(() => {
+    return () => {
+      discAbortRef.current?.abort();
+    };
+  }, []);
+
+  const parentRev = Number(u.config.revision || 0);
+  useEffect(() => {
+    if (!loading && !saving && !dirty && parentRev > 0 && revision > 0 && parentRev !== revision) {
+      void loadProviders();
+    }
+  }, [parentRev, revision, loading, saving, dirty, loadProviders]);
+
   /** Refreshes credential flags without discarding staged edits. */
   const refreshCredentialFlags = async () => {
     const snap = providerSnapshot(await withDeadline((s) => request('/providers', 'GET', undefined, s)));
+    if (snap.revision !== undefined) setRevision(snap.revision);
     const flags = new Map(snap.providers.map((p) => [String(p.id), { credential_set: p.credential_set, ready: p.ready }]));
     const merge = (list: Obj[]) => list.map((p) => (flags.has(String(p.id)) ? { ...p, ...flags.get(String(p.id)) } : p));
     setProviders(merge);
@@ -184,8 +199,15 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     credDraft: Record<string, string> = {},
     successText = '配置已保存，并已同步到开发板目标白名单。',
     label = '正在保存模型服务配置',
-  ): Promise<{ ok: boolean; revision: number }> => {
+  ): Promise<{ ok: boolean; revision: number; credFailed: boolean }> => {
+    const strippedMappings = stripLocalKeys(nextMappings);
+    const vErr = mappingValidation(strippedMappings, nextProviders);
+    if (vErr) {
+      notify('bad', vErr);
+      return { ok: false, revision, credFailed: false };
+    }
     let nextRev = revision;
+    let credFailed = false;
     setSaving(true);
     const ok = await u.run(
       async () => {
@@ -193,7 +215,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
           const result = await saveProviderFlow({
             request: (p, m, b) => withDeadline((s) => request(p, m, b, s)),
             providers: nextProviders,
-            mappings: stripLocalKeys(nextMappings),
+            mappings: strippedMappings,
             baselineProviders,
             credentialDraft: credDraft,
             revision,
@@ -201,8 +223,12 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
               await u.readConfig();
             },
           });
-          if (result.credentialFailures.length) notify('bad', `配置已保存，但密钥保存失败：${result.credentialFailures.join('；')}`);
-          else notify('ok', successText);
+          if (result.credentialFailures.length) {
+            credFailed = true;
+            notify('bad', `服务商已保存，但密钥保存失败：${result.credentialFailures.join('；')}`);
+          } else {
+            notify('ok', successText);
+          }
         } catch (caught) {
           throw new Error(operationError(caught));
         }
@@ -212,7 +238,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
       label,
     );
     setSaving(false);
-    return { ok, revision: nextRev };
+    return { ok, revision: nextRev, credFailed };
   };
 
   /**
@@ -292,14 +318,14 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         ...(pm?.metadata ? { metadata: pm.metadata } : {}),
       };
     });
-    const { ok } = await commitProviders(
+    const { ok, credFailed } = await commitProviders(
       [...providers, nextProvider],
       [...mappings, ...newMappings],
       wizKey.trim() ? { [identity.id]: wizKey.trim() } : {},
       `已接入「${wizName.trim()}」并发布 ${newMappings.length} 个模型。`,
       `正在接入 ${wizName.trim()}`,
     );
-    if (ok) setPresetOpen(false);
+    if (ok && !credFailed) setPresetOpen(false);
   };
 
   /* ---------- Provider create / edit ---------- */
@@ -334,34 +360,47 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     if (!(await guardCommit())) return;
     if (editProvId) {
       const updated = { ...providers.find((p) => p.id === editProvId), id: editProvId, display_name: pName.trim(), base_url: pURL.trim(), protocol: pProto, timeout_seconds: timeout };
-      const { ok, revision: freshRev } = await commitProviders(
+      const { ok, revision: freshRev, credFailed } = await commitProviders(
         providers.map((p) => (p.id === editProvId ? updated : p)),
         mappings,
         pKey.trim() ? { [editProvId]: pKey.trim() } : {},
         `服务商「${pName.trim()}」已更新。`,
       );
-      if (ok) {
+      if (ok && !credFailed) {
         setProvDrawerOpen(false);
         if (andDiscover) void discoverModels(updated, freshRev);
       }
     } else {
       const identity = providerIdentity(providers);
       const created: Obj = { ...identity, display_name: pName.trim(), base_url: pURL.trim(), protocol: pProto, enabled: true, priority: providers.length, timeout_seconds: timeout, headers: {} };
-      const { ok, revision: freshRev } = await commitProviders(
+      const { ok, revision: freshRev, credFailed } = await commitProviders(
         [...providers, created],
         mappings,
         pKey.trim() ? { [identity.id]: pKey.trim() } : {},
         `已添加服务商「${pName.trim()}」。`,
       );
-      if (ok) {
+      if (ok && !credFailed) {
         setProvDrawerOpen(false);
         if (andDiscover) void discoverModels(created, freshRev);
+      } else if (ok && credFailed) {
+        // Provider itself was created; switch drawer into edit mode so retrying updates the key in-place.
+        setEditProvId(identity.id);
       }
     }
   };
 
   /* ---------- Discovery ---------- */
+  const closeDiscDrawer = () => {
+    discAbortRef.current?.abort();
+    discAbortRef.current = null;
+    setDiscLoading(false);
+    setDiscOpen(false);
+  };
+
   const discoverModels = async (p: Obj, revOverride?: number) => {
+    discAbortRef.current?.abort();
+    const controller = new AbortController();
+    discAbortRef.current = controller;
     setDiscProvider(p);
     setDiscCandidates([]);
     setDiscSelected([]);
@@ -371,17 +410,22 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     setDiscOpen(true);
     try {
       const res = object(
-        await withDeadline((s) => request('/catalog/discover', 'POST', { provider_id: p.id, revision: revOverride ?? revision }, s), undefined, 25000),
+        await withDeadline((s) => request('/catalog/discover', 'POST', { provider_id: p.id, revision: revOverride ?? revision }, s), controller.signal, 25000),
       );
+      if (controller.signal.aborted) return;
       const found = Array.isArray(res.models) ? res.models.map(String) : [];
       setDiscCandidates(found);
       setDiscPath(String(res.path || ''));
       const existing = new Set(mappings.filter((m) => m.source_provider === p.id).map((m) => String(m.source_model)));
       setDiscSelected(found.filter((id) => !existing.has(id)).slice(0, 12));
     } catch (caught) {
+      if (controller.signal.aborted || (caught as Error)?.name === 'AbortError') return;
       notify('bad', operationError(caught));
     } finally {
-      setDiscLoading(false);
+      if (discAbortRef.current === controller) {
+        discAbortRef.current = null;
+        setDiscLoading(false);
+      }
     }
   };
 
@@ -443,7 +487,8 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     await u.run(
       async () => {
         const res = object(await request('/providers/import-legacy', 'POST', { revision }));
-        notify('ok', `已导入旧版配置，新增 ${Number(res.added_providers || 0)} 个服务商。`);
+        const addedCount = Number(res.imported ?? res.added_providers ?? 0);
+        notify('ok', `已导入旧版配置，新增 ${addedCount} 个服务商。`);
         await loadProviders();
         await u.readConfig();
       },
@@ -553,7 +598,12 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                       ariaLabel={`启用 ${p.display_name || pid}`}
                       checked={enabled}
                       disabled={busy}
-                      onChange={(checked) => setProviders((prev) => prev.map((x) => (x.id === pid ? { ...x, enabled: checked } : x)))}
+                      onChange={(checked) => {
+                        setProviders((prev) => prev.map((x) => (x.id === pid ? { ...x, enabled: checked } : x)));
+                        if (!checked) {
+                          setMappings((prev) => prev.map((m) => (m.source_provider === pid && m.enabled !== false ? { ...m, enabled: false } : m)));
+                        }
+                      }}
                     />
                   </div>
 
@@ -845,7 +895,13 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
             <button type="button" className="u2-btn" disabled={busy} onClick={() => void submitProviderDrawer(false)}>
               仅保存
             </button>
-            <button type="button" className="u2-btn primary" disabled={busy || !deviceOnline} title={deviceOnline ? '' : '开发板联网后才能探测模型'} onClick={() => void submitProviderDrawer(true)}>
+            <button
+              type="button"
+              className="u2-btn primary"
+              disabled={busy || !deviceOnline || (!pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set))}
+              title={!deviceOnline ? '开发板联网后才能探测模型' : !pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set) ? '请先填写 API Key 后再探测模型' : ''}
+              onClick={() => void submitProviderDrawer(true)}
+            >
               保存并探测模型
             </button>
           </>
@@ -927,10 +983,10 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         open={discOpen}
         title={`探测模型 · ${discProvider?.display_name || ''}`}
         subtitle={discPath ? `上游模型目录：${discPath}` : '请求经开发板加密隧道发出。'}
-        onClose={() => setDiscOpen(false)}
+        onClose={closeDiscDrawer}
         footer={
           <>
-            <button type="button" className="u2-btn" onClick={() => setDiscOpen(false)}>
+            <button type="button" className="u2-btn" onClick={closeDiscDrawer}>
               关闭
             </button>
             <button type="button" className="u2-btn primary" disabled={busy || discSelected.length === 0} onClick={() => void publishDiscovered()}>

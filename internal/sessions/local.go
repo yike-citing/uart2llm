@@ -23,8 +23,9 @@ const (
 )
 
 var (
-	secretKeyRE = regexp.MustCompile(`sk-[A-Za-z0-9_-]{12,}`)
-	bearerRE    = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._-]{12,}`)
+	secretKeyRE    = regexp.MustCompile(`sk-[A-Za-z0-9._-]{8,}`)
+	vendorSecretRE = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})`)
+	bearerRE       = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 )
 
 type LocalSummary struct {
@@ -194,6 +195,7 @@ func sanitizeID(rel string) string {
 
 func redactText(s string, limit int) string {
 	s = secretKeyRE.ReplaceAllString(s, "sk-[REDACTED]")
+	s = vendorSecretRE.ReplaceAllString(s, "[REDACTED]")
 	s = bearerRE.ReplaceAllString(s, "Bearer [REDACTED]")
 	s = strings.TrimSpace(s)
 	if limit > 0 {

@@ -71,6 +71,7 @@ func (g *Gateway) serveBridgedAnthropic(
 	publicModel string,
 	key string,
 	target *url.URL,
+	discoveredPath string,
 	tr *http.Transport,
 	o *observation,
 	ledger *requestLedger,
@@ -126,11 +127,15 @@ func (g *Gateway) serveBridgedAnthropic(
 	}
 
 	upURL := *target
-	base := strings.TrimRight(upURL.Path, "/")
-	if base == "" {
-		upURL.Path = "/v1/chat/completions"
+	if discoveredPath != "" {
+		upURL.Path = discoveredPath
 	} else {
-		upURL.Path = base + "/chat/completions"
+		base := strings.TrimRight(upURL.Path, "/")
+		if base == "" {
+			upURL.Path = "/v1/chat/completions"
+		} else {
+			upURL.Path = base + "/chat/completions"
+		}
 	}
 	upURL.RawPath = ""
 	upURL.RawQuery = ""

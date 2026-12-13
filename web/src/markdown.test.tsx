@@ -42,4 +42,14 @@ describe('MarkdownView', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).toContain('print(&quot;streaming&quot;)');
   });
+
+  it('blocks protocol-relative // and /admin links while allowing anchor and safe relative links', () => {
+    const html = renderToStaticMarkup(
+      <MarkdownView content={'[外跳](//evil.example/x) [后台](/admin/v1/logs) [章节](#sec) [文档](/docs/help)'} />,
+    );
+    expect(html).not.toContain('href="//evil.example/x"');
+    expect(html).not.toContain('href="/admin/v1/logs"');
+    expect(html).toContain('href="#sec"');
+    expect(html).toContain('href="/docs/help"');
+  });
 });

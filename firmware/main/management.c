@@ -1,4 +1,5 @@
 #include "u2.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -210,17 +211,35 @@ static const char *state_keys[] = {"device_id",
 static bool ota_active;
 static int64_t ota_activity;
 static int64_t boot_at;
+static atomic_int cfg_tcp_connect_timeout_ms = ATOMIC_VAR_INIT(30000);
+static atomic_int cfg_tcp_idle_timeout_ms = ATOMIC_VAR_INIT(300000);
 static u2_wifi_profile_t wifi_profiles[U2_MAX_WIFI_PROFILES];
 static size_t wifi_profile_count;
 
+static void sync_atomic_timeouts(cJSON *src) {
+    if (!src)
+        return;
+    cJSON *ct = cJSON_GetObjectItemCaseSensitive(src, "tcp.connect_timeout_ms");
+    cJSON *it = cJSON_GetObjectItemCaseSensitive(src, "tcp.idle_timeout_ms");
+    if (cJSON_IsNumber(ct))
+        atomic_store(&cfg_tcp_connect_timeout_ms, ct->valueint);
+    if (cJSON_IsNumber(it))
+        atomic_store(&cfg_tcp_idle_timeout_ms, it->valueint);
+}
+
 void u2_log(const char *event, const char *detail) {
+    char safe_ev[40], safe_dt[100];
+    u2_sanitize_utf8((const uint8_t *)(event ? event : ""), event ? strlen(event) : 0, safe_ev,
+                     sizeof(safe_ev));
+    u2_sanitize_utf8((const uint8_t *)(detail ? detail : ""), detail ? strlen(detail) : 0, safe_dt,
+                     sizeof(safe_dt));
     int64_t now = esp_timer_get_time();
     taskENTER_CRITICAL(&log_guard);
     unsigned idx = (log_next - 1) % 32;
     logs[idx].id = log_next++;
     logs[idx].time = now / 1000;
-    strlcpy(logs[idx].event, event, sizeof(logs[idx].event));
-    strlcpy(logs[idx].detail, detail, sizeof(logs[idx].detail));
+    strlcpy(logs[idx].event, safe_ev, sizeof(logs[idx].event));
+    strlcpy(logs[idx].detail, safe_dt, sizeof(logs[idx].detail));
     taskEXIT_CRITICAL(&log_guard);
 }
 static cJSON *defaults(void) {
@@ -249,11 +268,37 @@ static bool enum_contains(const char *choices, const char *value) {
     }
     return false;
 }
+static bool valid_printable_utf8(const char *s) {
+    if (!s)
+        return false;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p >= 0x20 && *p < 0x7F) {
+            p++;
+        } else if ((*p & 0xE0) == 0xC0 && *p >= 0xC2 && (p[1] & 0xC0) == 0x80) {
+            p += 2;
+        } else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 &&
+                   !(*p == 0xE0 && p[1] < 0xA0) && !(*p == 0xED && p[1] >= 0xA0)) {
+            p += 3;
+        } else if ((*p & 0xF8) == 0xF0 && *p <= 0xF4 && (p[1] & 0xC0) == 0x80 &&
+                   (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80 &&
+                   !(*p == 0xF0 && p[1] < 0x90) && !(*p == 0xF4 && p[1] >= 0x90)) {
+            p += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
 int u2_config_int(const char *key) {
+    if (!strcmp(key, "tcp.connect_timeout_ms"))
+        return atomic_load(&cfg_tcp_connect_timeout_ms);
+    if (!strcmp(key, "tcp.idle_timeout_ms"))
+        return atomic_load(&cfg_tcp_idle_timeout_ms);
     if (!lock)
         return 30000;
     xSemaphoreTakeRecursive(lock, portMAX_DELAY);
-    cJSON *v = cJSON_GetObjectItemCaseSensitive(effective, key);
+    cJSON *v = effective ? cJSON_GetObjectItemCaseSensitive(effective, key) : NULL;
     int n = cJSON_IsNumber(v) ? v->valueint : 0;
     xSemaphoreGiveRecursive(lock);
     return n;
@@ -294,7 +339,12 @@ static const char *validate(cJSON *o) {
                    v->valueint > f->max)
             return f->key;
     }
+    const char *ssid = cJSON_GetObjectItemCaseSensitive(o, "wifi.ssid")->valuestring;
+    if (!valid_printable_utf8(ssid))
+        return "wifi.ssid";
     const char *password = cJSON_GetObjectItemCaseSensitive(o, "wifi.password")->valuestring;
+    if (!valid_printable_utf8(password))
+        return "Wi-Fi password must not contain control characters";
     size_t plen = strlen(password);
     if (plen && plen < 8)
         return "Wi-Fi password must be empty or 8-64 bytes";
@@ -445,6 +495,7 @@ static void rollback(void) {
     u2_uart_config(115200, false);
     cJSON_ReplaceItemInObject(effective, "uart.baud", cJSON_CreateNumber(115200));
     cJSON_ReplaceItemInObject(effective, "uart.flow_control", cJSON_CreateBool(false));
+    sync_atomic_timeouts(effective);
     nvs_erase_key(storage, "candidate");
     nvs_commit(storage);
     u2_log("config.rollback", "Recovered confirmed configuration");
@@ -468,15 +519,15 @@ static void wifi_profiles_sync(void) {
     const char *pref = cJSON_IsString(ssid_item) ? ssid_item->valuestring : "";
     u2_network_sync_wifi_profiles(wifi_profiles, wifi_profile_count, pref);
 }
-static bool wifi_profiles_save_nvs(void) {
+static bool wifi_profiles_commit_nvs(const u2_wifi_profile_t *items, size_t count) {
     cJSON *arr = cJSON_CreateArray();
     if (!arr)
         return false;
-    for (size_t i = 0; i < wifi_profile_count && i < U2_MAX_WIFI_PROFILES; i++) {
+    for (size_t i = 0; i < count && i < U2_MAX_WIFI_PROFILES; i++) {
         cJSON *item = cJSON_CreateObject();
-        cJSON_AddStringToObject(item, "s", wifi_profiles[i].ssid);
-        cJSON_AddStringToObject(item, "p", wifi_profiles[i].password);
-        cJSON_AddBoolToObject(item, "a", wifi_profiles[i].auto_connect);
+        cJSON_AddStringToObject(item, "s", items[i].ssid);
+        cJSON_AddStringToObject(item, "p", items[i].password);
+        cJSON_AddBoolToObject(item, "a", items[i].auto_connect);
         cJSON_AddItemToArray(arr, item);
     }
     char *json = cJSON_PrintUnformatted(arr);
@@ -487,8 +538,19 @@ static bool wifi_profiles_save_nvs(void) {
     free(json);
     if (err == ESP_OK)
         err = nvs_commit(storage);
+    if (err != ESP_OK)
+        return false;
+    if (items != wifi_profiles) {
+        memset(wifi_profiles, 0, sizeof(wifi_profiles));
+        for (size_t i = 0; i < count && i < U2_MAX_WIFI_PROFILES; i++)
+            wifi_profiles[i] = items[i];
+        wifi_profile_count = count;
+    }
     wifi_profiles_sync();
-    return err == ESP_OK;
+    return true;
+}
+static bool wifi_profiles_save_nvs(void) {
+    return wifi_profiles_commit_nvs(wifi_profiles, wifi_profile_count);
 }
 static void wifi_profiles_load_nvs(void) {
     wifi_profile_count = 0;
@@ -593,8 +655,10 @@ static cJSON *wifi_profiles_json(void) {
     return o;
 }
 static const char *validate_wifi_creds(const char *ssid, const char *password) {
-    if (!ssid || !ssid[0] || strlen(ssid) > 32)
-        return "Wi-Fi SSID must be 1-32 bytes";
+    if (!ssid || !ssid[0] || strlen(ssid) > 32 || !valid_printable_utf8(ssid))
+        return "Wi-Fi SSID must be 1-32 printable UTF-8 bytes";
+    if (password && !valid_printable_utf8(password))
+        return "Wi-Fi password must not contain control characters";
     size_t plen = password ? strlen(password) : 0;
     if (plen > 64 || (plen > 0 && plen < 8))
         return "Wi-Fi password must be empty or 8-64 bytes";
@@ -618,7 +682,8 @@ static cJSON *capabilities(void) {
     cJSON_AddNumberToObject(o, "log_read_rate_max_per_second", 2);
     cJSON_AddNumberToObject(o, "max_rpc_payload", 3800);
     cJSON_AddNumberToObject(o, "ota_chunk_bytes", 1024);
-    cJSON_AddNumberToObject(o, "ota_max_bytes", 0x600000);
+    const esp_partition_t *next_ota = esp_ota_get_next_update_partition(NULL);
+    cJSON_AddNumberToObject(o, "ota_max_bytes", next_ota ? next_ota->size : 0x380000);
     cJSON_AddBoolToObject(o, "config_schema_paged", true);
     cJSON *detail = cJSON_AddArrayToObject(o, "state_detail_sections");
     cJSON_AddItemToArray(detail, cJSON_CreateString("cellular"));
@@ -666,11 +731,15 @@ static cJSON *state(void) {
     cJSON_AddBoolToObject(o, "authenticated", u2_authenticated);
     cJSON *uart = cJSON_AddObjectToObject(o, "uart");
     cJSON_AddBoolToObject(uart, "active", U2_UART_ACTIVE);
-    cJSON_AddNumberToObject(uart, "baud",
-                            cJSON_GetObjectItemCaseSensitive(effective, "uart.baud")->valueint);
+    cJSON_AddNumberToObject(
+        uart, "baud",
+        U2_UART_ACTIVE ? u2_uart_active_baud()
+                       : cJSON_GetObjectItemCaseSensitive(effective, "uart.baud")->valueint);
     cJSON_AddBoolToObject(
         uart, "flow_control",
-        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(effective, "uart.flow_control")));
+        U2_UART_ACTIVE
+            ? u2_uart_active_flow()
+            : cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(effective, "uart.flow_control")));
     cJSON_AddNumberToObject(uart, "controller", CONFIG_U2_UART_NUM);
     cJSON_AddNumberToObject(uart, "tx_gpio", CONFIG_U2_UART_TX);
     cJSON_AddNumberToObject(uart, "rx_gpio", CONFIG_U2_UART_RX);
@@ -903,7 +972,7 @@ static cJSON *task_diagnostics(cJSON *params, const char **error) {
     return NULL;
 #endif
 }
-static cJSON *rpc_execute(const char *method, cJSON *params, const char **error) {
+static cJSON *rpc_execute(uint32_t session, const char *method, cJSON *params, const char **error) {
     if (!strcmp(method, "config.reset")) {
         if (applied) {
             *error = "Rollback or confirm current transaction first";
@@ -922,7 +991,7 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         cJSON *h = cJSON_GetObjectItemCaseSensitive(params, "host"),
               *p = cJSON_GetObjectItemCaseSensitive(params, "port");
         if (!cJSON_IsString(h) || !cJSON_IsNumber(p) || p->valuedouble != p->valueint ||
-            u2_target_set(h->valuestring, p->valueint) != ESP_OK) {
+            u2_target_set(session, h->valuestring, p->valueint) != ESP_OK) {
             *error = "Invalid target hostname/port";
             return NULL;
         }
@@ -930,7 +999,7 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
     }
     if (!strcmp(method, "targets.set")) {
         cJSON *targets = cJSON_GetObjectItemCaseSensitive(params, "targets");
-        esp_err_t err = u2_targets_set(targets);
+        esp_err_t err = u2_targets_set(session, targets);
         if (err != ESP_OK) {
             *error = err == ESP_ERR_NO_MEM ? "Out of memory storing targets" : "Invalid targets list";
             return NULL;
@@ -1093,7 +1162,9 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         effective = cJSON_Duplicate(desired, true);
         cJSON_ReplaceItemInObject(effective, "uart.baud", old_baud);
         cJSON_ReplaceItemInObject(effective, "uart.flow_control", old_flow);
+        sync_atomic_timeouts(effective);
         if (network_changed && u2_network_config(desired) != ESP_OK) {
+            switch_at = 0;
             rollback_at = esp_timer_get_time() + 1000000;
             *error = "Network configuration failed; rollback scheduled";
             return NULL;
@@ -1141,26 +1212,33 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             return NULL;
         bool auto_conn = cJSON_IsBool(ac) ? cJSON_IsTrue(ac) : true;
         bool connect_now = cJSON_IsBool(cn) ? cJSON_IsTrue(cn) : true;
+        if (applied && connect_now) {
+            *error = "Confirm or rollback active transaction first";
+            return NULL;
+        }
+        u2_wifi_profile_t staged[U2_MAX_WIFI_PROFILES];
+        memset(staged, 0, sizeof(staged));
+        for (size_t i = 0; i < wifi_profile_count; i++)
+            staged[i] = wifi_profiles[i];
+        size_t staged_count = wifi_profile_count;
         if (idx < 0) {
-            if (wifi_profile_count >= U2_MAX_WIFI_PROFILES) {
+            if (staged_count >= U2_MAX_WIFI_PROFILES) {
                 *error = "Maximum 8 saved Wi-Fi profiles reached; delete one first";
                 return NULL;
             }
-            idx = (int)wifi_profile_count++;
-            strlcpy(wifi_profiles[idx].ssid, ssid, sizeof(wifi_profiles[idx].ssid));
+            idx = (int)staged_count++;
+            strlcpy(staged[idx].ssid, ssid, sizeof(staged[idx].ssid));
         }
-        strlcpy(wifi_profiles[idx].password, next_pass, sizeof(wifi_profiles[idx].password));
-        wifi_profiles[idx].auto_connect = auto_conn;
-        if (!wifi_profiles_save_nvs()) {
+        strlcpy(staged[idx].password, next_pass, sizeof(staged[idx].password));
+        staged[idx].auto_connect = auto_conn;
+        if (!wifi_profiles_commit_nvs(staged, staged_count)) {
             *error = "Failed to save Wi-Fi profile to NVS";
             return NULL;
         }
         if (connect_now) {
-            if (applied && !switch_at) {
-                applied = false;
-                confirm_deadline = 0;
-                nvs_erase_key(storage, "candidate");
-                nvs_commit(storage);
+            if (u2_network_switch_wifi(ssid, next_pass, true) != ESP_OK) {
+                *error = "Failed to initiate Wi-Fi connection";
+                return NULL;
             }
             cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.ssid", cJSON_CreateString(ssid));
             cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password",
@@ -1174,15 +1252,30 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             if (save_active(persisted))
                 revision++;
             wifi_profiles_sync();
-            if (u2_network_switch_wifi(ssid, next_pass, true) != ESP_OK) {
-                *error = "Failed to initiate Wi-Fi connection";
-                return NULL;
+        } else {
+            const char *p_ssid =
+                cJSON_GetObjectItemCaseSensitive(persisted, "wifi.ssid")->valuestring;
+            if (!strcmp(p_ssid, ssid)) {
+                cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password",
+                                                       cJSON_CreateString(next_pass));
+                if (!applied) {
+                    cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.password",
+                                                           cJSON_CreateString(next_pass));
+                    cJSON_ReplaceItemInObjectCaseSensitive(effective, "wifi.password",
+                                                           cJSON_CreateString(next_pass));
+                }
+                if (save_active(persisted))
+                    revision++;
             }
         }
         sample_at = 0;
         return wifi_profiles_json();
     }
     if (!strcmp(method, "wifi.profiles.switch")) {
+        if (applied) {
+            *error = "Confirm or rollback active transaction first";
+            return NULL;
+        }
         cJSON *s = cJSON_GetObjectItemCaseSensitive(params, "ssid");
         if (!cJSON_IsString(s) || !s->valuestring[0]) {
             *error = "Wi-Fi SSID is required";
@@ -1193,14 +1286,12 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             *error = "Saved Wi-Fi profile not found";
             return NULL;
         }
-        if (applied && !switch_at) {
-            applied = false;
-            confirm_deadline = 0;
-            nvs_erase_key(storage, "candidate");
-            nvs_commit(storage);
-        }
         const char *ssid = wifi_profiles[idx].ssid;
         const char *pass = wifi_profiles[idx].password;
+        if (u2_network_switch_wifi(ssid, pass, true) != ESP_OK) {
+            *error = "Failed to switch Wi-Fi profile";
+            return NULL;
+        }
         cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.ssid", cJSON_CreateString(ssid));
         cJSON_ReplaceItemInObjectCaseSensitive(persisted, "wifi.password", cJSON_CreateString(pass));
         cJSON_ReplaceItemInObjectCaseSensitive(desired, "wifi.ssid", cJSON_CreateString(ssid));
@@ -1210,14 +1301,14 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         if (save_active(persisted))
             revision++;
         wifi_profiles_sync();
-        if (u2_network_switch_wifi(ssid, pass, true) != ESP_OK) {
-            *error = "Failed to switch Wi-Fi profile";
-            return NULL;
-        }
         sample_at = 0;
         return wifi_profiles_json();
     }
     if (!strcmp(method, "wifi.profiles.delete")) {
+        if (applied) {
+            *error = "Confirm or rollback active transaction first";
+            return NULL;
+        }
         cJSON *s = cJSON_GetObjectItemCaseSensitive(params, "ssid");
         if (!cJSON_IsString(s) || !s->valuestring[0]) {
             *error = "Wi-Fi SSID is required";
@@ -1230,11 +1321,14 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         }
         char deleted_ssid[33];
         strlcpy(deleted_ssid, wifi_profiles[idx].ssid, sizeof(deleted_ssid));
-        for (size_t i = (size_t)idx; i + 1 < wifi_profile_count; i++)
-            wifi_profiles[i] = wifi_profiles[i + 1];
-        wifi_profile_count--;
-        memset(&wifi_profiles[wifi_profile_count], 0, sizeof(wifi_profiles[0]));
-        if (!wifi_profiles_save_nvs()) {
+        u2_wifi_profile_t staged[U2_MAX_WIFI_PROFILES];
+        memset(staged, 0, sizeof(staged));
+        size_t staged_count = 0;
+        for (size_t i = 0; i < wifi_profile_count; i++) {
+            if ((int)i != idx)
+                staged[staged_count++] = wifi_profiles[i];
+        }
+        if (!wifi_profiles_commit_nvs(staged, staged_count)) {
             *error = "Failed to delete Wi-Fi profile from NVS";
             return NULL;
         }
@@ -1270,7 +1364,9 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
     }
     if (!strcmp(method, "network.probe")) {
         u2_net_probe_t probe;
+        xSemaphoreGiveRecursive(lock);
         u2_network_probe_now(true, &probe);
+        xSemaphoreTakeRecursive(lock, portMAX_DELAY);
         sample_at = 0;
         return probe_to_json(&probe);
     }
@@ -1290,6 +1386,26 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         confirm_deadline = 0;
         nvs_erase_key(storage, "candidate");
         nvs_commit(storage);
+        const char *confirmed_ssid =
+            cJSON_GetObjectItemCaseSensitive(persisted, "wifi.ssid")->valuestring;
+        const char *confirmed_pass =
+            cJSON_GetObjectItemCaseSensitive(persisted, "wifi.password")->valuestring;
+        if (confirmed_ssid[0]) {
+            int p_idx = wifi_profile_find(confirmed_ssid);
+            if (p_idx >= 0) {
+                strlcpy(wifi_profiles[p_idx].password, confirmed_pass,
+                        sizeof(wifi_profiles[p_idx].password));
+                wifi_profiles_save_nvs();
+            } else if (wifi_profile_count < U2_MAX_WIFI_PROFILES) {
+                size_t ni = wifi_profile_count++;
+                strlcpy(wifi_profiles[ni].ssid, confirmed_ssid, sizeof(wifi_profiles[ni].ssid));
+                strlcpy(wifi_profiles[ni].password, confirmed_pass,
+                        sizeof(wifi_profiles[ni].password));
+                wifi_profiles[ni].auto_connect = true;
+                wifi_profiles_save_nvs();
+            }
+        }
+        wifi_profiles_sync();
         u2_log("config.confirmed", "Configuration persisted");
         return config_get();
     }
@@ -1353,11 +1469,17 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
             cJSON_AddBoolToObject(result, "accepted", true);
             return result;
         }
-        if (cJSON_IsString(a) && !strcmp(a->valuestring, "wifi_scan"))
-            return u2_wifi_scan();
+        if (cJSON_IsString(a) && !strcmp(a->valuestring, "wifi_scan")) {
+            xSemaphoreGiveRecursive(lock);
+            cJSON *scan = u2_wifi_scan();
+            xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+            return scan;
+        }
         if (cJSON_IsString(a) && !strcmp(a->valuestring, "network_probe")) {
             u2_net_probe_t probe;
+            xSemaphoreGiveRecursive(lock);
             u2_network_probe_now(true, &probe);
+            xSemaphoreTakeRecursive(lock, portMAX_DELAY);
             sample_at = 0;
             return probe_to_json(&probe);
         }
@@ -1377,8 +1499,14 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         last_log_response = now;
         uint64_t after = 0;
         cJSON *v = cJSON_GetObjectItemCaseSensitive(params, "after");
-        if (cJSON_IsNumber(v))
-            after = v->valuedouble;
+        if (v) {
+            if (!cJSON_IsNumber(v) || v->valuedouble < 0 ||
+                v->valuedouble > 9007199254740991.0) {
+                *error = "Invalid log cursor";
+                return NULL;
+            }
+            after = (uint64_t)v->valuedouble;
+        }
         log_item *snapshot = u2_buffer_alloc(sizeof(logs));
         if (!snapshot) {
             *error = "No memory for log snapshot";
@@ -1390,15 +1518,25 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         taskEXIT_CRITICAL(&log_guard);
         cJSON *a = cJSON_CreateArray();
         uint64_t start = end > 32 ? end - 32 : 1;
+        size_t est_bytes = 32;
         for (uint64_t id = start; id < end; id++) {
             if (id <= after)
                 continue;
             unsigned idx = (id - 1) % 32;
+            char safe_ev[40], safe_dt[100];
+            u2_sanitize_utf8((const uint8_t *)snapshot[idx].event, sizeof(snapshot[idx].event),
+                             safe_ev, sizeof(safe_ev));
+            u2_sanitize_utf8((const uint8_t *)snapshot[idx].detail, sizeof(snapshot[idx].detail),
+                             safe_dt, sizeof(safe_dt));
+            size_t item_est = 64 + strlen(safe_ev) * 2 + strlen(safe_dt) * 2;
+            if (cJSON_GetArraySize(a) > 0 && est_bytes + item_est > 3200)
+                break;
+            est_bytes += item_est;
             cJSON *l = cJSON_CreateObject();
             cJSON_AddNumberToObject(l, "id", snapshot[idx].id);
             cJSON_AddNumberToObject(l, "time_ms", snapshot[idx].time);
-            cJSON_AddStringToObject(l, "event", snapshot[idx].event);
-            cJSON_AddStringToObject(l, "detail", snapshot[idx].detail);
+            cJSON_AddStringToObject(l, "event", safe_ev);
+            cJSON_AddStringToObject(l, "detail", safe_dt);
             cJSON_AddItemToArray(a, l);
             if (cJSON_GetArraySize(a) == 16)
                 break;
@@ -1501,7 +1639,7 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
         ota_size = s->valueint;
         ota_offset = 0;
         ota_activity = esp_timer_get_time();
-        ota_session = u2_session;
+        ota_session = session;
         if (psa_hash_setup(&ota_hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
             abort_ota();
             *error = "Hash initialization failed";
@@ -1596,32 +1734,72 @@ static cJSON *rpc_execute(const char *method, cJSON *params, const char **error)
     *error = "Unknown method";
     return NULL;
 }
+static esp_err_t rpc_reply_error_json(const cJSON *id_item, const char *code, const char *msg,
+                                      uint8_t **output, ssize_t *outlen) {
+    cJSON *resp = cJSON_CreateObject();
+    if (resp) {
+        if (id_item && (cJSON_IsNumber(id_item) ||
+                        (cJSON_IsString(id_item) && strlen(id_item->valuestring) <= 32) ||
+                        cJSON_IsNull(id_item))) {
+            cJSON_AddItemToObject(resp, "id", cJSON_Duplicate(id_item, true));
+        } else {
+            cJSON_AddNullToObject(resp, "id");
+        }
+        cJSON *e = cJSON_AddObjectToObject(resp, "error");
+        cJSON_AddStringToObject(e, "code", code);
+        cJSON_AddStringToObject(e, "message", msg);
+        char *json = cJSON_PrintUnformatted(resp);
+        cJSON_Delete(resp);
+        if (json) {
+            *output = (uint8_t *)json;
+            *outlen = strlen(json);
+            return ESP_OK;
+        }
+    }
+    char *fallback = strdup("{\"id\":null,\"error\":{\"code\":\"device_error\",\"message\":\"RPC failed\"}}");
+    if (!fallback)
+        return ESP_ERR_NO_MEM;
+    *output = (uint8_t *)fallback;
+    *outlen = strlen(fallback);
+    return ESP_OK;
+}
 static esp_err_t rpc_handler(uint32_t session, const uint8_t *input, ssize_t length,
                              uint8_t **output, ssize_t *outlen, void *arg) {
+    (void)arg;
     cJSON *request = cJSON_ParseWithLength((const char *)input, length);
     if (!cJSON_IsObject(request)) {
         cJSON_Delete(request);
-        return ESP_ERR_INVALID_ARG;
+        return rpc_reply_error_json(NULL, "invalid_request", "Malformed JSON-RPC object", output,
+                                    outlen);
     }
     cJSON *method = cJSON_GetObjectItemCaseSensitive(request, "method"),
           *params = cJSON_GetObjectItemCaseSensitive(request, "params"),
           *id = cJSON_GetObjectItemCaseSensitive(request, "id");
-    if (!cJSON_IsString(method)) {
+    if (id && (!cJSON_IsNumber(id) && !cJSON_IsString(id) && !cJSON_IsNull(id))) {
         cJSON_Delete(request);
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (id && !cJSON_IsNumber(id) && !cJSON_IsString(id) && !cJSON_IsNull(id)) {
-        cJSON_Delete(request);
-        return ESP_ERR_INVALID_ARG;
+        return rpc_reply_error_json(NULL, "invalid_request", "Invalid RPC id type", output, outlen);
     }
     if (cJSON_IsString(id) && strlen(id->valuestring) > 32) {
         cJSON_Delete(request);
-        return ESP_ERR_INVALID_SIZE;
+        return rpc_reply_error_json(NULL, "invalid_request", "RPC id exceeds 32 bytes", output,
+                                    outlen);
     }
-    u2_authenticated = true;
+    if (!cJSON_IsString(method)) {
+        esp_err_t ret =
+            rpc_reply_error_json(id, "invalid_request", "RPC method must be a string", output, outlen);
+        cJSON_Delete(request);
+        return ret;
+    }
+    if (!u2_authenticate_session(session)) {
+        esp_err_t ret =
+            rpc_reply_error_json(id, "session_expired", "Serial session changed during RPC", output,
+                                 outlen);
+        cJSON_Delete(request);
+        return ret;
+    }
     const char *error = NULL;
     xSemaphoreTakeRecursive(lock, portMAX_DELAY);
-    cJSON *result = rpc_execute(method->valuestring, params, &error);
+    cJSON *result = rpc_execute(session, method->valuestring, params, &error);
     xSemaphoreGiveRecursive(lock);
     cJSON *response = cJSON_CreateObject();
     if (id)
@@ -1633,14 +1811,15 @@ static esp_err_t rpc_handler(uint32_t session, const uint8_t *input, ssize_t len
     } else
         cJSON_AddItemToObject(response, "result", result ? result : cJSON_CreateNull());
     char *json = cJSON_PrintUnformatted(response);
-    cJSON_Delete(request);
     cJSON_Delete(response);
-    if (!json)
-        return ESP_ERR_NO_MEM;
-    if (strlen(json) > 3800) {
+    if (!json || strlen(json) > 3800) {
         free(json);
-        return ESP_ERR_INVALID_SIZE;
+        esp_err_t ret = rpc_reply_error_json(
+            id, "payload_too_large", "RPC response exceeded 3800-byte serial limit", output, outlen);
+        cJSON_Delete(request);
+        return ret;
     }
+    cJSON_Delete(request);
     *output = (uint8_t *)json;
     *outlen = strlen(json);
     return ESP_OK;
@@ -1942,13 +2121,14 @@ void u2_management_task(void *unused) {
         if (err == ESP_OK && n <= U2_MAX_PAYLOAD - 5) {
             memcpy(reply + 5, out, n);
         } else {
-            const char *msg = esp_err_to_name(err);
+            const char *msg = err != ESP_OK ? esp_err_to_name(err) : "RPC reply exceeded frame limit";
             n = strlen(msg);
             memcpy(reply + 5, msg, n);
             reply[4] = 1;
         }
         free(out);
-        u2_send(m->channel, U2_RPC_REPLY, reply, n + 5, m->session);
+        if (m->session == u2_session)
+            u2_send(m->channel, U2_RPC_REPLY, reply, n + 5, m->session);
     }
 }
 void u2_maintenance_tick(void) {
@@ -1999,8 +2179,10 @@ void u2_maintenance_tick(void) {
 void u2_management_init(void) {
     lock = xSemaphoreCreateRecursiveMutex();
     configASSERT(lock);
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
     ESP_ERROR_CHECK(nvs_open("uart2llm", NVS_READWRITE, &storage));
     persisted = defaults();
+    bool active_loaded = false;
     size_t length = 0;
     if (nvs_get_str(storage, "active", NULL, &length) == ESP_OK && length < 8192) {
         char *buf = malloc(length);
@@ -2017,6 +2199,7 @@ void u2_management_init(void) {
             } else
                 cJSON_Delete(merged);
             cJSON_Delete(doc);
+            active_loaded = true;
         }
         free(buf);
     }
@@ -2027,8 +2210,19 @@ void u2_management_init(void) {
     wifi_profiles_load_nvs();
     {
         const char *boot_ssid = cJSON_GetObjectItemCaseSensitive(effective, "wifi.ssid")->valuestring;
+        const char *boot_pref =
+            cJSON_GetObjectItemCaseSensitive(effective, "uplink.preference")->valuestring;
+        bool cellular_only = !strcmp(boot_pref, "cellular_only");
         int boot_idx = wifi_profile_find(boot_ssid);
-        bool need_auto_pick = !boot_ssid[0] || (boot_idx >= 0 && !wifi_profiles[boot_idx].auto_connect);
+        if (boot_idx >= 0 && wifi_profiles[boot_idx].auto_connect) {
+            cJSON_ReplaceItemInObjectCaseSensitive(
+                effective, "wifi.password", cJSON_CreateString(wifi_profiles[boot_idx].password));
+            cJSON_ReplaceItemInObjectCaseSensitive(
+                desired, "wifi.password", cJSON_CreateString(wifi_profiles[boot_idx].password));
+        }
+        bool need_auto_pick = !cellular_only &&
+                              ((boot_idx >= 0 && !wifi_profiles[boot_idx].auto_connect) ||
+                               (!boot_ssid[0] && !active_loaded));
         if (need_auto_pick) {
             int auto_idx = -1;
             for (size_t i = 0; i < wifi_profile_count; i++) {
@@ -2047,6 +2241,7 @@ void u2_management_init(void) {
     }
     cJSON_ReplaceItemInObject(effective, "uart.baud", cJSON_CreateNumber(115200));
     cJSON_ReplaceItemInObject(effective, "uart.flow_control", cJSON_CreateBool(false));
+    sync_atomic_timeouts(effective);
     u2_network_config(effective);
     gpio_config_t boot_cfg = {
         .pin_bit_mask = 1ULL << U2_BOOT_BUTTON_GPIO,
@@ -2124,4 +2319,5 @@ void u2_management_init(void) {
     boot_at = esp_timer_get_time();
     u2_log("device.boot",
            provisioned ? "Awaiting authenticated serial session" : "Pairing NVS missing");
+    xSemaphoreGiveRecursive(lock);
 }

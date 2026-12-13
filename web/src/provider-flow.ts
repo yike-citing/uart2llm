@@ -1,4 +1,4 @@
-import {Obj,number,providerWriteValue} from './model';
+import {Obj,explainError,number,providerWriteValue} from './model';
 
 export type ProviderSnapshot = {
   providers: Obj[];
@@ -142,7 +142,7 @@ export async function saveProviderFlow(options: {
         // Credentials touch the config revision; read it before the next CAS.
         current = providerSnapshot(await options.request('/providers'));
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = explainError(error);
         // Credential writes may have committed even if refreshing their
         // metadata fails. Do not keep a committed secret in the local draft.
         if (savedCredentialIds.includes(String(provider.id))) refreshFailures.push(`${provider.display_name || provider.id}: ${detail}`);

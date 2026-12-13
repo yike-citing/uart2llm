@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { request, streamRequest } from './api';
-import { Obj, bytes, fmt, imageState, object, portKindLabel, resetReason, sortPortsRecommended } from './model';
+import { Obj, bytes, fmt, explainError, imageState, object, portKindLabel, resetReason, sortPortsRecommended } from './model';
+import { useUnsavedChanges } from './unsaved';
 import { Badge, Banner, Card, CopyButton, EmptyState, Field, KV, Notify, ProgressBar, Segmented, Stepper, ToggleSwitch, UIContext, V2Icon, useConfirm } from './v2-primitives';
 
 /**
@@ -39,6 +40,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
   const [logSource, setLogSource] = useState<LogSource>('all');
   const [logLevel, setLogLevel] = useState('');
   const [autoLogs, setAutoLogs] = useState(false);
+  useUnsavedChanges(flash.phase === 'running');
 
   const d = object(u.state.device);
   const capDev = object(u.capabilities.device);
@@ -367,7 +369,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
               <option value="debug">调试</option>
             </select>
             <ToggleSwitch label="自动刷新" checked={autoLogs} onChange={setAutoLogs} />
-            <button type="button" className="u2-btn sm icon-only" aria-label="刷新日志" title="刷新日志" onClick={() => void loadLogs().catch((e) => notify('bad', String(e instanceof Error ? e.message : e)))}>
+            <button type="button" className="u2-btn sm icon-only" aria-label="刷新日志" title="刷新日志" onClick={() => void loadLogs().catch((e) => notify('bad', explainError(e)))}>
               <V2Icon name="refresh" size={14} />
             </button>
           </div>

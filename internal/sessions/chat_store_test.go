@@ -2,6 +2,8 @@ package sessions
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -86,5 +88,37 @@ func TestChatStoreRejectsInvalidIDAndRole(t *testing.T) {
 	}
 	if _, err := store.Upsert(ChatThread{ID: "ok-1", Messages: []ChatMessage{{Role: "tool", Content: "x"}}}); err == nil {
 		t.Fatal("expected invalid role error")
+	}
+}
+
+func TestChatStorePreservesCorruptFileAndSortsVariableNanoTimestamps(t *testing.T) {
+	dir := t.TempDir()
+	chatFile := filepath.Join(dir, "web-chats.json")
+	corruptRaw := []byte(`{"version":1,"threads":[broken`)
+	if err := os.WriteFile(chatFile, corruptRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewChatStore(dir)
+	if _, err := store.Upsert(ChatThread{ID: "t-1", Messages: []ChatMessage{{Role: "user", Content: "hello"}}}); err == nil {
+		t.Fatal("expected Upsert to fail rather than overwrite corrupt web-chats.json")
+	}
+	onDisk, err := os.ReadFile(chatFile)
+	if err != nil || string(onDisk) != string(corruptRaw) {
+		t.Fatalf("corrupt web-chats.json was overwritten: %q", string(onDisk))
+	}
+
+	// Verify chronological sorting when variable-precision RFC3339 timestamps exist on disk.
+	dir2 := t.TempDir()
+	rawOrdered := `{"version":1,"threads":[` +
+		`{"id":"older","title":"older","created_at":"2026-12-13T04:00:00.9Z","updated_at":"2026-12-13T04:00:00.9Z","messages":[]},` +
+		`{"id":"newer","title":"newer","created_at":"2026-12-13T04:00:01Z","updated_at":"2026-12-13T04:00:01Z","messages":[]}` +
+		`]}`
+	if err := os.WriteFile(filepath.Join(dir2, "web-chats.json"), []byte(rawOrdered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := NewChatStore(dir2)
+	list, err := s2.List()
+	if err != nil || len(list) != 2 || list[0].ID != "newer" {
+		t.Fatalf("expected newer timestamp first, got err=%v list=%+v", err, list)
 	}
 }

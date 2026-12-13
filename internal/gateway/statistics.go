@@ -407,6 +407,10 @@ func (o *observation) setUsage(u usage) {
 	if o == nil {
 		return
 	}
+	if o.metrics != nil {
+		o.metrics.mu.Lock()
+		defer o.metrics.mu.Unlock()
+	}
 	copyU := u
 	o.usage = &copyU
 	o.latestUsage = u

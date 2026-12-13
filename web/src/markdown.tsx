@@ -3,7 +3,11 @@ import React, { useState } from 'react';
 function isSafeURL(raw: string): boolean {
   const s = raw.trim().toLowerCase();
   if (!s) return false;
-  if (s.startsWith('/') || s.startsWith('#')) return true;
+  if (s.startsWith('#')) return true;
+  if (s.startsWith('/')) {
+    if (s.startsWith('//') || s.startsWith('/admin')) return false;
+    return true;
+  }
   return s.startsWith('https://') || s.startsWith('http://') || s.startsWith('mailto:');
 }
 

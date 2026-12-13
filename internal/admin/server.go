@@ -48,6 +48,10 @@ type Device interface {
 	RPC(context.Context, string, any) (json.RawMessage, error)
 	StageApply(context.Context, map[string]any) (json.RawMessage, error)
 }
+
+type tryRPCDevice interface {
+	TryRPC(ctx context.Context, timeout time.Duration, method string, params any) (json.RawMessage, error)
+}
 type Server struct {
 	Config        *config.Store
 	Secrets       credentials.Store
@@ -379,9 +383,18 @@ func parseDeviceStateIdentity(raw json.RawMessage) (deviceStateIdentity, error) 
 	return deviceStateIdentity{Session: *state.Session, Revision: *state.Revision, NetworkEpoch: *state.Network.NetworkEpoch}, nil
 }
 
-func (s *Server) stateDetail(ctx context.Context, section string, params map[string]any, identity deviceStateIdentity) (stateDetailEnvelope, error) {
+func (s *Server) pollDeviceRPC(ctx context.Context, budget time.Duration, method string, params any) (json.RawMessage, error) {
+	if td, ok := s.Device.(tryRPCDevice); ok {
+		return td.TryRPC(ctx, budget, method, params)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return s.Device.RPC(callCtx, method, params)
+}
+
+func (s *Server) stateDetail(ctx context.Context, budget time.Duration, section string, params map[string]any, identity deviceStateIdentity) (stateDetailEnvelope, error) {
 	params["section"] = section
-	raw, err := s.Device.RPC(ctx, "state.detail", params)
+	raw, err := s.pollDeviceRPC(ctx, budget, "state.detail", params)
 	if err != nil {
 		return stateDetailEnvelope{}, err
 	}
@@ -408,8 +421,8 @@ func (s *Server) stateDetail(ctx context.Context, section string, params map[str
 	return detail, nil
 }
 
-func (s *Server) cellularDetail(ctx context.Context, identity deviceStateIdentity) (map[string]any, error) {
-	detail, err := s.stateDetail(ctx, "cellular", map[string]any{}, identity)
+func (s *Server) cellularDetail(ctx context.Context, budget time.Duration, identity deviceStateIdentity) (map[string]any, error) {
+	detail, err := s.stateDetail(ctx, budget, "cellular", map[string]any{}, identity)
 	if err != nil {
 		return nil, err
 	}
@@ -423,12 +436,12 @@ func (s *Server) cellularDetail(ctx context.Context, identity deviceStateIdentit
 	return data, nil
 }
 
-func (s *Server) connectionsDetail(ctx context.Context, identity deviceStateIdentity) ([]any, error) {
+func (s *Server) connectionsDetail(ctx context.Context, budget time.Duration, identity deviceStateIdentity) ([]any, error) {
 	items := make([]any, 0)
 	offset := 0
 	total := -1
 	for page := 0; page < connectionMaxPages; page++ {
-		detail, err := s.stateDetail(ctx, "connections", map[string]any{"offset": offset, "limit": connectionPageLimit}, identity)
+		detail, err := s.stateDetail(ctx, budget, "connections", map[string]any{"offset": offset, "limit": connectionPageLimit}, identity)
 		if err != nil {
 			return nil, err
 		}
@@ -467,7 +480,7 @@ func (s *Server) connectionsDetail(ctx context.Context, identity deviceStateIden
 	return nil, errors.New("connection detail exceeds page limit")
 }
 
-func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, state map[string]any) {
+func (s *Server) enrichDeviceState(ctx context.Context, budget time.Duration, raw json.RawMessage, state map[string]any) {
 	network, ok := state["network"].(map[string]any)
 	if !ok {
 		return
@@ -484,8 +497,10 @@ func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, sta
 		errorsBySection["identity"] = err.Error()
 	} else {
 		if hasCellular {
-			if detail, detailErr := s.cellularDetail(ctx, identity); detailErr != nil {
-				errorsBySection["cellular"] = detailErr.Error()
+			if detail, detailErr := s.cellularDetail(ctx, budget, identity); detailErr != nil {
+				if !errors.Is(detailErr, device.ErrBusy) {
+					errorsBySection["cellular"] = detailErr.Error()
+				}
 			} else {
 				compact, _ := network["cellular"].(map[string]any)
 				if compact == nil {
@@ -498,8 +513,10 @@ func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, sta
 			}
 		}
 		if hasConnections {
-			if detail, detailErr := s.connectionsDetail(ctx, identity); detailErr != nil {
-				errorsBySection["connections"] = detailErr.Error()
+			if detail, detailErr := s.connectionsDetail(ctx, budget, identity); detailErr != nil {
+				if !errors.Is(detailErr, device.ErrBusy) {
+					errorsBySection["connections"] = detailErr.Error()
+				}
 			} else {
 				network["connections"] = detail
 			}
@@ -510,7 +527,7 @@ func (s *Server) enrichDeviceState(ctx context.Context, raw json.RawMessage, sta
 	}
 }
 
-func (s *Server) legacyWiFiProfiles(ctx context.Context) map[string]any {
+func (s *Server) legacyWiFiProfiles(ctx context.Context) (map[string]any, error) {
 	out := map[string]any{
 		"paired":          true,
 		"legacy_firmware": true,
@@ -518,29 +535,31 @@ func (s *Server) legacyWiFiProfiles(ctx context.Context) map[string]any {
 	}
 	raw, err := s.Device.RPC(ctx, "config.get", map[string]any{})
 	if err != nil {
-		return out
+		return nil, err
 	}
 	var cfg struct {
 		Effective map[string]any `json:"effective"`
 		Persisted map[string]any `json:"persisted"`
 	}
-	if json.Unmarshal(raw, &cfg) != nil {
-		return out
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, err
 	}
-	src := cfg.Effective
-	if src == nil {
-		src = cfg.Persisted
+	for _, src := range []map[string]any{cfg.Effective, cfg.Persisted} {
+		if src == nil {
+			continue
+		}
+		if ssid, ok := src["wifi.ssid"].(string); ok && ssid != "" {
+			hasPW, _ := src["wifi.password"].(bool)
+			out["target_ssid"] = ssid
+			out["profiles"] = []map[string]any{{
+				"ssid":         ssid,
+				"auto_connect": true,
+				"has_password": hasPW,
+			}}
+			break
+		}
 	}
-	if ssid, ok := src["wifi.ssid"].(string); ok && ssid != "" {
-		hasPW, _ := src["wifi.password"].(bool)
-		out["target_ssid"] = ssid
-		out["profiles"] = []map[string]any{{
-			"ssid":         ssid,
-			"auto_connect": true,
-			"has_password": hasPW,
-		}}
-	}
-	return out
+	return out, nil
 }
 
 func (s *Server) refresh(ctx context.Context) {
@@ -563,30 +582,34 @@ func (s *Server) refresh(ctx context.Context) {
 				budget = wire
 			}
 		}
-		call, cancel := context.WithTimeout(ctx, budget)
-		r, e := s.Device.RPC(call, "state.get", map[string]any{})
+		r, e := s.pollDeviceRPC(ctx, budget, "state.get", map[string]any{})
 		if e == nil {
 			receivedAt = time.Now().UTC()
 			var deviceState map[string]any
 			if decodeErr := json.Unmarshal(r, &deviceState); decodeErr == nil {
-				s.enrichDeviceState(call, r, deviceState)
+				s.enrichDeviceState(ctx, budget, r, deviceState)
 				normalizeTelemetry(deviceState, receivedAt)
 				preserveTelemetrySampleTime(previousDevice, deviceState)
 				d = deviceState
 			} else {
 				status["telemetry_error"] = decodeErr.Error()
 			}
+		} else if errors.Is(e, device.ErrBusy) {
+			d = previousDevice
 		} else {
 			status["telemetry_error"] = e.Error()
 		}
-		cancel()
 	}
 	snap := map[string]any{"host": map[string]any{"uptime_seconds": int(time.Since(s.started).Seconds()), "active_requests": s.Gateway.Active(), "requests": s.Gateway.Requests.Load(), "failures": s.Gateway.Failures.Load(), "config_revision": s.Config.Revision(), "firmware_upload": s.upload.Load(), "heap_bytes": mem.HeapAlloc, "heap_system_bytes": mem.HeapSys, "goroutines": runtime.NumGoroutine()}, "device": d, "connected": status["connected"], "paired": status["paired"], "link": status, "sampled_at": time.Now().UTC()}
+	networkEpochChanged := false
 	s.mu.Lock()
 	facts := map[string]any{"connected": status["connected"], "paired": status["paired"], "host_config_revision": s.Config.Revision()}
 	if device, ok := d.(map[string]any); ok {
 		facts["device_config_revision"] = device["revision"]
 		if network, ok := device["network"].(map[string]any); ok {
+			if netEpoch, exists := network["network_epoch"]; exists {
+				facts["network_epoch"] = netEpoch
+			}
 			if wifiConnected, explicit := network["wifi_connected"].(bool); explicit {
 				facts["wifi_connected"] = wifiConnected
 			} else if connected, legacy := network["connected"]; legacy {
@@ -614,6 +637,9 @@ func (s *Server) refresh(ctx context.Context) {
 		current := fmt.Sprint(value)
 		previous, exists := s.observed[key]
 		if !exists || previous != current {
+			if key == "network_epoch" && exists && previous != current {
+				networkEpochChanged = true
+			}
 			s.eventID++
 			s.history = append(s.history, map[string]any{"id": s.eventID, "time": time.Now().UTC(), "field": key, "value": value})
 			s.observed[key] = current
@@ -626,6 +652,9 @@ func (s *Server) refresh(ctx context.Context) {
 	snap["llm"] = s.Gateway.Statistics()
 	s.snapshot = snap
 	s.mu.Unlock()
+	if networkEpochChanged && s.Gateway != nil {
+		s.Gateway.CloseIdleConnections()
+	}
 }
 
 // preserveTelemetrySampleTime keeps a device sample's own timestamp stable
@@ -1195,20 +1224,45 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.upload.Store(false)
 
+	if s.Gateway != nil && !s.Gateway.Pause() {
+		errReply(w, 409, errors.New("finish active API requests or pending configuration before flashing firmware"))
+		return
+	}
+	defer func() {
+		if s.Gateway != nil {
+			s.Gateway.Resume()
+		}
+	}()
+
 	autoConnect := in.AutoConnect == nil || *in.AutoConnect
+	prevReconnect := s.Reconnect.Swap(false)
 
 	// Release active serial link before entering ROM download mode.
 	s.Device.Disconnect()
 	time.Sleep(120 * time.Millisecond)
 
-	opener := s.FlashPortOpener
-	if opener == nil {
-		opener = func(name string, baud int) (serialport.Port, error) {
+	baseOpener := s.FlashPortOpener
+	if baseOpener == nil {
+		baseOpener = func(name string, baud int) (serialport.Port, error) {
 			return serialport.Open(name, baud, false)
 		}
 	}
+	var portMu sync.Mutex
+	var activePort serialport.Port
+	opener := func(name string, baud int) (serialport.Port, error) {
+		p, oerr := baseOpener(name, baud)
+		if oerr == nil {
+			portMu.Lock()
+			activePort = p
+			portMu.Unlock()
+		}
+		return p, oerr
+	}
 	port, err := opener(portName, 115200)
 	if err != nil {
+		if prevReconnect && s.Config.Get().SerialPort != "" {
+			s.Reconnect.Store(true)
+		}
 		errReply(w, 502, fmt.Errorf("无法打开串口 %s：%w", portName, err))
 		return
 	}
@@ -1235,9 +1289,24 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 		emitJSON(ev)
 	}
 
-	flashCtx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancel()
+	// Detach from r.Context() once flashing starts so an accidental browser refresh
+	// does not leave the ESP32-S3 with an erased partition, while forcefully closing
+	// the serial port if the 5-minute safety deadline expires.
+	flashCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	stopAbort := context.AfterFunc(flashCtx, func() {
+		portMu.Lock()
+		p := activePort
+		portMu.Unlock()
+		if p != nil {
+			_ = p.Close()
+		}
+	})
 	err = fl.FlashBundle(flashCtx, bundle)
+	stopAbort()
+	cancel()
+	portMu.Lock()
+	activePort = nil
+	portMu.Unlock()
 	if fl.Port != nil {
 		_ = fl.Port.Close()
 		fl.Port = nil
@@ -1253,22 +1322,34 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 		if s.FlashPortOpener == nil {
 			time.Sleep(1100 * time.Millisecond)
 		}
-		cfg := s.Config.Get()
-		baud := cfg.Baud
-		if baud <= 0 {
-			baud = 115200
-		}
-		if err := s.Device.Connect(flashCtx, portName, baud, cfg.FlowControl); err == nil {
+		connCtx, connCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// Freshly flashed universal firmware always boots at 115200 / no flow control.
+		if err := s.Device.Connect(connCtx, portName, 115200, false); err == nil {
 			connected = true
 			if st := s.Device.Status(); st["paired"] != true {
-				if ae := s.Device.AutoPair(flashCtx); ae != nil {
+				if ae := s.Device.AutoPair(connCtx); ae != nil && !errors.Is(ae, credentials.ErrNotFound) {
 					s.Log("warning", "flash-blank automatic pairing failed: "+ae.Error())
+					if st2 := s.Device.Status(); st2["connected"] != true {
+						if reconnErr := s.Device.Connect(connCtx, portName, 115200, false); reconnErr != nil {
+							connected = false
+						}
+					}
 				}
 			}
-			portRaw, _ := json.Marshal(portName)
-			_, _ = s.Config.Update(map[string]json.RawMessage{"serial_port": portRaw})
-			s.refresh(flashCtx)
+			if connected {
+				portRaw, _ := json.Marshal(portName)
+				baudRaw, _ := json.Marshal(115200)
+				flowRaw, _ := json.Marshal(false)
+				_, _ = s.Config.Update(map[string]json.RawMessage{
+					"serial_port":  portRaw,
+					"baud":         baudRaw,
+					"flow_control": flowRaw,
+				})
+				s.Reconnect.Store(true)
+			}
+			s.refresh(connCtx)
 		}
+		connCancel()
 	}
 
 	emitJSON(map[string]any{
@@ -1397,6 +1478,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePlaygroundChat(w, r)
 		return
 	}
+	if path == "/chat-sessions" || strings.HasPrefix(path, "/chat-sessions/") {
+		s.serveChatSessions(w, r, path)
+		return
+	}
 	refreshesDiscovery := r.Method == "POST" && path == "/openai/discovery"
 	if r.Method != "GET" && !refreshesDiscovery {
 		if !s.changes.TryLock() {
@@ -1419,10 +1504,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/flash-blank" && r.Method == "POST" {
 		s.flashBlank(w, r)
-		return
-	}
-	if path == "/chat-sessions" || strings.HasPrefix(path, "/chat-sessions/") {
-		s.serveChatSessions(w, r, path)
 		return
 	}
 	if s.upload.Load() && r.Method != "GET" {
@@ -1821,13 +1902,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.holdConfigMaintenance()
 		}
 	case "POST /connect":
-		s.Reconnect.Store(false)
 		var in struct {
 			Port        string `json:"port"`
 			Baud        int    `json:"baud"`
 			FlowControl bool   `json:"flow_control"`
 		}
 		if e = decode(w, r, &in); e != nil {
+			break
+		}
+		if strings.TrimSpace(in.Port) == "" {
+			e = errors.New("port is required")
 			break
 		}
 		if in.Baud == 0 {
@@ -1837,6 +1921,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e = errors.New("invalid baud")
 			break
 		}
+		prevReconnect := s.Reconnect.Swap(false)
 		e = s.Device.Connect(ctx, in.Port, in.Baud, in.FlowControl)
 		if e == nil {
 			ae := s.Device.AutoPair(ctx)
@@ -1854,6 +1939,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, e = s.Config.Update(map[string]json.RawMessage{"serial_port": bp, "baud": bb, "flow_control": bf})
 				s.Reconnect.Store(true)
 			}
+		} else if prevReconnect && s.Config.Get().SerialPort != "" {
+			s.Reconnect.Store(true)
 		}
 	case "POST /disconnect":
 		s.Reconnect.Store(false)
@@ -1921,20 +2008,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if h.Providers != nil {
 				providers = *h.Providers
 			}
-			var ref string
+			var matchedProvider config.Provider
 			for _, p := range providers {
 				if p.ID == in.ProviderID {
-					ref = p.CredentialRef
+					matchedProvider = p
 					break
 				}
 			}
-			if ref == "" {
+			if matchedProvider.CredentialRef == "" {
 				e = errors.New("provider is not configured")
 				break
 			}
-			e = s.Secrets.Set(ref, in.Key)
+			e = s.Secrets.Set(matchedProvider.CredentialRef, in.Key)
 			if e == nil {
 				revision := s.Config.Touch()
+				if s.Gateway != nil {
+					s.Gateway.ScheduleProviderDiscovery(context.Background(), h, matchedProvider, in.Key, revision)
+				}
 				result = map[string]any{"saved": true, "provider_id": in.ProviderID, "revision": revision}
 			}
 		}
@@ -1959,12 +2049,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var raw json.RawMessage
 		raw, e = s.Device.RPC(ctx, "wifi.profiles.list", map[string]any{})
 		if e != nil && strings.Contains(e.Error(), "Unknown method") {
-			e = nil
-			result = s.legacyWiFiProfiles(ctx)
+			result, e = s.legacyWiFiProfiles(ctx)
 		} else if e == nil {
-			result = raw
+			var obj map[string]any
+			if json.Unmarshal(raw, &obj) == nil && obj != nil {
+				obj["paired"] = true
+				result = obj
+			} else {
+				result = raw
+			}
 		}
 	case "POST /wifi/profiles":
+		if s.Device == nil || s.Device.Status()["paired"] != true {
+			e = errors.New("device is not paired")
+			break
+		}
+		if s.configTimer != nil {
+			errReply(w, 409, errors.New("finish pending configuration confirmation or rollback before changing Wi-Fi profiles"))
+			return
+		}
 		var in struct {
 			SSID         string `json:"ssid"`
 			Password     string `json:"password"`
@@ -1975,8 +2078,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if e = decode(w, r, &in); e != nil {
 			break
 		}
-		if strings.TrimSpace(in.SSID) == "" || len(in.SSID) > 32 {
+		if strings.TrimSpace(in.SSID) == "" || len(in.SSID) > 32 || strings.ContainsRune(in.SSID, 0) {
 			e = errors.New("Wi-Fi SSID must be 1-32 bytes")
+			break
+		}
+		if len(in.Password) > 64 || strings.ContainsRune(in.Password, 0) {
+			e = errors.New("invalid Wi-Fi password")
 			break
 		}
 		ssid := in.SSID
@@ -1989,12 +2096,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			connectNow = *in.ConnectNow
 		}
 		mode := strings.TrimSpace(in.PasswordMode)
-		if mode == "" {
+		switch mode {
+		case "":
 			if in.Password != "" {
 				mode = "replace"
 			} else {
 				mode = "open"
+				if listRaw, listErr := s.Device.RPC(ctx, "wifi.profiles.list", map[string]any{}); listErr == nil {
+					var existingList struct {
+						Profiles []struct {
+							SSID        string `json:"ssid"`
+							HasPassword bool   `json:"has_password"`
+						} `json:"profiles"`
+					}
+					if json.Unmarshal(listRaw, &existingList) == nil {
+						for _, p := range existingList.Profiles {
+							if p.SSID == ssid && p.HasPassword {
+								mode = "keep"
+								break
+							}
+						}
+					}
+				}
 			}
+		case "keep", "replace", "open":
+		default:
+			e = errors.New("password_mode must be keep, replace or open")
+			break
+		}
+		if e != nil {
+			break
 		}
 		params := map[string]any{
 			"ssid":          ssid,
@@ -2005,42 +2136,67 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		result, e = s.Device.RPC(ctx, "wifi.profiles.save", params)
 		if e == nil {
+			if connectNow && s.Gateway != nil {
+				s.Gateway.CloseIdleConnections()
+			}
 			s.refresh(ctx)
 		}
 	case "POST /wifi/switch":
+		if s.Device == nil || s.Device.Status()["paired"] != true {
+			e = errors.New("device is not paired")
+			break
+		}
+		if s.configTimer != nil {
+			errReply(w, 409, errors.New("finish pending configuration confirmation or rollback before switching Wi-Fi"))
+			return
+		}
 		var in struct {
 			SSID string `json:"ssid"`
 		}
 		if e = decode(w, r, &in); e != nil {
 			break
 		}
-		if strings.TrimSpace(in.SSID) == "" {
+		if strings.TrimSpace(in.SSID) == "" || len(in.SSID) > 32 || strings.ContainsRune(in.SSID, 0) {
 			e = errors.New("ssid is required")
 			break
 		}
 		ssid := in.SSID
 		result, e = s.Device.RPC(ctx, "wifi.profiles.switch", map[string]any{"ssid": ssid})
 		if e == nil {
+			if s.Gateway != nil {
+				s.Gateway.CloseIdleConnections()
+			}
 			s.refresh(ctx)
 		}
 	case "DELETE /wifi/profiles":
+		if s.Device == nil || s.Device.Status()["paired"] != true {
+			e = errors.New("device is not paired")
+			break
+		}
+		if s.configTimer != nil {
+			errReply(w, 409, errors.New("finish pending configuration confirmation or rollback before deleting Wi-Fi profiles"))
+			return
+		}
 		ssid := r.URL.Query().Get("ssid")
-		if strings.TrimSpace(ssid) == "" && r.Body != nil {
+		if strings.TrimSpace(ssid) == "" && r.Body != nil && r.Body != http.NoBody {
 			var in struct {
 				SSID string `json:"ssid"`
 			}
-			if err := decode(w, r, &in); err != nil {
+			if err := decode(w, r, &in); err != nil && !errors.Is(err, io.EOF) {
 				e = err
 				break
 			}
 			ssid = in.SSID
 		}
-		if strings.TrimSpace(ssid) == "" {
+		if strings.TrimSpace(ssid) == "" || len(ssid) > 32 || strings.ContainsRune(ssid, 0) {
 			e = errors.New("ssid is required")
 			break
 		}
 		result, e = s.Device.RPC(ctx, "wifi.profiles.delete", map[string]any{"ssid": ssid})
 		if e == nil {
+			if s.Gateway != nil {
+				s.Gateway.CloseIdleConnections()
+			}
 			s.refresh(ctx)
 		}
 	case "POST /wifi/probe":
@@ -2058,7 +2214,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if e = decode(w, r, &in); e == nil {
 			if in.Action == "export" {
-				result = map[string]any{"state": s.Snapshot(), "host_config": s.Config.Get(), "connection": s.Device.Status()}
+				exportedCfg := s.Config.Get()
+				if exportedCfg.Providers != nil {
+					redacted := make([]config.Provider, len(*exportedCfg.Providers))
+					copy(redacted, *exportedCfg.Providers)
+					for idx := range redacted {
+						if len(redacted[idx].Headers) > 0 {
+							redacted[idx].Headers = inspector.RedactHeaders(redacted[idx].Headers)
+						}
+					}
+					exportedCfg.Providers = &redacted
+				}
+				result = map[string]any{"state": s.Snapshot(), "host_config": exportedCfg, "connection": s.Device.Status()}
 			} else if in.Action == "crash_export" {
 				result, e = s.crashExport(ctx)
 			} else {
@@ -2075,14 +2242,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				result, e = s.Device.RPC(ctx, "crash.clear", map[string]any{})
 			case "reboot":
 				result, e = s.Device.RPC(ctx, "device.restart", map[string]any{})
+				if e == nil && s.Gateway != nil {
+					s.Gateway.CloseIdleConnections()
+				}
 			case "factory_reset":
-				if !s.Gateway.Pause() {
+				if s.configTimer == nil && !s.Gateway.Pause() {
 					errReply(w, 409, errors.New("finish active API requests or configuration before reset"))
 					return
 				}
 				result, e = s.Device.RPC(ctx, "config.reset", map[string]any{})
 				if e == nil {
-					s.Gateway.Resume()
+					s.endConfigMaintenance()
+					if s.Gateway != nil {
+						s.Gateway.CloseIdleConnections()
+					}
+					baudRaw, _ := json.Marshal(115200)
+					flowRaw, _ := json.Marshal(false)
+					_, _ = s.Config.Update(map[string]json.RawMessage{"baud": baudRaw, "flow_control": flowRaw})
+					s.refresh(ctx)
 				} else {
 					s.holdConfigMaintenance()
 				}
@@ -2318,18 +2495,58 @@ func (s *Server) servePlaygroundChat(w http.ResponseWriter, r *http.Request) {
 	if maxTokens <= 0 || maxTokens > 32768 {
 		maxTokens = 4096
 	}
-	body, e := json.Marshal(map[string]any{
+	var sysParts []string
+	if trimmedSys := strings.TrimSpace(in.System); trimmedSys != "" {
+		sysParts = append(sysParts, trimmedSys)
+	}
+	type chatTurn struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+	cleanMsgs := make([]chatTurn, 0, len(in.Messages))
+	for _, m := range in.Messages {
+		role := strings.ToLower(strings.TrimSpace(m.Role))
+		switch role {
+		case "system":
+			if trimmed := strings.TrimSpace(m.Content); trimmed != "" {
+				sysParts = append(sysParts, trimmed)
+			}
+		case "user", "assistant":
+			if m.Content == "" {
+				continue
+			}
+			if n := len(cleanMsgs); n > 0 && cleanMsgs[n-1].Role == role {
+				cleanMsgs[n-1].Content += "\n\n" + m.Content
+			} else {
+				cleanMsgs = append(cleanMsgs, chatTurn{Role: role, Content: m.Content})
+			}
+		default:
+			errReply(w, http.StatusBadRequest, fmt.Errorf("unsupported playground message role %q", m.Role))
+			return
+		}
+	}
+	for len(cleanMsgs) > 0 && cleanMsgs[0].Role != "user" {
+		cleanMsgs = cleanMsgs[1:]
+	}
+	if len(cleanMsgs) == 0 {
+		errReply(w, http.StatusBadRequest, errors.New("at least one user message is required"))
+		return
+	}
+	reqPayload := map[string]any{
 		"model":      strings.TrimSpace(in.Model),
-		"system":     in.System,
 		"max_tokens": maxTokens,
 		"stream":     true,
-		"messages":   in.Messages,
-	})
+		"messages":   cleanMsgs,
+	}
+	if joinedSys := strings.Join(sysParts, "\n\n"); joinedSys != "" {
+		reqPayload["system"] = joinedSys
+	}
+	body, e := json.Marshal(reqPayload)
 	if e != nil {
 		errReply(w, http.StatusInternalServerError, e)
 		return
 	}
-	upReq, e := http.NewRequestWithContext(r.Context(), http.MethodPost, "http://localhost/anthropic/v1/messages", bytes.NewReader(body))
+	upReq, e := http.NewRequestWithContext(gateway.WithLegacyAnthropicBridge(r.Context()), http.MethodPost, "http://localhost/anthropic/v1/messages", bytes.NewReader(body))
 	if e != nil {
 		errReply(w, http.StatusInternalServerError, e)
 		return

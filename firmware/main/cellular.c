@@ -71,8 +71,12 @@ static u2_cell_resources_t resources(bool enabled) {
 }
 static bool event_is_ours(void *event_data) {
     ip_event_got_ip_t *event = event_data;
-    return !atomic_load(&cell.detaching) && !atomic_load(&cell.poisoned) && event &&
-           event->esp_netif == atomic_load(&cell.netif);
+    if (atomic_load(&cell.detaching) || atomic_load(&cell.poisoned) || !event || !event->esp_netif)
+        return false;
+    esp_netif_t *active = atomic_load(&cell.netif);
+    if (active)
+        return event->esp_netif == active;
+    return atomic_load(&cell.phase) == PHASE_ATTACHING || atomic_load(&cell.phase) == PHASE_STARTING;
 }
 static void cellular_ip_event(void *arg, esp_event_base_t base, int32_t id, void *event_data) {
     if (!event_is_ours(event_data)) return;
@@ -100,10 +104,15 @@ static void cellular_ppp_status_event(void *arg, esp_event_base_t base, int32_t 
     bool terminal_error = (id > NETIF_PPP_ERRORNONE && id <= NETIF_PPP_ERRORLOOPBACK) ||
                           id == NETIF_PPP_CONNECT_FAILED;
     esp_netif_t *active_netif = atomic_load(&cell.netif);
+    int cur_phase = atomic_load(&cell.phase);
+    bool starting_ppp = !active_netif && (cur_phase == PHASE_ATTACHING || cur_phase == PHASE_STARTING);
     bool event_is_active = id == NETIF_PPP_CONNECT_FAILED
-                               ? active_netif && atomic_load(&cell.running_transport) ==
-                                                      U2_CELL_TRANSPORT_UART_PPP
-                               : event_data && *(esp_netif_t **)event_data == active_netif;
+                               ? (active_netif && atomic_load(&cell.running_transport) ==
+                                                      U2_CELL_TRANSPORT_UART_PPP) ||
+                                     starting_ppp
+                               : event_data &&
+                                     ((active_netif && *(esp_netif_t **)event_data == active_netif) ||
+                                      (starting_ppp && *(esp_netif_t **)event_data != NULL));
     if (!terminal_error || atomic_load(&cell.detaching) || atomic_load(&cell.poisoned) ||
         !event_is_active)
         return;
@@ -141,9 +150,25 @@ static void clear_address_cache(void) {
 static void refresh_address_cache(esp_netif_t *netif) {
     esp_netif_ip_info_t ip = {0};
     esp_netif_dns_info_t dns = {0};
-    bool valid = netif && esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0 &&
-                 esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
-                 dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0;
+    bool has_ip = netif && esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
+    bool has_dns = has_ip && esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK &&
+                   dns.ip.type == ESP_IPADDR_TYPE_V4 && dns.ip.u_addr.ip4.addr != 0;
+    if (has_ip && !has_dns) {
+        esp_netif_dns_info_t backup = {0};
+        if (esp_netif_get_dns_info(netif, ESP_NETIF_DNS_BACKUP, &backup) == ESP_OK &&
+            backup.ip.type == ESP_IPADDR_TYPE_V4 && backup.ip.u_addr.ip4.addr != 0) {
+            dns = backup;
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &backup);
+            has_dns = true;
+        } else {
+            esp_netif_dns_info_t fallback = {.ip.type = ESP_IPADDR_TYPE_V4};
+            fallback.ip.u_addr.ip4.addr = esp_ip4addr_aton("223.5.5.5");
+            esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &fallback);
+            dns = fallback;
+            has_dns = true;
+        }
+    }
+    bool valid = has_ip && has_dns;
     xSemaphoreTake(cell.lock, portMAX_DELAY);
     cell.ip_info = ip;
     cell.dns_info = dns;
@@ -402,6 +427,19 @@ static void add_ip_state(cJSON *o, bool valid, const esp_netif_ip_info_t *ip,
     snprintf(text, sizeof(text), IPSTR, IP2STR(&ip->gw)); cJSON_AddStringToObject(o, "gateway", text);
     snprintf(text, sizeof(text), IPSTR, IP2STR(&ip->netmask)); cJSON_AddStringToObject(o, "netmask", text);
     snprintf(text, sizeof(text), IPSTR, IP2STR(&dns->ip.u_addr.ip4)); cJSON_AddStringToObject(o, "dns", text);
+}
+
+bool u2_cellular_add_address(cJSON *o) {
+    if (!cell.lock || !o)
+        return false;
+    xSemaphoreTake(cell.lock, portMAX_DELAY);
+    bool valid = cell.address_valid;
+    esp_netif_ip_info_t ip = cell.ip_info;
+    esp_netif_dns_info_t dns = cell.dns_info;
+    xSemaphoreGive(cell.lock);
+    if (valid)
+        add_ip_state(o, true, &ip, &dns);
+    return valid;
 }
 cJSON *u2_cellular_state(bool summary) {
     cJSON *o = cJSON_CreateObject();

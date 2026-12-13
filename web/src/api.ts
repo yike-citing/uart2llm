@@ -25,11 +25,29 @@ export async function withDeadline<T>(action: (signal: AbortSignal) => Promise<T
 let sessionCreation: Promise<unknown> | undefined;
 let sessionGeneration = 0;
 let bootstrapTicket = '';
+const authRequiredListeners = new Set<() => void>();
 
-function initBootstrapFromLocation() {
-  if (typeof window === 'undefined') return;
+export function onAuthRequired(listener: () => void): () => void {
+  authRequiredListeners.add(listener);
+  return () => {
+    authRequiredListeners.delete(listener);
+  };
+}
+
+function notifyAuthRequired() {
+  for (const listener of authRequiredListeners) {
+    try {
+      listener();
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+}
+
+export function consumeBootstrapHash(): boolean {
+  if (typeof window === 'undefined') return false;
   const hash = window.location.hash || '';
-  if (!hash.startsWith('#boot=')) return;
+  if (!hash.startsWith('#boot=')) return false;
   const raw = hash.slice('#boot='.length);
   if (raw) {
     try {
@@ -43,9 +61,10 @@ function initBootstrapFromLocation() {
   } catch {
     // Ignore history API restrictions in embedded test contexts.
   }
+  return Boolean(bootstrapTicket);
 }
 
-initBootstrapFromLocation();
+consumeBootstrapHash();
 
 export function setBootstrapTicket(ticket: string) {
   bootstrapTicket = ticket.trim();
@@ -59,9 +78,17 @@ export async function loginWithToken(token: string): Promise<unknown> {
 
 async function createSession(): Promise<unknown> {
   if (!sessionCreation) {
-    const body = bootstrapTicket ? { ticket: bootstrapTicket } : {};
+    const usedTicket = bootstrapTicket;
+    const body = usedTicket ? { ticket: usedTicket } : {};
     sessionCreation = withDeadline(signal => send('/session', 'POST', body, signal))
       .then(value => { sessionGeneration++; return value; })
+      .catch(err => {
+        if (err instanceof APIError && err.status === 401) {
+          if (usedTicket && bootstrapTicket === usedTicket) bootstrapTicket = '';
+          notifyAuthRequired();
+        }
+        throw err;
+      })
       .finally(() => { sessionCreation = undefined; });
   }
   return sessionCreation;

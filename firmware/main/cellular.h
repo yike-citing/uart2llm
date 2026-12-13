@@ -66,8 +66,14 @@
 #endif
 
 #if CONFIG_U2_CELLULAR_UART_WIRED && \
-    (CONFIG_U2_CELLULAR_UART_TX < 0 || CONFIG_U2_CELLULAR_UART_RX < 0)
-#error "Cellular UART wiring requires TX and RX GPIOs"
+    (CONFIG_U2_CELLULAR_UART_TX <= 0 || CONFIG_U2_CELLULAR_UART_RX <= 0 || \
+     CONFIG_U2_CELLULAR_UART_TX > 48 || CONFIG_U2_CELLULAR_UART_RX > 48)
+#error "Cellular UART wiring requires valid ESP32-S3 TX and RX GPIOs (1..48, excluding GPIO 0 BOOT)"
+#endif
+#if CONFIG_U2_CELLULAR_UART_WIRED && \
+    (CONFIG_U2_CELLULAR_UART_RTS == 0 || CONFIG_U2_CELLULAR_UART_CTS == 0 || \
+     CONFIG_U2_CELLULAR_UART_RTS > 48 || CONFIG_U2_CELLULAR_UART_CTS > 48)
+#error "Cellular UART flow-control cannot use GPIO 0 BOOT or out-of-range GPIOs"
 #endif
 #if CONFIG_U2_CELLULAR_UART_WIRED && \
     CONFIG_U2_CELLULAR_UART_TX == CONFIG_U2_CELLULAR_UART_RX
@@ -139,31 +145,35 @@
 #error "Cellular UART flow-control cannot use ESP32-S3 native USB D-/D+ GPIOs"
 #endif
 #if CONFIG_U2_CELLULAR_UART_WIRED && \
-    ((CONFIG_U2_CELLULAR_UART_TX >= 26 && CONFIG_U2_CELLULAR_UART_TX <= 37) || \
-     (CONFIG_U2_CELLULAR_UART_RX >= 26 && CONFIG_U2_CELLULAR_UART_RX <= 37))
-#error "Cellular UART cannot use GPIOs reserved by octal flash/PSRAM"
+    ((CONFIG_U2_CELLULAR_UART_TX >= 22 && CONFIG_U2_CELLULAR_UART_TX <= 37) || \
+     (CONFIG_U2_CELLULAR_UART_RX >= 22 && CONFIG_U2_CELLULAR_UART_RX <= 37))
+#error "Cellular UART cannot use non-existent or octal flash/PSRAM GPIOs (22..37)"
 #endif
 #if CONFIG_U2_CELLULAR_UART_WIRED && \
-    ((CONFIG_U2_CELLULAR_UART_RTS >= 26 && CONFIG_U2_CELLULAR_UART_RTS <= 37) || \
-     (CONFIG_U2_CELLULAR_UART_CTS >= 26 && CONFIG_U2_CELLULAR_UART_CTS <= 37))
-#error "Cellular UART flow-control cannot use octal flash/PSRAM GPIOs"
+    ((CONFIG_U2_CELLULAR_UART_RTS >= 22 && CONFIG_U2_CELLULAR_UART_RTS <= 37) || \
+     (CONFIG_U2_CELLULAR_UART_CTS >= 22 && CONFIG_U2_CELLULAR_UART_CTS <= 37))
+#error "Cellular UART flow-control cannot use non-existent or octal flash/PSRAM GPIOs (22..37)"
 #endif
 #if CONFIG_U2_CELLULAR_USB_HOST_WIRED && CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO < 0
 #error "Cellular USB host wiring requires a switched VBUS enable GPIO"
 #endif
 #if CONFIG_U2_CELLULAR_USB_HOST_WIRED && \
-    (CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO == 19 || \
+    (CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO == 0 || \
+     CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO > 48 || \
+     CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO == 19 || \
      CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO == 20 || \
-     (CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO >= 26 && \
+     (CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO >= 22 && \
       CONFIG_U2_CELLULAR_USB_VBUS_ENABLE_GPIO <= 37))
-#error "USB VBUS control GPIO conflicts with native USB or octal flash/PSRAM"
+#error "USB VBUS control GPIO conflicts with BOOT, native USB, or unavailable GPIOs"
 #endif
 #if CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO >= 0 && \
-    (CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO == 19 || \
+    (CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO == 0 || \
+     CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO > 48 || \
+     CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO == 19 || \
      CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO == 20 || \
-     (CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO >= 26 && \
+     (CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO >= 22 && \
       CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO <= 37))
-#error "Cellular power GPIO conflicts with native USB or octal flash/PSRAM"
+#error "Cellular power GPIO conflicts with BOOT, native USB, or unavailable GPIOs"
 #endif
 #if CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO >= 0 && !CONFIG_U2_USB_VALIDATION && \
     (CONFIG_U2_CELLULAR_POWER_ENABLE_GPIO == CONFIG_U2_UART_TX || \
@@ -209,5 +219,6 @@ void u2_cellular_init(void);
 esp_err_t u2_cellular_configure(const u2_cellular_config_t *config);
 esp_netif_t *u2_cellular_netif(void);
 bool u2_cellular_ip_ready(void);
+bool u2_cellular_add_address(cJSON *o);
 cJSON *u2_cellular_state(bool summary);
 void u2_cellular_add_capabilities(cJSON *parent);

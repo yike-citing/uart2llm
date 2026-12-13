@@ -124,8 +124,10 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
   const [inspStatus, setInspStatus] = useState<InspectorStatus>({ enabled: false, count: 0, capacity: 100 });
   const [inspItems, setInspItems] = useState<InspectorEntrySummary[]>([]);
   const [inspDetail, setInspDetail] = useState<InspectorEntry | null>(null);
+  const reqSeqRef = useRef({ ledger: 0, sessions: 0, local: 0, localDetail: 0, inspector: 0, inspDetail: 0 });
 
   const loadLedger = useCallback(async () => {
+    const seq = ++reqSeqRef.current.ledger;
     setLoading(true);
     try {
       const { start, end, bucket } = queryBounds(range);
@@ -145,19 +147,21 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
         withDeadline((s) => request('/usage/series?' + serQ.toString(), 'GET', undefined, s)),
         withDeadline((s) => request('/usage/requests?' + reqQ.toString(), 'GET', undefined, s)),
       ]);
+      if (seq !== reqSeqRef.current.ledger) return;
       setFacets(fRes as UsageFacets);
       setSummary(sRes as UsageSummary);
       setSeries(srRes as SeriesResult);
       setPage(pRes as UsagePage);
     } catch (caught) {
-      notify('bad', operationError(caught));
+      if (seq === reqSeqRef.current.ledger) notify('bad', operationError(caught));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current.ledger) setLoading(false);
     }
   }, [range, providerFilter, modelFilter, clientFilter, outcomeFilter, offset, notify]);
 
   // B3: the list no longer depends on the selection, so clicking a session only loads its detail.
   const loadSessions = useCallback(async () => {
+    const seq = ++reqSeqRef.current.sessions;
     setLoading(true);
     try {
       const end = new Date();
@@ -165,40 +169,51 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
       const res = (await withDeadline((s) =>
         request(`/usage/sessions?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}&limit=60`, 'GET', undefined, s),
       )) as SessionsPage;
+      if (seq !== reqSeqRef.current.sessions) return;
       const list = Array.isArray(res?.items) ? res.items : [];
       setSessions(list);
       setSelectedSessionId((prev) => (list.some((x) => x.session_id === prev) ? prev : list[0]?.session_id || ''));
     } catch (caught) {
-      notify('bad', operationError(caught));
+      if (seq === reqSeqRef.current.sessions) notify('bad', operationError(caught));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current.sessions) setLoading(false);
     }
   }, [notify]);
 
   const loadLocal = useCallback(async () => {
+    const seq = ++reqSeqRef.current.local;
     setLoading(true);
     try {
       const q = localFilter !== 'all' ? `?client=${localFilter}&limit=80` : '?limit=80';
       const res = (await withDeadline((s) => request(`/local-sessions${q}`, 'GET', undefined, s))) as { items?: LocalSessionSummary[] };
-      setLocalList(Array.isArray(res?.items) ? res.items : []);
+      if (seq !== reqSeqRef.current.local) return;
+      const list = Array.isArray(res?.items) ? res.items : [];
+      setLocalList(list);
+      setSelectedLocalKey((prev) => {
+        if (!prev || list.some((s) => `${s.client}:${s.id}` === prev)) return prev;
+        setLocalDetail(null);
+        return '';
+      });
     } catch (caught) {
-      notify('bad', operationError(caught));
+      if (seq === reqSeqRef.current.local) notify('bad', operationError(caught));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current.local) setLoading(false);
     }
   }, [localFilter, notify]);
 
   const loadInspector = useCallback(
     async (silent = false) => {
+      const seq = ++reqSeqRef.current.inspector;
       if (!silent) setLoading(true);
       try {
         const res = (await withDeadline((s) => request('/inspector', 'GET', undefined, s))) as { status?: InspectorStatus; items?: InspectorEntrySummary[] };
+        if (seq !== reqSeqRef.current.inspector) return;
         if (res?.status) setInspStatus(res.status);
         setInspItems(Array.isArray(res?.items) ? res.items : []);
       } catch (caught) {
-        if (!silent) notify('bad', operationError(caught));
+        if (!silent && seq === reqSeqRef.current.inspector) notify('bad', operationError(caught));
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && seq === reqSeqRef.current.inspector) setLoading(false);
       }
     },
     [notify],
@@ -345,7 +360,10 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
 
   const buckets = series?.buckets || [];
   const serLabels = buckets.map((b) =>
-    new Date(b.start).toLocaleString('zh-CN', range === 'today' || range === '24h' ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit' }),
+    new Date(b.start).toLocaleString(
+      'zh-CN',
+      range === 'today' || range === '24h' ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit', timeZone: 'UTC' },
+    ),
   );
   const serLines = [
     { id: 'obs-in', label: '输入', color: 'var(--chart-1)', values: buckets.map((b) => b.input_tokens) },
@@ -605,7 +623,12 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               <Segmented
                 ariaLabel="客户端"
                 value={localFilter}
-                onChange={setLocalFilter}
+                onChange={(next) => {
+                  setLocalFilter(next);
+                  setSelectedLocalKey('');
+                  setLocalDetail(null);
+                  reqSeqRef.current.localDetail++;
+                }}
                 options={[
                   { id: 'all', label: '全部' },
                   { id: 'claude', label: 'Claude' },
@@ -626,11 +649,16 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                       key={key}
                       className={`u2-list-item ${selectedLocalKey === key ? 'active' : ''}`}
                       onClick={() => {
+                        const seq = ++reqSeqRef.current.localDetail;
                         setSelectedLocalKey(key);
                         setLocalDetail(null);
                         void withDeadline((sig) => request(`/local-sessions/${s.client}/${encodeURIComponent(s.id)}`, 'GET', undefined, sig))
-                          .then((res) => setLocalDetail(res as LocalSessionDetail))
-                          .catch((e) => notify('bad', operationError(e)));
+                          .then((res) => {
+                            if (seq === reqSeqRef.current.localDetail) setLocalDetail(res as LocalSessionDetail);
+                          })
+                          .catch((e) => {
+                            if (seq === reqSeqRef.current.localDetail) notify('bad', operationError(e));
+                          });
                       }}
                     >
                       <span className="row-between">
@@ -703,11 +731,16 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                       type="button"
                       key={item.id}
                       className={`u2-list-item ${inspDetail?.id === item.id ? 'active' : ''}`}
-                      onClick={() =>
+                      onClick={() => {
+                        const seq = ++reqSeqRef.current.inspDetail;
                         void withDeadline((s) => request(`/inspector/${encodeURIComponent(item.id)}`, 'GET', undefined, s))
-                          .then((res) => setInspDetail(res as InspectorEntry))
-                          .catch((e) => notify('bad', operationError(e)))
-                      }
+                          .then((res) => {
+                            if (seq === reqSeqRef.current.inspDetail) setInspDetail(res as InspectorEntry);
+                          })
+                          .catch((e) => {
+                            if (seq === reqSeqRef.current.inspDetail) notify('bad', operationError(e));
+                          });
+                      }}
                     >
                       <span className="row-between">
                         <strong className="mono truncate">

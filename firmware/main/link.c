@@ -20,7 +20,7 @@
 #endif
 #endif
 
-#define VALID_PIN(p) ((p) >= 0 && (p) <= 48 && !((p) >= 22 && (p) <= 37))
+#define VALID_PIN(p) ((p) > 0 && (p) <= 48 && !((p) >= 22 && (p) <= 37))
 _Static_assert(VALID_PIN(CONFIG_U2_UART_TX) && CONFIG_U2_UART_TX != 46,
                "TX unavailable or reserved for flash/PSRAM");
 _Static_assert(VALID_PIN(CONFIG_U2_UART_RX), "RX unavailable or reserved for flash/PSRAM");
@@ -133,7 +133,74 @@ static uint32_t rx_next[U2_CHANNELS], tx_next[U2_CHANNELS];
 static volatile uint32_t ack_seq[U2_CHANNELS];
 static volatile uint32_t busy_seq[U2_CHANNELS];
 static volatile bool tx_active[U2_CHANNELS];
-static int active_baud = 115200;
+static atomic_int active_baud = ATOMIC_VAR_INIT(115200);
+static atomic_bool active_flow = ATOMIC_VAR_INIT(false);
+
+int u2_uart_active_baud(void) {
+    return atomic_load(&active_baud);
+}
+
+bool u2_uart_active_flow(void) {
+    return atomic_load(&active_flow);
+}
+
+bool u2_authenticate_session(uint32_t session) {
+    bool ok = false;
+    taskENTER_CRITICAL(&state_guard);
+    if (session && session != UINT32_MAX && u2_session == session) {
+        u2_authenticated = true;
+        ok = true;
+    }
+    taskEXIT_CRITICAL(&state_guard);
+    return ok;
+}
+
+void u2_sanitize_utf8(const uint8_t *in, size_t max_len, char *out, size_t out_size) {
+    if (!out || !out_size)
+        return;
+    out[0] = 0;
+    if (!in)
+        return;
+    size_t i = 0, w = 0;
+    while (i < max_len && in[i] != 0 && w + 1 < out_size) {
+        uint8_t b = in[i];
+        if (b >= 0x20 && b < 0x7F) {
+            out[w++] = (char)b;
+            i++;
+        } else if ((b & 0xE0) == 0xC0 && b >= 0xC2 && i + 1 < max_len &&
+                   (in[i + 1] & 0xC0) == 0x80) {
+            if (w + 2 >= out_size)
+                break;
+            out[w++] = (char)b;
+            out[w++] = (char)in[i + 1];
+            i += 2;
+        } else if ((b & 0xF0) == 0xE0 && i + 2 < max_len && (in[i + 1] & 0xC0) == 0x80 &&
+                   (in[i + 2] & 0xC0) == 0x80 && !(b == 0xE0 && in[i + 1] < 0xA0) &&
+                   !(b == 0xED && in[i + 1] >= 0xA0)) {
+            if (w + 3 >= out_size)
+                break;
+            out[w++] = (char)b;
+            out[w++] = (char)in[i + 1];
+            out[w++] = (char)in[i + 2];
+            i += 3;
+        } else if ((b & 0xF8) == 0xF0 && b <= 0xF4 && i + 3 < max_len &&
+                   (in[i + 1] & 0xC0) == 0x80 && (in[i + 2] & 0xC0) == 0x80 &&
+                   (in[i + 3] & 0xC0) == 0x80 && !(b == 0xF0 && in[i + 1] < 0x90) &&
+                   !(b == 0xF4 && in[i + 1] >= 0x90)) {
+            if (w + 4 >= out_size)
+                break;
+            out[w++] = (char)b;
+            out[w++] = (char)in[i + 1];
+            out[w++] = (char)in[i + 2];
+            out[w++] = (char)in[i + 3];
+            i += 4;
+        } else {
+            out[w++] = '?';
+            i++;
+        }
+    }
+    out[w] = 0;
+}
 static QueueHandle_t psram_queue(unsigned count) {
     StaticQueue_t *control =
         heap_caps_calloc(1, sizeof(*control), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -203,7 +270,7 @@ static void wire_send_on(int wire, const u2_message *m) {
     xSemaphoreTake(uart_lock, portMAX_DELAY);
     // Never block indefinitely on missing CTS. A failed flow-control change must
     // leave the maintenance task able to restore the fixed recovery settings.
-    int effective_baud = (wire == U2_WIRE_USB) ? 115200 : active_baud;
+    int effective_baud = (wire == U2_WIRE_USB) ? 115200 : atomic_load(&active_baud);
     int64_t deadline = esp_timer_get_time() + 1000000 + (int64_t)w * 10000000 / effective_baud;
     size_t sent = 0;
     while (sent < w && esp_timer_get_time() < deadline) {
@@ -250,24 +317,27 @@ static void reset_session_on(uint32_t expected, uint32_t replacement, int new_wi
     }
     taskENTER_CRITICAL(&state_guard);
     u2_session = 0;
-    taskEXIT_CRITICAL(&state_guard);
     u2_authenticated = false;
+    taskEXIT_CRITICAL(&state_guard);
     stats_add(&u2_stats.resets, 1);
     u2_network_reset();
-    if (new_wire != 0) {
+    int prev_wire = atomic_load(&active_wire);
+    if (new_wire != 0)
         atomic_store(&active_wire, new_wire);
-#if CONFIG_U2_DUAL_TRANSPORT
-        if (new_wire == U2_WIRE_UART) {
-            xSemaphoreTake(uart_lock, portMAX_DELAY);
-            if (active_baud != 115200) {
-                uart_set_hw_flow_ctrl(CONFIG_U2_UART_NUM, UART_HW_FLOWCTRL_DISABLE, 64);
-                uart_set_baudrate(CONFIG_U2_UART_NUM, 115200);
-                active_baud = 115200;
-            }
-            xSemaphoreGive(uart_lock);
+#if !CONFIG_U2_USB_VALIDATION
+    if (new_wire == U2_WIRE_UART || (new_wire == 0 && prev_wire == U2_WIRE_UART)) {
+        xSemaphoreTake(uart_lock, portMAX_DELAY);
+        if (atomic_load(&active_baud) != 115200 || atomic_load(&active_flow)) {
+            uart_set_hw_flow_ctrl(CONFIG_U2_UART_NUM, UART_HW_FLOWCTRL_DISABLE, 64);
+            uart_set_baudrate(CONFIG_U2_UART_NUM, 115200);
+            atomic_store(&active_baud, 115200);
+            atomic_store(&active_flow, false);
         }
-#endif
+        xSemaphoreGive(uart_lock);
     }
+#else
+    (void)prev_wire;
+#endif
     taskENTER_CRITICAL(&state_guard);
     for (int c = 0; c < U2_CHANNELS; c++) {
         rx_next[c] = 1;
@@ -309,6 +379,7 @@ static void tx_worker(void *arg) {
         m->seq = tx_next[c];
         taskEXIT_CRITICAL(&state_guard);
         bool ok = false;
+        int64_t busy_started_us = 0;
         for (int attempt = 0; attempt < 10 && m->session == u2_session; attempt++) {
             if (attempt) {
                 stats_add(&u2_stats.retries, 1);
@@ -333,6 +404,14 @@ static void tx_worker(void *arg) {
                 break;
             if (busy_seq[c] == m->seq) {
                 busy_seq[c] = 0;
+                if (U2_IS_DATA_CHANNEL(c) && !u2_network_stream_valid(c, m->session)) {
+                    if (!busy_started_us)
+                        busy_started_us = esp_timer_get_time();
+                    else if (esp_timer_get_time() - busy_started_us > 10000000LL)
+                        break;
+                } else {
+                    busy_started_us = 0;
+                }
                 attempt = -1;
             }
         }
@@ -351,7 +430,8 @@ static void tx_worker(void *arg) {
     }
 }
 bool u2_send(uint8_t c, uint8_t kind, const void *data, size_t len, uint32_t session) {
-    if (c >= U2_CHANNELS || len > U2_MAX_PAYLOAD || !session || session != u2_session)
+    if (c >= U2_CHANNELS || len > U2_MAX_PAYLOAD || !session || session == UINT32_MAX ||
+        session != u2_session)
         return false;
     u2_message *m = u2_buffer_alloc(sizeof(*m));
     if (!m)
@@ -360,11 +440,16 @@ bool u2_send(uint8_t c, uint8_t kind, const void *data, size_t len, uint32_t ses
     if (len)
         memcpy(m->data, data, len);
     bool ok = false;
+    int close_waits = 0;
     while (session == u2_session) {
         if (kind == U2_DATA && !u2_network_stream_valid(c, session))
             break;
         if (xQueueSend(tx[c], m, pdMS_TO_TICKS(100)) == pdTRUE) {
             ok = true;
+            break;
+        }
+        if (kind == U2_CLOSE && U2_IS_DATA_CHANNEL(c) && ++close_waits >= 120) {
+            reset_session(session, 0);
             break;
         }
     }
@@ -374,7 +459,7 @@ bool u2_send(uint8_t c, uint8_t kind, const void *data, size_t len, uint32_t ses
 static bool accept_session_frame(int wire, u2_message *ctrl, uint8_t *raw, uint16_t len) {
     uint8_t kind = raw[3], c = raw[8];
     uint32_t session = get32(raw + 4), seq = get32(raw + 10);
-    if (!session || session != u2_session)
+    if (!session || session == UINT32_MAX || session != u2_session)
         return false;
     stats_add(&u2_stats.rx_frames, 1);
     if (kind == U2_ACK) {
@@ -446,7 +531,8 @@ static void receive_frame(int wire, u2_message *ctrl, uint8_t *raw, size_t n) {
         return;
     }
     uint32_t session = get32(raw + 4);
-    if (raw[3] == U2_HELLO && raw[8] == 0 && get32(raw + 10) == 0 && !len && session) {
+    if (raw[3] == U2_HELLO && raw[8] == 0 && get32(raw + 10) == 0 && !len && session &&
+        session != UINT32_MAX) {
         if (session != u2_session || wire != atomic_load(&active_wire))
             reset_session_on(0, session, wire);
         control_send_on(wire, ctrl, U2_HELLO_ACK, 0, session, 0);
@@ -533,8 +619,10 @@ esp_err_t u2_uart_config(int baud, bool flow) {
     if (err == ESP_OK)
         err = uart_set_hw_flow_ctrl(CONFIG_U2_UART_NUM,
                                     flow ? UART_HW_FLOWCTRL_CTS_RTS : UART_HW_FLOWCTRL_DISABLE, 64);
-    if (err == ESP_OK)
-        active_baud = baud;
+    if (err == ESP_OK) {
+        atomic_store(&active_baud, baud);
+        atomic_store(&active_flow, flow);
+    }
     xSemaphoreGive(uart_lock);
     return err;
 #endif

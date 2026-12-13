@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,8 +21,9 @@ const (
 )
 
 var (
-	secretRE = regexp.MustCompile(`sk-[A-Za-z0-9_-]{12,}`)
-	bearerRE = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._-]{12,}`)
+	secretRE       = regexp.MustCompile(`sk-[A-Za-z0-9._-]{8,}`)
+	vendorSecretRE = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})`)
+	bearerRE       = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 )
 
 type Status struct {
@@ -193,6 +195,10 @@ func RedactHTTPHeaders(h http.Header) map[string]string {
 	return redactHeaders(out)
 }
 
+func RedactHeaders(in map[string]string) map[string]string {
+	return redactHeaders(in)
+}
+
 func redactHeaders(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil
@@ -200,12 +206,12 @@ func redactHeaders(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {
 		low := strings.ToLower(k)
-		if strings.Contains(low, "authorization") || strings.Contains(low, "key") ||
+		if strings.Contains(low, "auth") || strings.Contains(low, "key") ||
 			strings.Contains(low, "token") || strings.Contains(low, "secret") ||
 			strings.Contains(low, "cookie") {
 			out[k] = "[REDACTED]"
 		} else {
-			out[k] = secretRE.ReplaceAllString(bearerRE.ReplaceAllString(v, "Bearer [REDACTED]"), "sk-[REDACTED]")
+			out[k] = vendorSecretRE.ReplaceAllString(secretRE.ReplaceAllString(bearerRE.ReplaceAllString(v, "Bearer [REDACTED]"), "sk-[REDACTED]"), "[REDACTED]")
 		}
 	}
 	return out
@@ -223,11 +229,19 @@ func copyHeaders(in map[string]string) map[string]string {
 }
 
 func clipAndRedact(s string, truncated bool) (string, bool) {
+	s = secretRE.ReplaceAllString(s, "sk-[REDACTED]")
+	s = vendorSecretRE.ReplaceAllString(s, "[REDACTED]")
+	s = bearerRE.ReplaceAllString(s, "Bearer [REDACTED]")
 	if len(s) > MaxBodyBytes {
-		s = s[:MaxBodyBytes]
+		cut := MaxBodyBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
 		truncated = true
 	}
-	s = secretRE.ReplaceAllString(s, "sk-[REDACTED]")
-	s = bearerRE.ReplaceAllString(s, "Bearer [REDACTED]")
 	return s, truncated
 }

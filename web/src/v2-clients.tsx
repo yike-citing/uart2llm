@@ -132,10 +132,19 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
     return body;
   };
 
+  const extractBinding = (res: unknown): NonNullable<Client['binding']> | null => {
+    if (!res || typeof res !== 'object') return null;
+    const obj = res as Record<string, unknown>;
+    if (obj.binding && typeof obj.binding === 'object') return obj.binding as NonNullable<Client['binding']>;
+    if (typeof obj.state === 'string') return obj as unknown as NonNullable<Client['binding']>;
+    return null;
+  };
+
   const applySwitch = (c: Client) =>
     withClientLock(c, `正在写入 ${titleOf(c)} 配置`, async () => {
-      const res = (await withDeadline((s) => request(`/clients/${c.id}/switch`, 'POST', bodyFor(c), s))) as { binding?: Client['binding'] };
-      const outcome = res?.binding ? bindingResult(res.binding) : { ok: true, text: '客户端配置已应用。' };
+      const res = await withDeadline((s) => request(`/clients/${c.id}/switch`, 'POST', bodyFor(c), s));
+      const binding = extractBinding(res);
+      const outcome = binding ? bindingResult(binding) : { ok: true, text: '客户端配置已应用。' };
       notify(outcome.ok ? 'ok' : 'bad', `${titleOf(c)}：${outcome.text}`);
       setPlan(null);
       await loadAll();
@@ -153,10 +162,9 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
   const applyPlan = () => {
     if (!plan) return;
     void withClientLock({ id: plan.client_id }, '正在写入配置', async () => {
-      const res = (await withDeadline((s) => request(`/clients/${plan.client_id}/apply`, 'POST', { plan_id: plan.plan_id, revision: plan.revision }, s))) as {
-        binding?: Client['binding'];
-      };
-      const outcome = res?.binding ? bindingResult(res.binding) : { ok: true, text: '客户端配置已写入。' };
+      const res = await withDeadline((s) => request(`/clients/${plan.client_id}/apply`, 'POST', { plan_id: plan.plan_id }, s));
+      const binding = extractBinding(res);
+      const outcome = binding ? bindingResult(binding) : { ok: true, text: '客户端配置已写入。' };
       notify(outcome.ok ? 'ok' : 'bad', outcome.text);
       setPlan(null);
       await loadAll();
@@ -172,8 +180,9 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
     });
     if (!ok) return;
     await withClientLock(c, `正在恢复 ${titleOf(c)} 配置`, async () => {
-      const res = (await withDeadline((s) => request(`/clients/${c.id}/restore`, 'POST', {}, s))) as { binding?: Client['binding'] };
-      const outcome = res?.binding ? bindingResult(res.binding, true) : { ok: true, text: '已恢复接入前配置。' };
+      const res = await withDeadline((s) => request(`/clients/${c.id}/restore`, 'POST', {}, s));
+      const binding = extractBinding(res);
+      const outcome = binding ? bindingResult(binding, true) : { ok: true, text: '已恢复接入前配置。' };
       notify(outcome.ok ? 'ok' : 'bad', outcome.text);
       await loadAll();
     });
@@ -220,6 +229,11 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
             const meta = clientMeta[c.id] || { title: c.name || c.id, blurb: c.config_path, pathHint: c.config_path };
             const models = catalogByClient[c.id] || [];
             const bound = c.binding?.state === 'active';
+            const stateError = c.state === 'error' || c.binding?.state === 'error';
+            const stateDrifted = c.state === 'drifted' || c.binding?.state === 'drifted';
+            const canRestore = Boolean(c.binding && c.binding.state !== 'unconfigured' && c.binding.state !== 'restored');
+            const badgeTone = stateError ? 'bad' : stateDrifted ? 'warn' : bound ? 'ok' : c.available ? 'neutral' : 'warn';
+            const badgeLabel = stateError ? '配置异常' : stateDrifted ? '外部已改动' : bound ? '已接管' : c.available ? '未接管' : '未安装';
             const sel: ClientSelection = { model: modelSel[c.id] || '', fast: fastSel[c.id] || '', wire: wireSel[c.id] || '' };
             const pending = clientPendingChange(c, sel);
             const selectedObj = models.find((m) => m.public_model === sel.model);
@@ -237,8 +251,8 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                       <p className="u2-card-sub">{meta.blurb}</p>
                     </div>
                   </div>
-                  <Badge tone={bound ? 'ok' : c.available ? 'neutral' : 'warn'} dot>
-                    {bound ? '已接管' : c.available ? '未接管' : '未安装'}
+                  <Badge tone={badgeTone} dot>
+                    {badgeLabel}
                   </Badge>
                 </div>
 
@@ -332,10 +346,11 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                   </div>
                 )}
 
+                {c.message && (stateError || stateDrifted) ? <Banner tone={stateError ? 'bad' : 'warn'}>{c.message}</Banner> : null}
                 {c.binding?.warnings?.length ? <Banner tone="warn">{Array.from(new Set(c.binding.warnings)).join('；')}</Banner> : null}
 
                 <div className="u2-card-foot u2-client-actions">
-                  <button type="button" className="u2-btn ghost sm" disabled={disabled || c.state === 'unconfigured'} onClick={() => void restoreClient(c)}>
+                  <button type="button" className="u2-btn ghost sm" disabled={disabled || !canRestore} onClick={() => void restoreClient(c)}>
                     恢复原配置
                   </button>
                   <span className="grow" />

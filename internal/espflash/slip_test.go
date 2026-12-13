@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,7 +64,8 @@ func (m *mockROMPort) Close() error {
 	return nil
 }
 
-func (m *mockROMPort) SetMode(int, bool) error { return nil }
+func (m *mockROMPort) SetMode(int, bool) error           { return nil }
+func (m *mockROMPort) SetReadDeadline(time.Time) error { return nil }
 
 func (m *mockROMPort) SetControlLines(dtr, rts bool) error {
 	m.mu.Lock()
@@ -350,5 +352,48 @@ func TestDisableUSBWatchdogsAndClearForceDownloadFlag(t *testing.T) {
 	}
 	if !sawWdtZero || !sawSwdAuto || !sawClearForceDL {
 		t.Fatalf("missing expected USB watchdog/force-dl register writes: wdt=%v swd=%v dl=%v (%+v)", sawWdtZero, sawSwdAuto, sawClearForceDL, writes)
+	}
+}
+
+type silentDeadlinePort struct {
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+func (s *silentDeadlinePort) Read([]byte) (int, error) {
+	s.mu.Lock()
+	dl := s.deadline
+	s.mu.Unlock()
+	if dl.IsZero() {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return 0, os.ErrDeadlineExceeded
+}
+func (s *silentDeadlinePort) Write(p []byte) (int, error)          { return len(p), nil }
+func (s *silentDeadlinePort) Close() error                         { return nil }
+func (s *silentDeadlinePort) SetMode(int, bool) error              { return nil }
+func (s *silentDeadlinePort) SetControlLines(bool, bool) error     { return nil }
+func (s *silentDeadlinePort) Flush() error                         { return nil }
+func (s *silentDeadlinePort) SetReadDeadline(t time.Time) error {
+	s.mu.Lock()
+	s.deadline = t
+	s.mu.Unlock()
+	return nil
+}
+
+func TestReadFrameHonorsDeadlineAndLoadBundleBlocksTraversal(t *testing.T) {
+	port := &silentDeadlinePort{}
+	fl := New(port, "COM6", false)
+	fl.Sleep = func(time.Duration) {}
+	if err := fl.Sync(context.Background()); err == nil || !strings.Contains(err.Error(), "ROM bootloader read timeout") {
+		t.Fatalf("expected ROM bootloader read timeout on silent deadline port, got %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "flasher_args.json"), []byte(`{"flash_settings":{"flash_size":"8MB"},"flash_files":{"0x20000":"sub/../../escape.bin"},"extra_esptool_args":{"chip":"esp32s3"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "unsafe flash segment path") {
+		t.Fatalf("expected LoadBundle to reject nested parent traversal, got %v", err)
 	}
 }

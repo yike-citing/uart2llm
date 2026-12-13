@@ -111,5 +111,8 @@ describe('S5 dashboard contracts',()=>{
   expect(explainError(new Error('claim_requires_boot_button'))).toContain('BOOT');
   expect(explainError(new Error('{"error":{"code":"capacity_exceeded","message":"all eight TCP channels are in use"}}'))).toContain('并发通道已满');
   expect(explainError(new Error('{"error":{"code":"proxy_paused","message":"paused"}}'))).toContain('暂停');
+  expect(explainError(new Error('{"error":{"code":"management_error","message":"another management operation is in progress"}}'))).toContain('另一项管理操作');
+  expect(explainError(new Error('device -32602: Wi-Fi profile not found'))).toContain('未找到该已保存的 Wi-Fi');
+  expect(explainError(new Error('device RPC: item_504 rejected'))).toContain('开发板执行操作时返回异常');
  });
 });

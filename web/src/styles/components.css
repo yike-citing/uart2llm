@@ -1375,13 +1375,27 @@ html[data-family='cupertino'] .u2-toast {
 }
 
 html[data-family='material'] .u2-toast {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+html[data-family='material'][data-theme='mist'] .u2-toast {
   background: var(--text-primary);
   color: var(--bg-canvas);
   border-color: transparent;
 }
 
-html[data-family='material'] .u2-toast .u2-btn.ghost {
+html[data-family='material'][data-theme='mist'] .u2-toast .u2-btn.ghost {
   color: var(--bg-canvas);
+}
+
+html[data-family='material'][data-theme='mist'] .u2-toast.ok .u2-toast-icon {
+  color: color-mix(in srgb, var(--ok) 68%, #ffffff);
+}
+
+html[data-family='material'][data-theme='mist'] .u2-toast.bad .u2-toast-icon {
+  color: color-mix(in srgb, var(--bad) 68%, #ffffff);
 }
 
 /* ---------- Code ---------- */

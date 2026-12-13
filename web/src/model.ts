@@ -273,6 +273,7 @@ export function changeSummary(fields:Field[],draft:Obj,baseline:Obj,passwordMode
  });
 }
 export function explainError(e:unknown) {
+ const status=(e&&typeof e==='object'&&'status' in e&&typeof (e as {status?:unknown}).status==='number')?(e as {status:number}).status:0;
  const text=e instanceof Error?e.message:String(e);
  let msg=text, code='';
  try {
@@ -281,9 +282,14 @@ export function explainError(e:unknown) {
   code=String(parsed.error?.code||'');
  }catch{/* ordinary message */}
  const lower=`${code} ${msg}`.toLowerCase();
+ if(lower.includes('another management operation'))return '另一项管理操作正在执行中，请稍候几秒再试。';
  if(lower.includes('finish active'))return '请等待当前 AI 对话或请求结束后，再修改设备设置；可先暂停接收新请求。';
- if(lower.includes('maintenance')||lower.includes('pending configuration'))return '开发板正在应用或等待确认设置，请先完成顶部横幅的确认或还原操作。';
+ if(lower.includes('firmware maintenance')||lower.includes('ota in progress'))return '开发板正在进行固件升级或刷写维护，请等待完成后再操作。';
+ if(lower.includes('maintenance')||lower.includes('pending configuration')||lower.includes('finish pending configuration'))return '开发板正在应用或等待确认设置，请先完成顶部横幅的确认或还原操作。';
  if(lower.includes('wi-fi configuration'))return '新的 Wi-Fi 尚未拿到网络地址，请核对 Wi-Fi 名称与密码是否正确，或先恢复原设置。';
+ if(lower.includes('wi-fi profile not found'))return '未找到该已保存的 Wi-Fi 网络，请刷新列表后重试。';
+ if(lower.includes('saved wi-fi profile list is full'))return '开发板最多保存 8 个 Wi-Fi 网络，请先删除不常用的网络后再添加。';
+ if(lower.includes('rom bootloader')||lower.includes('bootloader sync failed'))return '未能进入 ESP32-S3 下载模式：请检查数据线连接，或按住板载 BOOT 键后重新插拔开发板再试。';
  if(lower.includes('revision conflict'))return `配置同时被另一窗口或操作更新，请刷新页面后再保存一次（${msg}）。`;
  if(lower.includes('claim_requires_boot_button'))return '此开发板已绑定过其他电脑：请按一下板载 BOOT 按钮（30 秒内生效），再点击「重新配对」授权本机。';
  if(lower.includes('pre-provisioned')||lower.includes('device pairing is locked'))return '此开发板已启用企业锁板模式，请在「设备与网络 → 连接 → 企业预置配对凭据」输入管理员配对凭据。';
@@ -295,10 +301,10 @@ export function explainError(e:unknown) {
  if(lower.includes('bootstrap_required'))return '请从系统托盘点击「打开控制台」一键登录，或输入本机管理员访问令牌。';
  if(lower.includes('administration authentication required'))return '本机管理会话已过期，请从系统托盘重新打开控制台或输入管理员令牌。';
  if(lower.includes('request_too_large')||lower.includes('exceeds 2097152'))return '本次发送的内容体积过大，请精简上下文或开启新对话后再试。';
- if(lower.includes('gateway_queue_full')||lower.includes('429'))return '上游大模型服务当前请求拥挤（429 限流），请稍候几秒再试。';
- if(lower.includes('upstream_timeout')||lower.includes('deadline exceeded')||lower.includes('504'))return '上游大模型响应超时（504），建议换用更快的模型或检查小板网络质量。';
- if(lower.includes('upstream_transport_error')||lower.includes('connection failed')||lower.includes('502'))return '开发板访问上游服务器失败（502），请确认小板 Wi-Fi/热点能正常访问目标接口。';
- if(lower.includes('device rpc'))return '开发板执行操作时返回异常：'+msg.replace(/^device RPC:\s*/i,'');
+ if(lower.includes('device rpc')||/^device\s+-?\d+:/i.test(msg))return '开发板执行操作时返回异常：'+msg.replace(/^(?:device RPC|device\s+-?\d+):\s*/i,'');
+ if(lower.includes('gateway_queue_full')||status===429||/\bhttp\s+429\b/i.test(lower))return '上游大模型服务当前请求拥挤（429 限流），请稍候几秒再试。';
+ if(lower.includes('upstream_timeout')||lower.includes('deadline exceeded')||status===504||/\bhttp\s+504\b/i.test(lower))return '上游大模型响应超时（504），建议换用更快的模型或检查小板网络质量。';
+ if(lower.includes('upstream_transport_error')||lower.includes('connection failed')||status===502||/\bhttp\s+502\b/i.test(lower))return '开发板访问上游服务器失败（502），请确认小板 Wi-Fi/热点能正常访问目标接口。';
  return msg;
 }
 export function portKindLabel(p:Obj){

@@ -165,7 +165,10 @@ export function V2Dashboard({
 
   const buckets = series?.buckets || [];
   const tokenLabels = buckets.map((b) =>
-    new Date(b.start).toLocaleString('zh-CN', range === 'today' || range === '24h' ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit' }),
+    new Date(b.start).toLocaleString(
+      'zh-CN',
+      range === 'today' || range === '24h' ? { hour: '2-digit', minute: '2-digit' } : { month: '2-digit', day: '2-digit', timeZone: 'UTC' },
+    ),
   );
   const tokenSeries: ChartSeries[] = [
     { id: 'in', label: '输入', color: 'var(--chart-1)', values: buckets.map((b) => b.input_tokens) },
@@ -179,8 +182,11 @@ export function V2Dashboard({
   const doneCount = steps.filter((s) => s.done).length;
   const fresh = (v: React.ReactNode) => (u.isFresh ? v : '—');
 
-  const connectPort = (name: string) =>
-    u.action('/connect', { port: name, baud: 115200, flow_control: false }, `已连接 ${name} 并完成加密配对。`, `正在连接 ${name}`);
+  const connectPort = (name: string) => {
+    const savedBaud = Number(u.config.host?.baud) > 0 ? Number(u.config.host?.baud) : 115200;
+    const savedFlow = Boolean(u.config.host?.flow_control);
+    u.action('/connect', { port: name, baud: savedBaud, flow_control: savedFlow }, `已连接 ${name} 并完成加密配对。`, `正在连接 ${name}`);
+  };
 
   const stepBody = (step: SetupStep) => {
     if (step.id === 'device') {

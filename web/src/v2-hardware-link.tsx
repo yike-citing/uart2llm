@@ -35,7 +35,10 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
   const paired = Boolean(u.state.paired);
   const activePort = connected ? String(conn.port || '').trim().toUpperCase() : '';
 
-  const connectTo = async (port: string, baudRate = 115200, flowControl = false) => {
+  const defaultBaud = Number(u.config.host?.baud) > 0 ? Number(u.config.host?.baud) : 115200;
+  const defaultFlow = Boolean(u.config.host?.flow_control);
+
+  const connectTo = async (port: string, baudRate = defaultBaud, flowControl = defaultFlow) => {
     const clean = port.trim();
     if (!clean) return;
     if (u.active > 0) {

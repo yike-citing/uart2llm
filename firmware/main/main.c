@@ -27,8 +27,8 @@ void app_main(void) {
         ESP_LOGE("uart2llm", "8 MiB Flash required; refusing to start");
         return;
     }
-    u2_network_init();
     u2_telemetry_init();
+    u2_network_init();
     u2_management_init();
     u2_link_init();
     configASSERT(xTaskCreate(u2_management_task, "management", 16384, NULL, 6, NULL) == pdPASS);

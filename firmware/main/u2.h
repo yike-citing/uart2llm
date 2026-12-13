@@ -30,6 +30,10 @@ enum {
 #define U2_IS_DATA_CHANNEL(c) ((c) >= 1 && (c) <= U2_DATA_CHANNELS)
 const char *u2_transport_name(void);
 bool u2_uart_active(void);
+int u2_uart_active_baud(void);
+bool u2_uart_active_flow(void);
+bool u2_authenticate_session(uint32_t session);
+void u2_sanitize_utf8(const uint8_t *in, size_t max_len, char *out, size_t out_size);
 #define U2_TRANSPORT_NAME u2_transport_name()
 #define U2_UART_ACTIVE u2_uart_active()
 #define U2_DATA_CHUNK 1024
@@ -69,8 +73,8 @@ void u2_network_cellular_detaching(void);
 bool u2_network_ready(void);
 void u2_network_cancel(uint8_t channel, uint32_t session, uint32_t sequence);
 void u2_network_abort(uint8_t channel, uint32_t session, uint32_t open_sequence);
-esp_err_t u2_target_set(const char *host, int port);
-esp_err_t u2_targets_set(cJSON *targets);
+esp_err_t u2_target_set(uint32_t session, const char *host, int port);
+esp_err_t u2_targets_set(uint32_t session, cJSON *targets);
 cJSON *u2_wifi_scan(void);
 #define U2_MAX_WIFI_PROFILES 8
 typedef struct {

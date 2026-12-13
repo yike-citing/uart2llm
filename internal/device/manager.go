@@ -23,6 +23,9 @@ import (
 // Transport failures or a prior pending transaction never imply this guarantee.
 var ErrConfigNotApplied = errors.New("configuration was not applied")
 
+// ErrBusy indicates that a foreground device RPC currently holds the serial operation lock.
+var ErrBusy = errors.New("device busy")
+
 // RPCRejection is an authenticated device response with the expected request ID,
 // as distinct from a timeout or malformed response with an unknown outcome.
 type RPCRejection struct {
@@ -67,6 +70,7 @@ type Manager struct {
 	configEpoch       uint64
 	linkEpoch         uint64
 	targets           map[string]bool
+	targetOrder       []string
 	newSec            func(string, string) (secureSession, error)
 	testRPC           func(context.Context, string, []byte) ([]byte, error)
 	testSelfTest      func(context.Context) error
@@ -102,6 +106,7 @@ func (m *Manager) Connect(ctx context.Context, name string, baud int, flow bool)
 	m.bootArmed = false
 	m.claimRequiresBoot = false
 	m.targets = map[string]bool{}
+	m.targetOrder = nil
 	m.linkEpoch++
 	m.mu.Unlock()
 	return nil
@@ -118,6 +123,7 @@ func (m *Manager) disconnect() {
 	m.s = nil
 	m.p = nil
 	m.targets = nil
+	m.targetOrder = nil
 	m.linkEpoch++
 	m.mu.Unlock()
 	if l != nil {
@@ -179,13 +185,20 @@ func (m *Manager) pairWith(ctx context.Context, username, password, storePrefix 
 	m.lastError = ""
 	m.claimRequiresBoot = false
 	m.targets = map[string]bool{}
+	m.targetOrder = nil
 	m.linkEpoch++
 	m.mu.Unlock()
 	if m.testSelfTest != nil {
-		return m.testSelfTest(ctx)
+		e = m.testSelfTest(ctx)
+	} else {
+		_, e = m.rpc(ctx, "device.self_test", map[string]any{})
 	}
-	_, e = m.rpc(ctx, "device.self_test", map[string]any{})
-	return e
+	if e != nil {
+		m.fail(e)
+		m.disconnect()
+		return e
+	}
+	return nil
 }
 
 func (m *Manager) secHandshake(ctx context.Context, s secureSession) error {
@@ -344,14 +357,18 @@ func (m *Manager) AutoPair(ctx context.Context) error {
 			m.lastError = ""
 			m.claimRequiresBoot = false
 			m.targets = map[string]bool{}
+			m.targetOrder = nil
 			m.linkEpoch++
 			m.mu.Unlock()
-			m.op.Unlock()
 			if m.testSelfTest != nil {
-				return m.testSelfTest(ctx)
+				se = m.testSelfTest(ctx)
+			} else {
+				_, se = m.rpc(ctx, "device.self_test", map[string]any{})
 			}
-			_, se = m.rpc(ctx, "device.self_test", map[string]any{})
-			return se
+			if se == nil {
+				m.op.Unlock()
+				return nil
+			}
 		}
 		m.fail(se)
 		m.disconnect()
@@ -448,12 +465,67 @@ func (m *Manager) SyncTargets(ctx context.Context, addresses []string) error {
 	m.mu.Lock()
 	if m.l == l && m.s == s {
 		m.targets = make(map[string]bool, len(keys))
+		m.targetOrder = make([]string, 0, len(keys))
 		for _, k := range keys {
 			m.targets[k] = true
+			m.targetOrder = append(m.targetOrder, k)
 		}
 	}
 	m.mu.Unlock()
 	return nil
+}
+
+func (m *Manager) recordTargetLocked(key string) {
+	if m.targets == nil {
+		m.targets = map[string]bool{}
+		m.targetOrder = nil
+	}
+	if m.targets[key] {
+		return
+	}
+	if len(m.targetOrder) >= 32 {
+		evicted := m.targetOrder[0]
+		m.targetOrder = m.targetOrder[1:]
+		delete(m.targets, evicted)
+	}
+	m.targets[key] = true
+	m.targetOrder = append(m.targetOrder, key)
+}
+
+func (m *Manager) authorizeTarget(ctx context.Context, host string, number int, key string, force bool) (*link.Link, error) {
+	m.op.Lock()
+	defer m.op.Unlock()
+	m.mu.RLock()
+	l, s := m.l, m.s
+	cached := !force && m.targets != nil && m.targets[key]
+	m.mu.RUnlock()
+	if l == nil || s == nil || !s.Ready() {
+		return nil, errors.New("device disconnected or unpaired")
+	}
+	if !cached {
+		if force {
+			m.mu.Lock()
+			if m.targets != nil {
+				delete(m.targets, key)
+				for idx, existing := range m.targetOrder {
+					if existing == key {
+						m.targetOrder = append(m.targetOrder[:idx], m.targetOrder[idx+1:]...)
+						break
+					}
+				}
+			}
+			m.mu.Unlock()
+		}
+		if _, err := m.rpc(ctx, "target.set", map[string]any{"host": host, "port": number}); err != nil {
+			return nil, err
+		}
+		m.mu.Lock()
+		if m.l == l && m.s == s {
+			m.recordTargetLocked(key)
+		}
+		m.mu.Unlock()
+	}
+	return l, nil
 }
 
 func (m *Manager) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -469,33 +541,34 @@ func (m *Manager) DialContext(ctx context.Context, network, address string) (net
 		return nil, errors.New("device disconnected or unpaired")
 	}
 	if !cached {
-		m.op.Lock()
-		m.mu.RLock()
-		l2, s2 := m.l, m.s
-		cached2 := m.targets != nil && m.targets[key]
-		m.mu.RUnlock()
-		if l2 == nil || s2 == nil || !s2.Ready() {
-			m.op.Unlock()
-			return nil, errors.New("device disconnected or unpaired")
+		l, e = m.authorizeTarget(ctx, host, number, key, false)
+		if e != nil {
+			return nil, e
 		}
-		l, s = l2, s2
-		if !cached2 {
-			if _, e = m.rpc(ctx, "target.set", map[string]any{"host": host, "port": number}); e != nil {
-				m.op.Unlock()
-				return nil, e
-			}
-			m.mu.Lock()
-			if m.l == l && m.s == s {
-				if m.targets == nil {
-					m.targets = map[string]bool{}
-				}
-				m.targets[key] = true
-			}
-			m.mu.Unlock()
-		}
-		m.op.Unlock()
 	}
-	return l.DialContext(ctx, network, address)
+	conn, err := l.DialContext(ctx, network, key)
+	if err != nil && strings.Contains(err.Error(), "Target not authorized") {
+		l, e = m.authorizeTarget(ctx, host, number, key, true)
+		if e != nil {
+			return nil, e
+		}
+		return l.DialContext(ctx, network, key)
+	}
+	return conn, err
+}
+
+func (m *Manager) TryRPC(ctx context.Context, timeout time.Duration, method string, params any) (json.RawMessage, error) {
+	if !m.op.TryLock() {
+		return nil, ErrBusy
+	}
+	defer m.op.Unlock()
+	callCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return m.rpc(callCtx, method, params)
 }
 func (m *Manager) RPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	m.op.Lock()
@@ -572,6 +645,24 @@ func (m *Manager) rpc(ctx context.Context, method string, params any) (json.RawM
 	return r.Result, nil
 }
 
+func parseConfigBaud(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case uint64:
+		return int(n), true
+	case json.Number:
+		if parsed, err := n.Int64(); err == nil {
+			return int(parsed), true
+		}
+	}
+	return 0, false
+}
+
 // Config changes own the RPC lock, so telemetry cannot interrupt UART migration.
 func (m *Manager) StageApply(ctx context.Context, values map[string]any) (json.RawMessage, error) {
 	m.op.Lock()
@@ -614,8 +705,8 @@ func (m *Manager) StageApply(ctx context.Context, values map[string]any) (json.R
 	baud, flow, p := m.baud, m.flow, m.p
 	m.mu.RUnlock()
 	changed := false
-	if b, ok := values["uart.baud"].(float64); ok {
-		baud = int(b)
+	if b, ok := parseConfigBaud(values["uart.baud"]); ok {
+		baud = b
 		changed = true
 	}
 	if b, ok := values["uart.flow_control"].(bool); ok {
@@ -623,11 +714,9 @@ func (m *Manager) StageApply(ctx context.Context, values map[string]any) (json.R
 		changed = true
 	}
 	if changed {
-		select {
-		case <-time.After(1200 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		// Once config.apply succeeded on the device, firmware is committed to
+		// migrating UART mode after ~1s. Never abort host SetMode on caller ctx.Done().
+		time.Sleep(1200 * time.Millisecond)
 		if p == nil {
 			return nil, errors.New("serial disconnected during mode change")
 		}

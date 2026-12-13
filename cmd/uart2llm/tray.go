@@ -67,7 +67,7 @@ func runTray(ctx context.Context, a *admin.Server, c *config.Store, s credential
 			if _, err = os.Stat(path); err != nil {
 				path = filepath.Join(filepath.Dir(exe), "..", "native", "build", "uart2llm-gui.exe")
 				if _, err = os.Stat(path); err != nil {
-					return tray.Open("http://" + adminAddress)
+					return tray.Open(webConsoleURL(adminAddress))
 				}
 			}
 			cmd := exec.Command(path)

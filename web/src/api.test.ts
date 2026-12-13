@@ -44,4 +44,23 @@ describe('api bootstrap and streamRequest', () => {
     const body = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
     expect(body).toEqual({ token: 'secret-admin-tok' });
   });
+
+  it('notifies onAuthRequired listeners when session refresh fails with 401', async () => {
+    vi.stubGlobal('window', {
+      location: { hash: '#boot=stale-ticket', pathname: '/', search: '' },
+      history: { replaceState: vi.fn() },
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"error":{"code":"bootstrap_required","message":"bootstrap_required"}}', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const mod = await import('./api');
+    const listener = vi.fn();
+    const unsub = mod.onAuthRequired(listener);
+    await expect(mod.request('/state')).rejects.toMatchObject({ status: 401 });
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
+  });
 });

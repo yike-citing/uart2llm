@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestInspectorOptInTTLRingBufferAndRedaction(t *testing.T) {
@@ -52,5 +53,25 @@ func TestInspectorOptInTTLRingBufferAndRedaction(t *testing.T) {
 	now = now.Add(11 * time.Minute)
 	if s.Enabled() {
 		t.Fatal("expected TTL auto-expiry")
+	}
+}
+
+func TestClipAndRedactBoundarySecretAndUTF8Safety(t *testing.T) {
+	// Place a secret straddling MaxBodyBytes so pre-truncation redaction must catch it.
+	prefix := strings.Repeat("a", MaxBodyBytes-6)
+	secret := "sk-" + "boundarySecretToken123456"
+	redacted, truncated := clipAndRedact(prefix+secret, false)
+	if !truncated {
+		t.Fatal("expected truncated=true")
+	}
+	if strings.Contains(redacted, "boundary") || strings.Contains(redacted, "sk-b") {
+		t.Fatalf("boundary secret leaked across truncation cut: %q", redacted[len(redacted)-32:])
+	}
+
+	// Place 3-byte Chinese runes across MaxBodyBytes and ensure valid UTF-8 output.
+	cjk := strings.Repeat("中", (MaxBodyBytes/3)+10)
+	cjkOut, cjkTrunc := clipAndRedact(cjk, false)
+	if !cjkTrunc || !utf8.ValidString(cjkOut) || len(cjkOut) > MaxBodyBytes {
+		t.Fatalf("expected valid UTF-8 <= MaxBodyBytes, trunc=%v valid=%v len=%d", cjkTrunc, utf8.ValidString(cjkOut), len(cjkOut))
 	}
 }

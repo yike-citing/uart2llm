@@ -159,6 +159,16 @@ int main(void) {
     set_string(all, "cellular.transport", "auto");
     set_string(all, "wifi.ssid", "123456789012345678901234567890123");
     expect_invalid(all, "wifi.ssid");
+    set_string(all, "wifi.ssid", "bad\x01ssid");
+    expect_invalid(all, "wifi.ssid");
+    set_string(all, "wifi.ssid", "bad\xffssid");
+    expect_invalid(all, "wifi.ssid");
+    set_string(all, "wifi.ssid", "valid-中文-ssid");
+    assert(validate(all) == NULL);
+    set_string(all, "wifi.password", "bad\x07password");
+    assert(validate(all) != NULL);
+    set_string(all, "wifi.password", "");
+    set_string(all, "wifi.ssid", "");
     cJSON_Delete(all);
 
     persisted = defaults();

@@ -590,19 +590,23 @@ export function CopyButton({ value, label = '复制', notify, size = 'sm', iconO
    ========================================================================== */
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const activeOverlayStack: symbol[] = [];
 
-/** Moves focus into an overlay, traps Tab, closes on Escape, restores focus. */
+/** Moves focus into an overlay, traps Tab, closes topmost overlay on Escape, restores focus. */
 function useOverlayFocus(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    const token = Symbol('overlay');
+    activeOverlayStack.push(token);
     const previous = document.activeElement as HTMLElement | null;
     const node = ref.current;
     const first = node?.querySelector<HTMLElement>('[data-autofocus]') || node?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
     const onKey = (e: KeyboardEvent) => {
+      if (activeOverlayStack[activeOverlayStack.length - 1] !== token) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         closeRef.current();
@@ -624,6 +628,8 @@ function useOverlayFocus(open: boolean, onClose: () => void) {
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
+      const idx = activeOverlayStack.lastIndexOf(token);
+      if (idx >= 0) activeOverlayStack.splice(idx, 1);
       previous?.focus?.();
     };
   }, [open]);
@@ -738,7 +744,10 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const confirm = useCallback<ConfirmFn>(
     (options) =>
       new Promise<boolean>((resolve) => {
-        setRequest({ ...options, resolve });
+        setRequest((prev) => {
+          prev?.resolve(false);
+          return { ...options, resolve };
+        });
       }),
     [],
   );
@@ -832,7 +841,8 @@ export function AreaChart({
   const maxVal = Math.max(1, ...flat);
   const minVal = Math.min(0, ...flat);
   const span = maxVal - minVal || 1;
-  const count = Math.max(2, ...series.map((s) => s.values.length));
+  const rawCount = Math.max(0, ...series.map((s) => s.values.length));
+  const count = Math.max(1, rawCount);
 
   const left = 44;
   const right = 628;
@@ -841,18 +851,21 @@ export function AreaChart({
   const plotW = right - left;
   const plotH = bottom - top;
 
-  const coordX = (i: number) => left + (i / (count - 1)) * plotW;
+  const coordX = (i: number) => (count <= 1 ? left + plotW / 2 : left + (i / (count - 1)) * plotW);
   const coordY = (v: number) => bottom - ((Math.min(maxVal, Math.max(minVal, v)) - minVal) / span) * plotH;
 
   const buildPaths = (values: (number | null)[]) => {
     const lineSegments: string[] = [];
     const areaSegments: string[] = [];
+    const singlePoints: [number, number][] = [];
     let pts: [number, number][] = [];
     const flush = () => {
       if (!pts.length) return;
-      const line = pts.map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-      lineSegments.push(line);
-      if (pts.length >= 2) {
+      if (pts.length === 1) {
+        singlePoints.push(pts[0]);
+      } else {
+        const line = pts.map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+        lineSegments.push(line);
         areaSegments.push(`${line} L${pts[pts.length - 1][0].toFixed(1)},${bottom.toFixed(1)} L${pts[0][0].toFixed(1)},${bottom.toFixed(1)} Z`);
       }
       pts = [];
@@ -865,15 +878,20 @@ export function AreaChart({
       pts.push([coordX(i), coordY(v)]);
     });
     flush();
-    return { line: lineSegments.join(' '), area: areaSegments.join(' ') };
+    return { line: lineSegments.join(' '), area: areaSegments.join(' '), dots: singlePoints };
   };
 
+  const singleBucket = count <= 1 && (labels?.length ?? 0) <= 1;
   const firstLabel = labels?.[0] || '较早';
   const midLabel = labels && labels.length > 2 ? labels[Math.floor(labels.length / 2)] : '';
-  const lastLabel = labels?.at(-1) || '最新';
+  const lastLabel = singleBucket ? '' : labels?.at(-1) || '最新';
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
+    if (count <= 1) {
+      setHover(0);
+      return;
+    }
     const x = ((e.clientX - rect.left) / rect.width) * 640;
     const idx = Math.round(((x - left) / plotW) * (count - 1));
     setHover(idx >= 0 && idx < count ? idx : null);
@@ -931,11 +949,14 @@ export function AreaChart({
             );
           })}
           {series.map((s) => {
-            const { line, area } = buildPaths(s.values);
+            const { line, area, dots } = buildPaths(s.values);
             return (
               <g key={s.id}>
                 {area && <path d={area} fill={`url(#u2-grad-${uid}-${s.id})`} />}
                 {line && <path d={line} fill="none" style={{ stroke: s.color }} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />}
+                {dots.map(([cx, cy], idx) => (
+                  <circle key={idx} cx={cx} cy={cy} r="4" style={{ fill: s.color, stroke: 'var(--bg-card)' }} strokeWidth="1.5" />
+                ))}
               </g>
             );
           })}
@@ -950,7 +971,7 @@ export function AreaChart({
               })}
             </g>
           )}
-          <text x={left} y={height - 6} style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+          <text x={singleBucket ? left + plotW / 2 : left} y={height - 6} textAnchor={singleBucket ? 'middle' : 'start'} style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
             {firstLabel}
           </text>
           {midLabel && (
@@ -958,9 +979,11 @@ export function AreaChart({
               {midLabel}
             </text>
           )}
-          <text x={right} y={height - 6} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
-            {lastLabel}
-          </text>
+          {lastLabel && (
+            <text x={right} y={height - 6} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+              {lastLabel}
+            </text>
+          )}
         </svg>
       )}
     </div>

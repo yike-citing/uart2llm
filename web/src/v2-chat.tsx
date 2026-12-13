@@ -48,23 +48,48 @@ export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+export function coalesceContextMessages(
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>,
+): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const out: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const m of messages) {
+    if (!m.content.trim()) continue;
+    const prev = out[out.length - 1];
+    if (prev && prev.role === m.role) {
+      out[out.length - 1] = { role: prev.role, content: `${prev.content}\n\n${m.content}` };
+    } else {
+      out.push({ role: m.role, content: m.content });
+    }
+  }
+  return out;
+}
+
 export function trimContextMessages(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>,
   systemText: string,
   maxChars = MAX_CONTEXT_CHARS,
 ): { payload: Array<{ role: 'user' | 'assistant'; content: string }>; trimmed: boolean } {
-  if (messages.length === 0) return { payload: [], trimmed: false };
+  const nonEmpty = messages.filter((m) => m.content.trim());
+  if (nonEmpty.length === 0) return { payload: [], trimmed: false };
   const budget = Math.max(1024, maxChars - systemText.length);
   const kept: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   let used = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
+  let trimmed = false;
+  for (let i = nonEmpty.length - 1; i >= 0; i--) {
+    const m = nonEmpty[i];
     const len = m.content.length + 16;
-    if (kept.length > 0 && used + len > budget) return { payload: kept, trimmed: true };
+    if (kept.length > 0 && used + len > budget) {
+      trimmed = true;
+      break;
+    }
     kept.unshift(m);
     used += len;
   }
-  return { payload: kept, trimmed: false };
+  while (kept.length > 0 && kept[0].role !== 'user') {
+    kept.shift();
+    trimmed = true;
+  }
+  return { payload: coalesceContextMessages(kept), trimmed };
 }
 
 /** Maps a saved system prompt back to a preset id ('custom' when it matches none). */
@@ -228,6 +253,16 @@ export function V2Chat({
     return threads.filter((t) => (t.title || '').toLowerCase().includes(q) || (t.messages || []).some((m) => (m.content || '').toLowerCase().includes(q)));
   }, [threads, searchQuery]);
   const grouped = useMemo(() => groupThreads(filteredThreads), [filteredThreads]);
+  const threadTitleRef = useRef(threadTitle);
+  threadTitleRef.current = threadTitle;
+  const [titleDraft, setTitleDraft] = useState(threadTitle);
+  const cancelTitleEditRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const persistThread = async (id: string, title: string, msgs: ChatMessage[], usedModel: string, system: string) => {
     if (msgs.length === 0) return;
@@ -236,14 +271,23 @@ export function V2Chat({
       const firstUser = msgs.find((m) => m.role === 'user' && m.content.trim());
       if (firstUser) {
         resolvedTitle = firstUser.content.trim().replace(/\s+/g, ' ').slice(0, 24);
+        threadTitleRef.current = resolvedTitle;
         setThreadTitle(resolvedTitle);
       }
     }
-    try {
+    const saveOnce = async () => {
       const res = (await request(`/chat-sessions/${id}`, 'PUT', { title: resolvedTitle, model: usedModel, system, messages: msgs })) as { thread?: SavedThread };
       if (res?.thread) setThreads((prev) => [res.thread!, ...prev.filter((x) => x.id !== id)]);
+    };
+    try {
+      await saveOnce();
     } catch {
-      // Non-fatal: the conversation stays in memory.
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        await saveOnce();
+      } catch {
+        // Non-fatal: the conversation stays in memory.
+      }
     }
   };
 
@@ -386,7 +430,10 @@ export function V2Chat({
       }
       if (buffer) handleLine(buffer);
     } catch (caught) {
-      if ((caught as Error)?.name !== 'AbortError') {
+      if ((caught as Error)?.name === 'AbortError') {
+        latest = latest.filter((m) => m.id !== assistantId || Boolean(m.content.trim() || m.thinking?.trim()));
+        setMessages(latest);
+      } else {
         const msg = operationError(caught);
         updateAssistant((m) => ({ ...m, error: msg }));
         notify('bad', msg);
@@ -394,7 +441,7 @@ export function V2Chat({
     } finally {
       abortRef.current = null;
       setStreaming(false);
-      await persistThread(activeThreadId, threadTitle, latest, model, system);
+      await persistThread(activeThreadId, threadTitleRef.current, latest, model, system);
     }
   };
 
@@ -476,20 +523,39 @@ export function V2Chat({
                 <input
                   className="u2-input sm"
                   aria-label="会话标题"
-                  value={threadTitle}
+                  value={titleDraft}
                   autoFocus
-                  onChange={(e) => setThreadTitle(e.target.value)}
+                  onChange={(e) => setTitleDraft(e.target.value)}
                   onBlur={() => {
                     setEditingTitle(false);
-                    void persistThread(activeThreadId, threadTitle, messages, model, systemText);
+                    if (cancelTitleEditRef.current) {
+                      cancelTitleEditRef.current = false;
+                      return;
+                    }
+                    const nextTitle = titleDraft.trim() || '新对话';
+                    threadTitleRef.current = nextTitle;
+                    setThreadTitle(nextTitle);
+                    void persistThread(activeThreadId, nextTitle, messages, model, systemText);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) (e.target as HTMLInputElement).blur();
-                    if (e.key === 'Escape') setEditingTitle(false);
+                    if (e.key === 'Escape') {
+                      cancelTitleEditRef.current = true;
+                      setEditingTitle(false);
+                    }
                   }}
                 />
               ) : (
-                <button type="button" className="u2-chat-title-btn" title="点击重命名" onClick={() => setEditingTitle(true)}>
+                <button
+                  type="button"
+                  className="u2-chat-title-btn"
+                  title="点击重命名"
+                  onClick={() => {
+                    cancelTitleEditRef.current = false;
+                    setTitleDraft(threadTitle);
+                    setEditingTitle(true);
+                  }}
+                >
                   <span className="truncate">{threadTitle}</span>
                   <V2Icon name="edit" size={13} />
                 </button>

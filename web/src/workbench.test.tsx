@@ -13,7 +13,7 @@ import { V2Hardware } from './v2-hardware';
 import { parseFlashLines } from './v2-hardware-firmware';
 import { changedKeys, dedupeScan } from './v2-hardware-network';
 import { V2Observability, outcomeTone, pageLabel, validatePriceRule } from './v2-observability';
-import { UIContext } from './v2-primitives';
+import { AreaChart, UIContext } from './v2-primitives';
 import { V2Providers, countPendingChanges, mappingKey, stripLocalKeys } from './v2-providers';
 import { V2Settings, hostDraftPatch } from './v2-settings';
 import { NavRail, TopBar } from './v2-shell';
@@ -318,5 +318,35 @@ describe('page rendering smoke test', () => {
     expect(settings).toContain('星云');
     expect(settings).toContain('连接池与并发');
     expect(settings).toContain('停止后台');
+  });
+
+  it('coalesces consecutive user turns, drops leading assistant turn on trim, preserves exact SSIDs, and renders single-point AreaChart', () => {
+    const trimmed = trimContextMessages(
+      [
+        { role: 'user', content: 'A'.repeat(1200) },
+        { role: 'assistant', content: 'B'.repeat(400) },
+        { role: 'user', content: '第一次提问失败后' },
+        { role: 'user', content: '第二次继续提问' },
+      ],
+      '',
+      1100,
+    );
+    expect(trimmed.trimmed).toBe(true);
+    expect(trimmed.payload[0]?.role).toBe('user');
+    expect(trimmed.payload).toHaveLength(1);
+    expect(trimmed.payload[0]?.content).toContain('第一次提问失败后');
+    expect(trimmed.payload[0]?.content).toContain('第二次继续提问');
+
+    const deduped = dedupeScan([
+      { ssid: 'LabNet ', rssi_dbm: -55 },
+      { ssid: 'LabNet', rssi_dbm: -60 },
+    ]);
+    expect(deduped).toHaveLength(2);
+
+    const singleChart = renderToStaticMarkup(
+      <AreaChart series={[{ id: 'in', label: '输入', color: 'var(--chart-1)', values: [128] }]} labels={['12:00']} />,
+    );
+    expect(singleChart).toContain('<circle');
+    expect((singleChart.match(/12:00/g) || []).length).toBe(1);
   });
 });

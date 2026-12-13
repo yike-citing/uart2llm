@@ -1,20 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { request } from './api';
-import { Field, Obj, activeUplinkLabel, buildPatch, deviceFields, fmt, number, object, passwordEdit, projectedCellularTransport, signalQuality, wifiConnected } from './model';
+import { Field, Obj, activeUplinkLabel, buildPatch, deviceFields, explainError, fmt, number, object, passwordEdit, projectedCellularTransport, signalQuality, validateField, wifiConnected } from './model';
 import { useUnsavedChanges } from './unsaved';
 import { Badge, Banner, Card, EmptyState, Field as FormField, KV, Notify, SignalBars, Spinner, ToggleSwitch, UIContext, V2Icon, useConfirm } from './v2-primitives';
 import type { HwTab } from './v2-hardware';
 
 const field = (key: string): Field => deviceFields.find((f) => f.key === key)!;
 
-/** Deduplicates a Wi-Fi scan by SSID keeping the strongest signal, strongest first. */
+/** Deduplicates a Wi-Fi scan by exact SSID keeping the strongest signal, strongest first. */
 export function dedupeScan(list: Obj[]): Obj[] {
   const best = new Map<string, Obj>();
   for (const item of list) {
-    const ssid = String(item.ssid || '').trim();
-    if (!ssid) continue;
-    const prev = best.get(ssid);
-    if (!prev || Number(item.rssi_dbm ?? -999) > Number(prev.rssi_dbm ?? -999)) best.set(ssid, item);
+    const rawSsid = String(item.ssid ?? '');
+    if (!rawSsid.trim()) continue;
+    const prev = best.get(rawSsid);
+    if (!prev || Number(item.rssi_dbm ?? -999) > Number(prev.rssi_dbm ?? -999)) best.set(rawSsid, item);
   }
   return [...best.values()].sort((a, b) => Number(b.rssi_dbm ?? -999) - Number(a.rssi_dbm ?? -999));
 }
@@ -58,8 +58,7 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
   const [uplinkPref, setUplinkPref] = useState(String(dc['uplink.preference'] || 'wifi_first'));
   const [cellTransport, setCellTransport] = useState(String(dc['cellular.transport'] || 'auto'));
   const [cellApn, setCellApn] = useState(String(dc['cellular.apn'] || ''));
-
-  useUnsavedChanges(Boolean(wifiPass));
+  const [cellApnErr, setCellApnErr] = useState('');
 
   useEffect(() => {
     setHostname(String(dc['wifi.hostname'] || ''));
@@ -111,7 +110,9 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
   const reachable = (baiduMs !== null && baiduMs >= 0) || (ustcMs !== null && ustcMs >= 0);
   const scanBySSID = useMemo(() => new Map((scanList || []).map((n) => [String(n.ssid || ''), n])), [scanList]);
   const savedSet = new Set(profiles.map((p) => String(p.ssid || '')));
+  const savedProfile = profiles.find((p) => String(p.ssid || '') === ssid);
   const editingSaved = savedSet.has(ssid);
+  const editingSavedWithPw = Boolean(savedProfile?.has_password);
   const onWifi = u.isFresh && wifiConnected(net);
 
   const rtt = (ms: number | null) =>
@@ -120,12 +121,16 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
   const runProbe = async () => {
     setProbing(true);
     try {
-      const res = object(await request('/wifi/probe', 'POST', {}));
-      setProbeInfo(res);
-      await u.reload();
-      notify(res.ok ? 'ok' : 'bad', res.ok ? '外网连通性检测通过。' : '百度与 test.ustc.edu.cn 均不可达。');
-    } catch (caught) {
-      notify('bad', caught instanceof Error ? caught.message : String(caught));
+      await u.run(
+        async () => {
+          const res = object(await request('/wifi/probe', 'POST', {}));
+          setProbeInfo(res);
+          await u.reload();
+          notify(res.ok ? 'ok' : 'bad', res.ok ? '外网连通性检测通过。' : '百度与 test.ustc.edu.cn 均不可达。');
+        },
+        '',
+        '正在检测外网连通性',
+      );
     } finally {
       setProbing(false);
     }
@@ -150,7 +155,7 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
     setFormError('');
     const saved = profiles.find((p) => String(p.ssid || '') === s);
     if (saved) {
-      setPwMode('keep');
+      setPwMode(saved.has_password ? 'keep' : 'open');
       setAutoConnect(saved.auto_connect !== false);
     } else {
       setPwMode(n.auth === 'open' || n.authmode === 0 ? 'open' : 'replace');
@@ -163,6 +168,10 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
     const name = ssid;
     if (!name.trim()) {
       setFormError('请填写或选择 Wi-Fi 名称。');
+      return;
+    }
+    if (new TextEncoder().encode(name).length > 32) {
+      setFormError('Wi-Fi 名称不能超过 32 字节（约 10 个汉字）。');
       return;
     }
     if (pwMode === 'replace') {
@@ -193,9 +202,11 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
   };
 
   const toggleAuto = async (name: string, next: boolean) => {
+    const prof = profiles.find((p) => String(p.ssid) === name);
+    const keepMode = prof && prof.has_password === false ? 'open' : 'keep';
     setProfiles((prev) => prev.map((p) => (String(p.ssid) === name ? { ...p, auto_connect: next } : p)));
     const ok = await u.run(
-      async () => applyProfiles(await request('/wifi/profiles', 'POST', { ssid: name, password_mode: 'keep', auto_connect: next, connect_now: false })),
+      async () => applyProfiles(await request('/wifi/profiles', 'POST', { ssid: name, password_mode: keepMode, auto_connect: next, connect_now: false })),
       next ? `已开启「${name}」自动连接。` : `已关闭「${name}」自动连接。`,
       '正在更新 Wi-Fi 设置',
     );
@@ -239,6 +250,23 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
     await u.saveDevice(patch);
   };
 
+  const ipDraftNow: Obj = { 'wifi.hostname': hostname, 'ip.dhcp': dhcp, ...(!dhcp ? { 'ip.address': ipAddr, 'ip.gateway': ipGw, 'ip.netmask': ipMask, 'ip.dns': ipDns } : {}) };
+  const ipDirty =
+    Object.keys(
+      changedKeys(ipDraftNow, {
+        'wifi.hostname': String(dc['wifi.hostname'] || ''),
+        'ip.dhcp': dc['ip.dhcp'] !== false,
+        ...(!dhcp
+          ? {
+              'ip.address': String(dc['ip.address'] || ''),
+              'ip.gateway': String(dc['ip.gateway'] || ''),
+              'ip.netmask': String(dc['ip.netmask'] || ''),
+              'ip.dns': String(dc['ip.dns'] || ''),
+            }
+          : {}),
+      }),
+    ).length > 0;
+
   const cellDraft: Obj = { 'cellular.enabled': cellEnabled, 'uplink.preference': uplinkPref, 'cellular.transport': cellTransport, 'cellular.apn': cellApn };
   const cellPatch = changedKeys(cellDraft, {
     'cellular.enabled': Boolean(dc['cellular.enabled']),
@@ -246,8 +274,20 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
     'cellular.transport': String(dc['cellular.transport'] || 'auto'),
     'cellular.apn': String(dc['cellular.apn'] || ''),
   });
+  useUnsavedChanges(Boolean(wifiPass) || ipDirty || Object.keys(cellPatch).length > 0);
   const cellLocked = u.blocked || !ready || u.pending;
   const ipLocked = u.blocked || !ready || u.pending;
+
+  const saveCellular = async () => {
+    const apnField = deviceFields.find((f) => f.key === 'cellular.apn');
+    const apnErr = apnField && 'cellular.apn' in cellPatch ? validateField(apnField, cellApn) : '';
+    setCellApnErr(apnErr || '');
+    if (apnErr) {
+      notify('bad', explainError(apnErr));
+      return;
+    }
+    await u.saveDevice(cellPatch);
+  };
 
   return (
     <>
@@ -421,15 +461,16 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
                 onChange={(e) => {
                   const v = e.target.value;
                   setSSID(v);
-                  if (savedSet.has(v)) setPwMode('keep');
+                  const matched = profiles.find((p) => String(p.ssid || '') === v);
+                  if (matched) setPwMode(matched.has_password ? 'keep' : 'open');
                   else if (pwMode === 'keep') setPwMode('replace');
                 }}
               />
             </FormField>
             <FormField label="密码" htmlFor="wifi-pwmode">
               <select id="wifi-pwmode" className="u2-select" disabled={locked} value={pwMode} onChange={(e) => setPwMode(e.target.value as 'keep' | 'replace' | 'open')}>
-                {editingSaved && <option value="keep">使用已保存的密码</option>}
-                <option value="replace">{editingSaved ? '更换为新密码' : '输入密码'}</option>
+                {editingSavedWithPw && <option value="keep">使用已保存的密码</option>}
+                <option value="replace">{editingSavedWithPw ? '更换为新密码' : '输入密码'}</option>
                 <option value="open">开放网络（无密码）</option>
               </select>
             </FormField>
@@ -498,6 +539,8 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
               <select id="cell-pref" className="u2-select" disabled={cellLocked} value={uplinkPref} onChange={(e) => setUplinkPref(e.target.value)}>
                 <option value="wifi_first">Wi-Fi 优先，4G 备份</option>
                 <option value="cellular_first">4G 优先，Wi-Fi 备份</option>
+                <option value="wifi_only">仅使用 Wi-Fi</option>
+                <option value="cellular_only">仅使用 4G 蜂窝</option>
               </select>
             </FormField>
             <FormField label="传输方式" htmlFor="cell-transport">
@@ -508,13 +551,13 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
               </select>
             </FormField>
             {projectedCellularTransport(cellTransport, cellularCap, u.kind) === 'uart_ppp' && (
-              <FormField label="APN" htmlFor="cell-apn">
-                <input id="cell-apn" className="u2-input mono" disabled={cellLocked} value={cellApn} onChange={(e) => setCellApn(e.target.value)} />
+              <FormField label="APN" error={cellApnErr} htmlFor="cell-apn">
+                <input id="cell-apn" className={`u2-input mono ${cellApnErr ? 'invalid' : ''}`} disabled={cellLocked} value={cellApn} onChange={(e) => setCellApn(e.target.value)} />
               </FormField>
             )}
           </div>
           <div className="row wrap">
-            <button type="button" className="u2-btn primary sm" disabled={cellLocked || Object.keys(cellPatch).length === 0} onClick={() => void u.saveDevice(cellPatch)}>
+            <button type="button" className="u2-btn primary sm" disabled={cellLocked || Object.keys(cellPatch).length === 0} onClick={() => void saveCellular()}>
               应用 4G 设置
             </button>
             {Object.keys(cellPatch).length > 0 && <span className="u2-hint">{Object.keys(cellPatch).length} 项改动待应用</span>}

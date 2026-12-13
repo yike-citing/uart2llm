@@ -71,7 +71,11 @@ export function canApplyPlan(plan:Plan|null,key:string,expectedKey:string,revisi
 }
 export function operationError(error:unknown):string {
  const detail=explainError(error);
- if(error instanceof APIError&&error.status===409)return `发生冲突：配置或文件已变化，请重新检测并预览。${detail}`;
+ if(error instanceof APIError&&error.status===409){
+  const raw=error.message.toLowerCase();
+  if(raw.includes('another management operation')||raw.includes('firmware maintenance')||raw.includes('pending configuration')||raw.includes('finish active')||raw.includes('revision conflict'))return detail;
+  return `发生冲突：配置或文件已变化，请重新检测并预览。${detail}`;
+ }
  if(error instanceof APIError&&error.status===503)return `此功能暂不可用：${detail}`;
  return detail;
 }
