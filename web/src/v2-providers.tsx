@@ -98,6 +98,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   const [wizModels, setWizModels] = useState<string[]>([]);
   const [wizCustomModel, setWizCustomModel] = useState('');
   const [wizErrors, setWizErrors] = useState<Record<string, string>>({});
+  const wizKeyRef = useRef<HTMLInputElement | null>(null);
 
   // Provider create / edit
   const [provDrawerOpen, setProvDrawerOpen] = useState(false);
@@ -262,11 +263,26 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   };
 
   /* ---------- Preset wizard ---------- */
-  const openPresetWizard = (preset?: ProviderPreset) => {
-    const picked = preset || activePreset || presets[0] || null;
+  const presetVendorKey = (p: ProviderPreset) => {
+    if (p.id === 'deepseek-openai' || p.id === 'deepseek-anthropic') return 'deepseek';
+    if (p.id === 'zhipu-openai' || p.id === 'zhipu-anthropic') return 'zhipu';
+    return p.id;
+  };
+  const presetDisplayTitle = (p: ProviderPreset) => {
+    const vk = presetVendorKey(p);
+    if (vk === 'deepseek') return 'DeepSeek';
+    if (vk === 'zhipu') return '智谱 GLM';
+    return p.name;
+  };
+  const siblingPresets = (p: ProviderPreset | null) => {
+    if (!p) return [];
+    const vk = presetVendorKey(p);
+    return presets.filter((x) => presetVendorKey(x) === vk);
+  };
+  const applyPresetSelection = (picked: ProviderPreset | null, scrollToKey = false) => {
     setActivePreset(picked);
     if (picked) {
-      setWizName(picked.name);
+      setWizName(presetDisplayTitle(picked));
       setWizURL(picked.base_url);
       setWizProto(picked.protocol);
       setWizModels(picked.models.map((m) => m.id));
@@ -276,9 +292,19 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
       setWizProto('openai');
       setWizModels([]);
     }
+    setWizErrors({});
+    if (scrollToKey) {
+      setTimeout(() => {
+        wizKeyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        wizKeyRef.current?.focus();
+      }, 40);
+    }
+  };
+  const openPresetWizard = (preset?: ProviderPreset) => {
+    const picked = preset || activePreset || presets.find((x) => x.id === 'deepseek-openai') || presets[0] || null;
+    applyPresetSelection(picked, false);
     setWizKey('');
     setWizCustomModel('');
-    setWizErrors({});
     setPresetOpen(true);
   };
 
@@ -287,8 +313,15 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     if (!wizName.trim()) errors.name = '请填写服务商名称';
     const urlErr = validateNamespaceURL(wizURL);
     if (urlErr) errors.url = urlErr;
+    if (!wizKey.trim()) errors.key = '请粘贴该服务商的 API Key';
     setWizErrors(errors);
-    if (Object.keys(errors).length) return;
+    if (Object.keys(errors).length) {
+      if (errors.key && !errors.name && !errors.url) {
+        wizKeyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        wizKeyRef.current?.focus();
+      }
+      return;
+    }
     if (!(await guardCommit())) return;
     const identity = providerIdentity(providers);
     const nextProvider: Obj = {
@@ -498,11 +531,29 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   };
 
   /* ---------- Derived ---------- */
-  const filteredPresets = presets.filter((p) => {
+  const groupedPresets = useMemo(() => {
+    const seen = new Set<string>();
+    const out: ProviderPreset[] = [];
+    for (const p of presets) {
+      const vk = presetVendorKey(p);
+      if (seen.has(vk)) continue;
+      seen.add(vk);
+      const preferred = presets.find((x) => presetVendorKey(x) === vk && x.protocol === 'openai') || p;
+      out.push(preferred);
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presets]);
+  const filteredPresets = groupedPresets.filter((p) => {
     if (presetCat !== 'all' && p.category !== presetCat) return false;
     const q = presetSearch.trim().toLowerCase();
-    return !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.base_url.toLowerCase().includes(q);
+    return !q || p.name.toLowerCase().includes(q) || presetDisplayTitle(p).toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.base_url.toLowerCase().includes(q);
   });
+  const activeSiblings = siblingPresets(activePreset);
+  const editingCapMapping = useMemo(
+    () => (metaKey === null ? null : mappings.find((m, i) => mappingKey(m, i) === metaKey) || null),
+    [mappings, metaKey],
+  );
 
   const baselineByKey = useMemo(() => new Map(baselineMappings.map((m, i) => [mappingKey(m, i), comparable(m)])), [baselineMappings]);
   const filteredMappings = mappings
@@ -826,18 +877,64 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
           <input className="u2-input sm u2-provider-search" placeholder="搜索预设" aria-label="搜索预设" value={presetSearch} onChange={(e) => setPresetSearch(e.target.value)} />
         </div>
         <div className="u2-preset-grid" role="radiogroup" aria-label="服务商预设">
-          {filteredPresets.map((p) => (
-            <button type="button" key={p.id} role="radio" aria-checked={activePreset?.id === p.id} className={`u2-preset-tile ${activePreset?.id === p.id ? 'active' : ''}`} onClick={() => openPresetWizard(p)}>
-              <span className="row-between">
-                <strong>{p.name}</strong>
-                <Badge tone={p.protocol === 'anthropic' ? 'accent' : 'neutral'}>{p.protocol}</Badge>
-              </span>
-              <span className="u2-hint">{p.description}</span>
-            </button>
-          ))}
+          {filteredPresets.map((p) => {
+            const vk = presetVendorKey(p);
+            const isSelected = activePreset ? presetVendorKey(activePreset) === vk : false;
+            const variants = presets.filter((x) => presetVendorKey(x) === vk);
+            return (
+              <button
+                type="button"
+                key={vk}
+                role="radio"
+                aria-checked={isSelected}
+                className={`u2-preset-tile ${isSelected ? 'active' : ''}`}
+                onClick={() => applyPresetSelection(variants.find((x) => x.protocol === 'openai') || p, true)}
+              >
+                <span className="row-between">
+                  <strong>{presetDisplayTitle(p)}</strong>
+                  <Badge tone={p.protocol === 'anthropic' ? 'accent' : 'neutral'}>
+                    {variants.length > 1 ? '双协议' : p.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容'}
+                  </Badge>
+                </span>
+                <span className="u2-hint">{p.description}</span>
+              </button>
+            );
+          })}
           {filteredPresets.length === 0 && <p className="u2-hint">没有匹配的预设。</p>}
         </div>
         <hr className="u2-divider" />
+        <Field label="API Key（必填）" hint="只保存在系统凭据库，不会写入明文文件。" error={wizErrors.key} htmlFor="wiz-key">
+          <input
+            ref={wizKeyRef}
+            id="wiz-key"
+            className={`u2-input mono ${wizErrors.key ? 'invalid' : ''}`}
+            type="password"
+            autoComplete="new-password"
+            placeholder="sk-…"
+            value={wizKey}
+            onChange={(e) => {
+              setWizKey(e.target.value);
+              if (wizErrors.key) setWizErrors((er) => ({ ...er, key: '' }));
+            }}
+          />
+        </Field>
+        {activeSiblings.length > 1 && (
+          <Field label="协议模式" hint="推荐保持 OpenAI 兼容模式，本机代理会自动桥接给 Claude Code 与 Codex 使用。">
+            <Segmented
+              ariaLabel="协议模式"
+              value={wizProto}
+              onChange={(proto) => {
+                const match = activeSiblings.find((x) => x.protocol === proto);
+                if (match) applyPresetSelection(match, false);
+                else setWizProto(proto);
+              }}
+              options={[
+                { id: 'openai', label: 'OpenAI 兼容（推荐）' },
+                { id: 'anthropic', label: 'Anthropic 原生' },
+              ]}
+            />
+          </Field>
+        )}
         <div className="u2-form-grid">
           <Field label="服务商名称" error={wizErrors.name} htmlFor="wiz-name">
             <input id="wiz-name" className={`u2-input ${wizErrors.name ? 'invalid' : ''}`} value={wizName} onChange={(e) => setWizName(e.target.value)} />
@@ -851,9 +948,6 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         </div>
         <Field label="Base URL" hint="必须为 HTTPS，支持自定义端口与路径。" error={wizErrors.url} htmlFor="wiz-url">
           <input id="wiz-url" className={`u2-input mono ${wizErrors.url ? 'invalid' : ''}`} value={wizURL} onChange={(e) => setWizURL(e.target.value)} />
-        </Field>
-        <Field label="API Key" hint="只保存在系统凭据库，不会写入明文文件。" htmlFor="wiz-key">
-          <input id="wiz-key" className="u2-input mono" type="password" autoComplete="new-password" placeholder="sk-…" value={wizKey} onChange={(e) => setWizKey(e.target.value)} />
         </Field>
         {activePreset && activePreset.models.length > 0 && (
           <Field label={`默认发布的模型（已选 ${wizModels.length}）`}>
@@ -1085,7 +1179,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
       {/* Metadata (staged) */}
       <Drawer
         open={metaKey !== null}
-        title="模型能力参数"
+        title={editingCapMapping ? `模型能力参数 · ${String(editingCapMapping.downstream_model || editingCapMapping.source_model || '')}` : '模型能力参数'}
         subtitle="用于生成 Codex 模型目录中的上下文长度与输出上限。"
         onClose={() => setMetaKey(null)}
         footer={
@@ -1114,6 +1208,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
               id="meta-ctx"
               className="u2-input mono"
               inputMode="numeric"
+              placeholder="例如 128000"
               value={metaDraft.context_window ?? ''}
               onChange={(e) => setMetaDraft((d) => ({ ...d, context_window: Number(e.target.value) || undefined }))}
             />
@@ -1123,6 +1218,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
               id="meta-out"
               className="u2-input mono"
               inputMode="numeric"
+              placeholder="例如 16384"
               value={metaDraft.max_output_tokens ?? ''}
               onChange={(e) => setMetaDraft((d) => ({ ...d, max_output_tokens: Number(e.target.value) || undefined }))}
             />

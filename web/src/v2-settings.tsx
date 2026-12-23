@@ -214,16 +214,22 @@ export function V2Settings({
         </div>
       </Card>
 
-      <section className="grid-2">
+      <section className="grid-2 items-start">
         <Card title="关于" icon="info">
           <div className="u2-kv-list">
+            <KVRow label="桌面程序版本" value={`v${String(u.capabilities.host?.version || '0.6.1')}`} mono />
             <KVRow label="API 地址" value={String(eff.api_listen || '—')} mono />
             <KVRow label="管理页面" value={String(eff.admin_listen || '—')} mono />
             <KVRow label="开发板固件" value={String(capDev.firmware || '—')} mono />
-            <KVRow label="多目标白名单" value={capDev.multi_target === true ? '已支持（32 个目标）' : '单目标兼容模式'} />
+            <KVRow
+              label="多目标白名单"
+              value={!u.state.paired ? '待连接开发板后读取' : capDev.multi_target === true ? '已支持（32 个目标）' : '单目标兼容模式'}
+            />
             <KVRow label="配置版本" value={u.config.revision !== undefined ? `r${String(u.config.revision)}` : '—'} mono />
           </div>
-          <p className="u2-hint">使用说明与常见问题请参阅项目 docs 目录中的《图形界面新手上手教程》。</p>
+          <p className="u2-hint">
+            快速排障：1. 双口开发板优先插板载「USB」口；2. 全新空板在「设备与网络 → 固件与维护」执行空板一键刷机；3. 在「模型服务」填入 API Key 后即可开始 AI 对话或接管编程工具。
+          </p>
         </Card>
 
         <Card title="危险操作" icon="alert" tone="bad">

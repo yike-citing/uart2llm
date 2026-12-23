@@ -383,6 +383,34 @@ func kindRank(kind string) int {
 	}
 }
 
+func prioritizePorts(out []Info) []Info {
+	hasNativeUSB := false
+	for _, p := range out {
+		if p.Kind == "esp32_native_usb" || strings.EqualFold(p.VID, "303A") {
+			hasNativeUSB = true
+			break
+		}
+	}
+	if hasNativeUSB {
+		for i := range out {
+			if out[i].Kind == "usb_uart_bridge" {
+				out[i].Recommended = false
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Recommended != out[j].Recommended {
+			return out[i].Recommended
+		}
+		ri, rj := kindRank(out[i].Kind), kindRank(out[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		return comNumber(out[i].Name) < comNumber(out[j].Name)
+	})
+	return out
+}
+
 func List() ([]Info, error) {
 	b := make([]uint16, 65536)
 	n, _, e := queryDosDevice.Call(0, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
@@ -417,12 +445,5 @@ func List() ([]Info, error) {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ri, rj := kindRank(out[i].Kind), kindRank(out[j].Kind)
-		if ri != rj {
-			return ri < rj
-		}
-		return comNumber(out[i].Name) < comNumber(out[j].Name)
-	})
-	return out, nil
+	return prioritizePorts(out), nil
 }

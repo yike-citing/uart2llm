@@ -165,7 +165,9 @@ export function V2Chat({
   const [contextTrimmed, setContextTrimmed] = useState(false);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState('');
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, string>>({});
+  const input = draftsByThread[activeThreadId] ?? '';
+  const setInput = (val: string) => setDraftsByThread((prev) => ({ ...prev, [activeThreadId]: val }));
   const [streaming, setStreaming] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -468,7 +470,7 @@ export function V2Chat({
   };
 
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
-  const canSend = !streaming && Boolean(input.trim()) && models.length > 0;
+  const canSend = !streaming && Boolean(input.trim()) && models.length > 0 && !readiness;
 
   return (
     <div className="u2-chat-page">
@@ -562,7 +564,7 @@ export function V2Chat({
               )}
             </div>
             <div className="u2-chat-controls">
-              <select className="u2-select sm mono" aria-label="选择对话模型" value={model} disabled={streaming || models.length === 0} onChange={(e) => setModel(e.target.value)}>
+              <select className="u2-select sm mono" style={{ minWidth: 220, maxWidth: 360 }} aria-label="选择对话模型" value={model} disabled={streaming || models.length === 0} onChange={(e) => setModel(e.target.value)}>
                 {models.length === 0 ? (
                   <option value="">{loadingModels ? '正在加载模型…' : '暂无可用模型'}</option>
                 ) : (
@@ -581,8 +583,9 @@ export function V2Chat({
                 ))}
                 {presetId === 'custom' && <option value="custom">自定义</option>}
               </select>
-              <button type="button" className="u2-btn ghost sm icon-only" title="导出为 Markdown" aria-label="导出为 Markdown" disabled={messages.length === 0} onClick={exportMarkdown}>
-                <V2Icon name="download" size={15} />
+              <button type="button" className="u2-btn ghost sm" title="导出为 Markdown" aria-label="导出为 Markdown" disabled={messages.length === 0} onClick={exportMarkdown}>
+                <V2Icon name="download" size={14} />
+                导出
               </button>
             </div>
           </div>
@@ -730,7 +733,7 @@ export function V2Chat({
                   <V2Icon name="stop" size={15} />
                 </button>
               ) : (
-                <button type="button" className="u2-btn primary icon-only" aria-label="发送消息" title="发送" disabled={!canSend} onClick={() => void sendMessage()}>
+                <button type="button" className="u2-btn primary icon-only" aria-label="发送消息" title={readiness ? readiness.text : '发送'} disabled={!canSend} onClick={() => void sendMessage()}>
                   <V2Icon name="send" size={16} />
                 </button>
               )}

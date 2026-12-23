@@ -16,16 +16,17 @@
 
 ---
 
-## 二、添加上游模型接口（内置 14 个预设 + 自定义中转）
+## 二、添加上游模型接口（内置 12 家厂商预设 + 自定义中转）
 
 在左侧导航 **`模型服务`** 中完成上游配置，单台电脑最多可同时管理 **64 个上游供应商** 与 **1024 条模型映射**：
 
-### 1. 一键使用 14 个主流预设
-点击 **`从预设添加`**，可直接按「全部 / 国内厂商 / 官方直连 / 聚合与推理」筛选并点选：
-- **国内厂商**：DeepSeek、智谱 GLM、阿里云百炼 (Qwen)、Moonshot (Kimi)、MiniMax、火山方舟 (豆包)、百度千帆；
-- **官方与聚合平台**：OpenAI、Anthropic、OpenRouter、硅基流动 (SiliconFlow)、Groq、Together AI、Custom 自定义兼容接口。
+### 1. 一键使用内置厂商预设
+点击 **`从预设添加`**，可直接按「全部 / 国内厂商 / 官方直连 / 聚合与推理 / 自定义」筛选并点选（共 **12 个品牌卡片 / 14 套接口模板**，DeepSeek 与智谱 GLM 已按品牌合并，默认选用 `OpenAI 兼容`，可在表单中一键切换为 `Anthropic 原生`）：
+- **国内厂商**：DeepSeek（双协议）、智谱 GLM（双协议）、硅基流动 (SiliconFlow)、阿里云百炼 (DashScope)、Moonshot Kimi、火山方舟 (Volcengine Ark)、MiniMax；
+- **官方与聚合平台**：Anthropic Official、OpenAI Official、OpenRouter；
+- **自定义中转**：自定义 OpenAI 中转 / NewAPI、自定义 Anthropic 中转。
 
-选好后只需填入你的上游 **API Key**（写入操作系统凭据管理器加密保管，不会明文留在配置文件中）和确认默认模型，点击保存即可；ESP32-S3 小板的 32 目标 HTTPS 出站白名单也会自动同步。
+选好后界面会自动滚至并聚焦必填的 **API Key** 输入框（写入操作系统凭据管理器加密保管，不会明文留在配置文件中），确认默认模型后点击保存即可；ESP32-S3 小板的 32 目标 HTTPS 出站白名单也会自动同步。
 
 ### 2. 添加任意 HTTPS 中转或自建聚合网关（支持自定义端口与根地址）
 点击 **`自定义接入`**，输入名称、协议类型（`OpenAI 兼容` 或 `Anthropic 原生`）、API Key 以及 HTTPS 地址（例如 `https://api.example.com:3002` 或 `https://example.com/v1`）。

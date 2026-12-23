@@ -38,8 +38,9 @@
 ## 三、管理控制面 HTTP API（默认 `http://localhost:8766/admin/v1`）
 
 ### 鉴权模式
-- **浏览器免密会话**：管理界面加载时调用 `POST /admin/v1/session`（强制验证同源 `Origin` / `Sec-Fetch-Site` 与本机 `Host`），下发 `HttpOnly; SameSite=Strict` 会话 Cookie；
-- **CLI / 脚本鉴权**：携带 `Authorization: Bearer <admin_token>`（来自 `uart2llm token admin`）。
+管理控制面强制要求鉴权与同源校验（`Origin` / `Sec-Fetch-Site` 与本机回环 `Host`）：
+- **托盘一键启动票据（推荐，免输命令）**：桌面托盘启动时生成一次性随机 `webui.ticket`，点击托盘 **「打开控制台」** 会打开 `http://localhost:8766/#boot=<ticket>`，前端自动调用 `POST /admin/v1/session`（`{"ticket": "..."}`）换取 `HttpOnly; SameSite=Strict` 会话 Cookie（有效期 8 小时）；
+- **管理员令牌（CLI / 手动解锁）**：在 `POST /admin/v1/session` 提交 `{"token": "<admin_token>"}`，或直接在请求头携带 `Authorization: Bearer <admin_token>`（通过 `.\uart2llm-agent-windows-x64.exe token admin` 查看）。未提供有效票据或令牌返回 `401`（`bootstrap_required` / `invalid_admin_token` / `invalid_bootstrap_ticket`）。
 
 ### 核心接口清单
 - **内置网页对话与实时流**：

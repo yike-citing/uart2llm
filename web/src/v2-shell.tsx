@@ -204,16 +204,18 @@ export function TopBar({
         )}
       </div>
       <div className="u2-topbar-right">
-        <button
-          type="button"
-          className={`u2-btn sm ${paused ? 'tonal' : 'ghost'}`}
-          disabled={!canControl || busy}
-          title={paused ? '恢复接收新的模型请求' : '暂停接收新请求，进行中的请求会继续完成'}
-          onClick={onTogglePause}
-        >
-          <V2Icon name={paused ? 'play' : 'pause'} size={14} />
-          {paused ? '恢复代理' : '暂停新请求'}
-        </button>
+        {canControl && (
+          <button
+            type="button"
+            className={`u2-btn sm ${paused ? 'tonal' : 'ghost'}`}
+            disabled={!canControl || busy}
+            title={paused ? '恢复接收新的模型请求' : '暂停接收新请求，进行中的请求会继续完成'}
+            onClick={onTogglePause}
+          >
+            <V2Icon name={paused ? 'play' : 'pause'} size={14} />
+            {paused ? '恢复代理' : '暂停新请求'}
+          </button>
+        )}
         <ThemePicker value={theme} onChange={onTheme} />
         <button
           type="button"
@@ -274,18 +276,20 @@ export function NavRail({
         ))}
       </nav>
 
-      <button type="button" className="u2-rail-device" disabled={disabled} onClick={() => onNavigate('hardware')}>
-        <span className="u2-rail-device-head">
-          <span>{device.title}</span>
-          <StatusDot tone={toneToBadge(device.tone)} />
-        </span>
-        {device.rows.map(([k, v]) => (
-          <span className="u2-rail-device-row" key={k}>
-            <span>{k}</span>
-            <span>{v}</span>
+      {!disabled && (
+        <button type="button" className="u2-rail-device" onClick={() => onNavigate('hardware')}>
+          <span className="u2-rail-device-head">
+            <span>{device.title}</span>
+            <StatusDot tone={toneToBadge(device.tone)} />
           </span>
-        ))}
-      </button>
+          {device.rows.map(([k, v]) => (
+            <span className="u2-rail-device-row" key={k}>
+              <span>{k}</span>
+              <span>{v}</span>
+            </span>
+          ))}
+        </button>
+      )}
     </aside>
   );
 }
@@ -321,6 +325,8 @@ export function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: 
 
 export function ServiceGate({
   loading,
+  isAuthError,
+  error,
   token,
   unlocking,
   onToken,
@@ -328,39 +334,59 @@ export function ServiceGate({
   onRetry,
 }: {
   loading: boolean;
+  isAuthError?: boolean;
+  error?: string;
   token: string;
   unlocking: boolean;
   onToken: (v: string) => void;
   onUnlock: () => void;
   onRetry: () => void;
 }) {
+  const hasToken = token.trim().length > 0;
+  const submitUnlock = () => {
+    if (hasToken) onUnlock();
+  };
   return (
     <section className="u2-card u2-gate">
-      <span className="u2-gate-icon">{loading ? <Spinner /> : <V2Icon name="lock" size={26} />}</span>
+      <span className="u2-gate-icon">{loading ? <Spinner /> : <V2Icon name={isAuthError ? 'lock' : 'alert'} size={26} />}</span>
       <div className="stack-xs">
-        <h2 style={{ fontSize: 'var(--fs-xl)' }}>{loading ? '正在连接本机管理服务…' : '需要授权才能打开控制台'}</h2>
+        <h2 style={{ fontSize: 'var(--fs-xl)' }}>
+          {loading ? '正在连接本机管理服务…' : isAuthError ? '需要验证本机访问权限' : '无法连接本机管理服务'}
+        </h2>
         <p className="secondary">
-          请从系统托盘点击「打开控制台」自动登录；如果后台已经在运行，也可以输入管理员令牌解锁。
+          {isAuthError
+            ? '推荐方式（免输命令）：右键电脑右下角系统托盘中的蓝色闪电图标 → 点击「打开控制台」，即可自动携带本机票据直接进入。'
+            : '请确认 uart2llm 后台程序正在运行（双击 uart2llm-agent-windows-x64.exe 或从开始菜单启动）。'}
         </p>
       </div>
+      {error && !loading && (
+        <Banner tone={isAuthError ? 'warn' : 'bad'} title={isAuthError ? '访问验证未通过' : '连接失败'}>
+          {error}
+        </Banner>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (token.trim()) onUnlock();
+          if (hasToken) onUnlock();
         }}
       >
         <input
           type="password"
           className="u2-input mono"
-          placeholder="管理员令牌（uart2llm token admin）"
+          placeholder="管理员令牌（高级：.\uart2llm-agent-windows-x64.exe token admin）"
           aria-label="管理员令牌"
           value={token}
           onChange={(e) => onToken(e.target.value)}
         />
-        <button type="submit" className="u2-btn" disabled={unlocking || !token.trim()}>
+        <button type="submit" className={`u2-btn ${hasToken ? 'primary' : ''}`} disabled={unlocking || !hasToken}>
           {unlocking ? '验证中…' : '令牌解锁'}
         </button>
-        <button type="button" className="u2-btn primary" disabled={loading} onClick={onRetry}>
+        <button
+          type="button"
+          className={`u2-btn ${hasToken ? '' : 'primary'}`}
+          disabled={loading || unlocking}
+          onClick={() => (hasToken ? submitUnlock() : onRetry())}
+        >
           重试连接
         </button>
       </form>

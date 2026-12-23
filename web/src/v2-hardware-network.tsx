@@ -366,7 +366,7 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
           </Banner>
         )}
         {profiles.length === 0 ? (
-          <EmptyState compact text="还没有保存的网络，在下方「添加网络」中连接一个吧。" />
+          <EmptyState compact text={u.state.paired ? '还没有保存的网络，在下方「添加网络」中连接一个吧。' : '连接并配对开发板后即可读取已保存的 Wi-Fi 网络。'} />
         ) : (
           <div className="stack-sm">
             {profiles.map((p) => {
@@ -467,7 +467,7 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
                 }}
               />
             </FormField>
-            <FormField label="密码" htmlFor="wifi-pwmode">
+            <FormField label="加密与密码方式" htmlFor="wifi-pwmode">
               <select id="wifi-pwmode" className="u2-select" disabled={locked} value={pwMode} onChange={(e) => setPwMode(e.target.value as 'keep' | 'replace' | 'open')}>
                 {editingSavedWithPw && <option value="keep">使用已保存的密码</option>}
                 <option value="replace">{editingSavedWithPw ? '更换为新密码' : '输入密码'}</option>

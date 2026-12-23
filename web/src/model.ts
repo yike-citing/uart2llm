@@ -293,11 +293,17 @@ export function explainError(e:unknown) {
  if(lower.includes('revision conflict'))return `配置同时被另一窗口或操作更新，请刷新页面后再保存一次（${msg}）。`;
  if(lower.includes('claim_requires_boot_button'))return '此开发板已绑定过其他电脑：请按一下板载 BOOT 按钮（30 秒内生效），再点击「重新配对」授权本机。';
  if(lower.includes('pre-provisioned')||lower.includes('device pairing is locked'))return '此开发板已启用企业锁板模式，请在「设备与网络 → 连接 → 企业预置配对凭据」输入管理员配对凭据。';
- if(lower.includes('device disconnected')||lower.includes('uart session closed')||lower.includes('not paired'))return '与开发板的串口连接已断开或尚未配对，请检查 USB 数据线并重新连接。';
+ if(lower.includes('uart hello timed out'))return '串口已打开，但未收到开发板固件握手响应（可能选错了非开发板串口，或全新开发板尚未刷入固件）。';
+ if(lower.includes('uart session closed'))return '串口握手中断或被对端关闭（若为全新 ESP32-S3 开发板，请前往「空板一键刷机」写入内置固件）。';
+ if(lower.includes('the system cannot find the file specified')||lower.includes('cannot find the file'))return '未找到该串口设备，请确认数据线已插稳并在下方重新选择 COM 端口。';
+ if(lower.includes('access is denied')||lower.includes('port is busy'))return '串口正被其他程序（如串口助手、监视器）占用，请关闭占用程序后重试。';
+ if(lower.includes('device disconnected')||lower.includes('not paired'))return '与开发板的串口连接已断开或尚未配对，请检查 USB 数据线并重新连接。';
  if(lower.includes('all eight tcp channels')||lower.includes('all four tcp channels')||lower.includes('capacity_exceeded'))return '串口并发通道已满，请稍候重试，或在「系统设置」中调大排队等待时间。';
  if(lower.includes('proxy_paused'))return '本地代理已暂停转发，请点击顶部提示或系统托盘恢复。';
  if(lower.includes('upstream_key_missing')||lower.includes('credential'))return '尚未保存该供应商的 API Key 或密钥无效，请前往「模型服务」重新填写。';
  if(lower.includes('model_not_found')||lower.includes('provider is not configured'))return '当前选择的模型尚未发布或所属供应商未启用，请前往「模型服务」检查。';
+ if(lower.includes('invalid_admin_token'))return '管理员令牌无效，请检查是否填写完整且不含多余空格。';
+ if(lower.includes('invalid_bootstrap_ticket'))return '桌面托盘启动票据已过期，请重新从托盘点击「打开控制台」或输入管理员令牌。';
  if(lower.includes('bootstrap_required'))return '请从系统托盘点击「打开控制台」一键登录，或输入本机管理员访问令牌。';
  if(lower.includes('administration authentication required'))return '本机管理会话已过期，请从系统托盘重新打开控制台或输入管理员令牌。';
  if(lower.includes('request_too_large')||lower.includes('exceeds 2097152'))return '本次发送的内容体积过大，请精简上下文或开启新对话后再试。';
@@ -307,16 +313,43 @@ export function explainError(e:unknown) {
  if(lower.includes('upstream_transport_error')||lower.includes('connection failed')||status===502||/\bhttp\s+502\b/i.test(lower))return '开发板访问上游服务器失败（502），请确认小板 Wi-Fi/热点能正常访问目标接口。';
  return msg;
 }
+export function formatAdaptiveTokens(value:unknown):string {
+ const n=number(value);
+ if(n===null)return '未提供';
+ if(n<=0)return '0';
+ if(n<1000)return String(Math.round(n));
+ if(n<1_000_000){
+  const k=n/1000;
+  return `${(k>=100?k.toFixed(0):k.toFixed(1)).replace(/\.0$/,'')}K`;
+ }
+ if(n<1_000_000_000)return `${(n/1_000_000).toFixed(2).replace(/\.?0+$/,'')}M`;
+ return `${(n/1_000_000_000).toFixed(2).replace(/\.?0+$/,'')}B`;
+}
 export function portKindLabel(p:Obj){
  if(p.kind==='esp32_native_usb')return '原生 USB';
  if(p.kind==='usb_uart_bridge')return '串口桥接';
  if(p.recommended)return '推荐设备';
  return '标准串口';
 }
+function portKindRank(p:Obj):number {
+ if(p.kind==='esp32_native_usb'||String(p.vid||'').toUpperCase()==='303A')return 0;
+ if(p.kind==='usb_uart_bridge')return 1;
+ return 2;
+}
+function comPortNumber(name:unknown):number {
+ const m=/COM(\d+)/i.exec(String(name||''));
+ return m?Number(m[1]):Number.MAX_SAFE_INTEGER;
+}
 export function sortPortsRecommended(list:Obj[]):Obj[]{
- return [...list].sort((a,b)=>{
+ const hasNative=list.some(p=>p?.kind==='esp32_native_usb'||String(p?.vid||'').toUpperCase()==='303A');
+ const normalized:Obj[]=list.map(p=>(hasNative&&p?.kind==='usb_uart_bridge'?{...p,recommended:false}:{...p}));
+ return normalized.sort((a,b)=>{
   const recA=a.recommended?1:0, recB=b.recommended?1:0;
   if(recA!==recB)return recB-recA;
+  const rkA=portKindRank(a), rkB=portKindRank(b);
+  if(rkA!==rkB)return rkA-rkB;
+  const numA=comPortNumber(a.name), numB=comPortNumber(b.name);
+  if(numA!==numB)return numA-numB;
   return String(a.name||'').localeCompare(String(b.name||''));
  });
 }

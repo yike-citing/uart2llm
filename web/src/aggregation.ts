@@ -65,6 +65,33 @@ export function usageSuccessRate(counts:UsageCounts):string {
  return known?`${(counts.succeeded/known*100).toFixed(1)}%`:'未知';
 }
 export const outcomeLabels:Record<string,string>={succeeded:'成功',failed:'失败',unknown:'未知',cancelled:'已取消',rejected:'已拒绝'};
+export function clientDisplayName(id?:string|null):string {
+ const key=String(id||'').trim().toLowerCase();
+ if(!key||key==='legacy'||key==='api')return '本机 API 调用';
+ if(key==='web_chat'||key==='playground')return '内置 AI 对话';
+ if(key==='claude'||key==='claude-code')return 'Claude Code';
+ if(key==='codex'||key==='codex-cli')return 'Codex CLI';
+ if(key==='opencode')return 'OpenCode';
+ return String(id);
+}
+export function errorCodeDisplay(code?:string|null):string {
+ const raw=String(code||'').trim();
+ if(!raw)return '—';
+ const map:Record<string,string>={
+  upstream_http_error:'上游服务返回错误',
+  client_cancelled:'客户端主动取消',
+  device_not_ready:'开发板未就绪',
+  link_down:'串口链路断开',
+  upstream_timeout:'上游响应超时',
+  upstream_transport_error:'上游连接失败',
+  rate_limited:'触发限流',
+  proxy_paused:'代理已暂停',
+  capacity_exceeded:'并发通道已满',
+  model_not_found:'模型未发布',
+  upstream_key_missing:'缺少 API Key',
+ };
+ return map[raw.toLowerCase()]||raw;
+}
 export function planKey(client:string,model:string,version:string,revision:number):string{return JSON.stringify([client,model,version.trim(),revision]);}
 export function canApplyPlan(plan:Plan|null,key:string,expectedKey:string,revision:number,now=Date.now()):boolean {
  return Boolean(plan?.can_apply&&plan.plan_id&&key===expectedKey&&plan.revision===revision&&Date.parse(plan.expires_at)>now);

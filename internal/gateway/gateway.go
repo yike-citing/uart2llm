@@ -214,6 +214,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, cfg config.Host,
 		g.writeError(w, selected.protocol, 401, "unauthorized", "local API token required")
 		return
 	}
+	if clientID == "legacy" && hasLegacyAnthropicBridge(r.Context()) {
+		clientID = "web_chat"
+	}
 	var selectedProvider config.Provider
 	var upstreamModel string
 	var mapped bool

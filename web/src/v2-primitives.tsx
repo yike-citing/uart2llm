@@ -787,16 +787,18 @@ export function usePopover() {
   const anchorRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!open) return;
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
-    document.addEventListener('mousedown', onDown);
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('mousedown', onDown, true);
     window.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [open]);
@@ -828,12 +830,16 @@ export function AreaChart({
   unit = '',
   emptyText = '暂无样本数据，发起请求或连接设备后自动绘制。',
   height = 200,
+  legendMode = 'last',
+  formatValue,
 }: {
   series: ChartSeries[];
   labels?: string[];
   unit?: string;
   emptyText?: string;
   height?: number;
+  legendMode?: 'last' | 'sum';
+  formatValue?: (v: number) => string;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [hover, setHover] = useState<number | null>(null);
@@ -902,16 +908,24 @@ export function AreaChart({
       <div className="u2-chart-legend">
         {series.map((s) => {
           const valid = s.values.filter((v): v is number => v !== null && Number.isFinite(v));
-          const shown = hover !== null ? s.values[hover] : valid.at(-1);
+          const shown = hover !== null ? s.values[hover] : legendMode === 'sum' ? valid.reduce((a, b) => a + b, 0) : valid.at(-1);
+          const rendered =
+            shown !== undefined && shown !== null
+              ? `${formatValue ? formatValue(shown) : fmt(shown, shown % 1 === 0 ? 0 : 1)} ${unit}`.trim()
+              : '—';
           return (
             <span className="u2-chart-legend-item" key={s.id}>
               <span className="u2-chart-swatch" style={{ background: s.color }} />
               <span>{s.label}</span>
-              <strong className="mono">{shown !== undefined && shown !== null ? `${fmt(shown, shown % 1 === 0 ? 0 : 1)} ${unit}`.trim() : '—'}</strong>
+              <strong className="mono">{rendered}</strong>
             </span>
           );
         })}
-        {hover !== null && labels?.[hover] && <span className="muted mono ml-auto">{labels[hover]}</span>}
+        {hover !== null && labels?.[hover] ? (
+          <span className="muted mono ml-auto">{labels[hover]}</span>
+        ) : legendMode === 'sum' && flat.length > 0 ? (
+          <span className="muted ml-auto">当前区间累计</span>
+        ) : null}
       </div>
 
       {!flat.length ? (

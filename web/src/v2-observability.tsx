@@ -16,13 +16,15 @@ import {
   UsagePage,
   UsageRecord,
   UsageSummary,
+  clientDisplayName,
+  errorCodeDisplay,
   formatMicrosCost,
   formatSingleCost,
   operationError,
   outcomeLabels,
   usageSuccessRate,
 } from './aggregation';
-import { bytes, fmt, formatTokenCount } from './model';
+import { Obj, bytes, fmt, formatAdaptiveTokens, object } from './model';
 import {
   AreaChart,
   Badge,
@@ -44,7 +46,7 @@ import {
   useConfirm,
 } from './v2-primitives';
 
-type ObsTab = 'ledger' | 'sessions' | 'local' | 'inspector';
+type ObsTab = 'ledger' | 'sessions' | 'local' | 'logs' | 'inspector';
 type RangeKey = 'today' | '24h' | '7d' | '30d';
 const PAGE_SIZE = 50;
 
@@ -114,11 +116,17 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
 
-  // Local CLI history
+  // Local CLI history (opt-in scan)
+  const [localAuthorized, setLocalAuthorized] = useState(false);
   const [localFilter, setLocalFilter] = useState<'all' | 'claude' | 'codex'>('all');
   const [localList, setLocalList] = useState<LocalSessionSummary[]>([]);
   const [selectedLocalKey, setSelectedLocalKey] = useState('');
   const [localDetail, setLocalDetail] = useState<LocalSessionDetail | null>(null);
+
+  // Runtime logs
+  const [runLogs, setRunLogs] = useState<Obj>({});
+  const [logSource, setLogSource] = useState<'all' | 'host' | 'device'>('all');
+  const [logLevel, setLogLevel] = useState('');
 
   // Inspector
   const [inspStatus, setInspStatus] = useState<InspectorStatus>({ enabled: false, count: 0, capacity: 100 });
@@ -219,6 +227,18 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
     [notify],
   );
 
+  const loadRunLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const v = object(await withDeadline((s) => request('/logs?after=0', 'GET', undefined, s)));
+      setRunLogs(v);
+    } catch (caught) {
+      notify('bad', operationError(caught));
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
   useEffect(() => {
     if (tab === 'ledger') void loadLedger();
   }, [tab, loadLedger]);
@@ -226,8 +246,11 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
     if (tab === 'sessions') void loadSessions();
   }, [tab, loadSessions]);
   useEffect(() => {
-    if (tab === 'local') void loadLocal();
-  }, [tab, loadLocal]);
+    if (tab === 'local' && localAuthorized) void loadLocal();
+  }, [tab, localAuthorized, loadLocal]);
+  useEffect(() => {
+    if (tab === 'logs') void loadRunLogs();
+  }, [tab, loadRunLogs]);
   useEffect(() => {
     if (tab === 'inspector') void loadInspector();
   }, [tab, loadInspector]);
@@ -264,7 +287,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
   const refreshCurrent = () => {
     if (tab === 'ledger') void loadLedger();
     else if (tab === 'sessions') void loadSessions();
-    else if (tab === 'local') void loadLocal();
+    else if (tab === 'local') {
+      if (localAuthorized) void loadLocal();
+    } else if (tab === 'logs') void loadRunLogs();
     else void loadInspector();
   };
 
@@ -393,6 +418,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
           { id: 'ledger', label: '用量账单', icon: 'coin' },
           { id: 'sessions', label: '网关会话', icon: 'route' },
           { id: 'local', label: '本机 CLI 历史', icon: 'history' },
+          { id: 'logs', label: '运行日志', icon: 'terminal' },
           { id: 'inspector', label: '实时抓包', icon: 'eye', badge: inspStatus.enabled ? <span className="u2-dot ok pulse" /> : undefined },
         ]}
       />
@@ -417,7 +443,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
             <div className="row wrap">
               {filterSelect('全部服务商', providerFilter, setProviderFilter, facets.providers)}
               {filterSelect('全部模型', modelFilter, setModelFilter, facets.models)}
-              {filterSelect('全部客户端', clientFilter, setClientFilter, facets.clients)}
+              {filterSelect('全部客户端', clientFilter, setClientFilter, facets.clients, (c) => clientDisplayName(c))}
               {filterSelect('全部状态', outcomeFilter, setOutcomeFilter, facets.outcomes, (o) => outcomeLabels[o] || o)}
               {filtersActive && (
                 <button type="button" className="u2-btn ghost sm" onClick={resetFilters}>
@@ -436,15 +462,15 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
             <Stat
               label="Token 总量"
               icon="token"
-              value={summary ? formatTokenCount(summary.tokens.total) : '—'}
-              sub={summary ? <span>入 {formatTokenCount(summary.tokens.input)} · 缓存 {formatTokenCount(summary.tokens.cache_read)} · 出 {formatTokenCount(summary.tokens.output)}</span> : undefined}
+              value={summary ? formatAdaptiveTokens(summary.tokens.total) : '—'}
+              sub={summary ? <span>入 {formatAdaptiveTokens(summary.tokens.input)} · 缓存 {formatAdaptiveTokens(summary.tokens.cache_read)} · 出 {formatAdaptiveTokens(summary.tokens.output)}</span> : undefined}
             />
             <Stat label="估算费用" icon="coin" value={summary ? formatMicrosCost(summary.cost_by_currency) : '—'} sub={<span>按单价规则自动结算</span>} />
             <Stat label="本地记录" icon="server" value={summary ? fmt(summary.status.retained) : '—'} unit={summary ? '条' : undefined} sub={summary?.status.truncated ? <span className="text-warn">较早的记录已截断</span> : <span>保存在本机</span>} />
           </section>
 
           <Card title="Token 趋势">
-            <AreaChart series={serLines} labels={serLabels} emptyText="当前筛选条件下没有数据。" height={200} />
+            <AreaChart series={serLines} labels={serLabels} legendMode="sum" formatValue={formatAdaptiveTokens} emptyText="当前筛选条件下没有数据。" height={200} />
           </Card>
 
           <Card
@@ -504,14 +530,15 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                           <div className="sub mono">{r.endpoint}</div>
                         </td>
                         <td>
-                          <div>{r.client_id || 'api'}</div>
+                          <div>{clientDisplayName(r.client_id)}</div>
                           <div className="sub">{r.provider_name || r.provider_id || '默认'}</div>
                         </td>
                         <td>
                           <Badge tone={outcomeTone(r.outcome)}>
-                            {outcomeLabels[r.outcome] || r.outcome} {r.http_status || ''}
+                            {outcomeLabels[r.outcome] || r.outcome}
+                            {r.outcome !== 'cancelled' && r.http_status ? ` ${r.http_status}` : ''}
                           </Badge>
-                          {r.error_code && <div className="u2-err-text">{r.error_code}</div>}
+                          {r.error_code && <div className="u2-err-text">{errorCodeDisplay(r.error_code)}</div>}
                         </td>
                         <td className="num mono">
                           <div>{Math.round(r.duration_ms)} ms</div>
@@ -522,9 +549,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                         <td className="num mono">
                           {r.tokens ? (
                             <>
-                              <div>{formatTokenCount(r.tokens.total)}</div>
+                              <div>{formatAdaptiveTokens(r.tokens.total)}</div>
                               <div className="sub">
-                                {formatTokenCount(r.tokens.input)} / {formatTokenCount(r.tokens.output)}
+                                {formatAdaptiveTokens(r.tokens.input)} / {formatAdaptiveTokens(r.tokens.output)}
                               </div>
                             </>
                           ) : (
@@ -556,7 +583,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                       <Badge tone={s.error_count > 0 ? 'warn' : 'ok'}>{s.turns} 轮</Badge>
                     </span>
                     <span className="u2-hint mono">
-                      {s.client_id} · {formatTokenCount(s.total_tokens)} tok · {formatMicrosCost(s.cost_by_currency)}
+                      {clientDisplayName(s.client_id)} · {formatAdaptiveTokens(s.total_tokens)} tok · {formatMicrosCost(s.cost_by_currency)}
                     </span>
                     <span className="u2-hint">{new Date(s.last_at).toLocaleString('zh-CN')}</span>
                   </button>
@@ -572,7 +599,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                 <div className="u2-kv-grid">
                   <KV label="会话 ID" value={sessionDetail.summary.session_id} mono />
                   <KV label="轮次 / 工具调用" value={`${sessionDetail.summary.turns} 轮 · ${sessionDetail.summary.tool_calls} 次`} />
-                  <KV label="Token" value={formatTokenCount(sessionDetail.summary.total_tokens)} mono />
+                  <KV label="Token" value={formatAdaptiveTokens(sessionDetail.summary.total_tokens)} mono />
                   <KV label="总费用" value={formatMicrosCost(sessionDetail.summary.cost_by_currency)} mono />
                 </div>
                 <Card variant="flush" title="调用明细">
@@ -597,7 +624,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                             <td className="num mono">
                               {Math.round(r.ttft_ms ?? r.duration_ms)} ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
                             </td>
-                            <td className="num mono">{r.tokens ? formatTokenCount(r.tokens.total) : '—'}</td>
+                            <td className="num mono">{r.tokens ? formatAdaptiveTokens(r.tokens.total) : '—'}</td>
                             <td>
                               <span className="mono">{formatSingleCost(r.cost_micros, r.currency)}</span> <Badge tone={outcomeTone(r.outcome)}>{outcomeLabels[r.outcome] || r.outcome}</Badge>
                             </td>
@@ -613,7 +640,22 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
         </div>
       )}
 
-      {tab === 'local' && (
+      {tab === 'local' && !localAuthorized && (
+        <Card title="按需读取本机 CLI 历史" icon="history">
+          <EmptyState
+            icon="history"
+            title="未扫描本机会话目录"
+            text="为保护隐私，本机 ~/.claude 与 ~/.codex 历史记录默认不会自动读取。点击下方按钮后将仅在本地浏览器只读展示，不会上传或修改原文件。"
+            action={
+              <button type="button" className="u2-btn primary" onClick={() => setLocalAuthorized(true)}>
+                授权并扫描本机会话
+              </button>
+            }
+          />
+        </Card>
+      )}
+
+      {tab === 'local' && localAuthorized && (
         <div className="u2-split" role="tabpanel" aria-labelledby="tab-local">
           <Card
             title="本机会话文件"
@@ -699,6 +741,85 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
           </div>
         </div>
       )}
+
+      {tab === 'logs' && (() => {
+        const hostLogs: Obj[] = logSource !== 'device' && Array.isArray(runLogs.host) ? (runLogs.host as Obj[]).map((x, i) => ({ ...x, _src: '主机', _key: `h-${x.id ?? x.time ?? i}` })) : [];
+        const devLogs: Obj[] = logSource !== 'host' && Array.isArray(runLogs.device) ? (runLogs.device as Obj[]).map((x, i) => ({ ...x, _src: 'ESP32', _key: `d-${x.id ?? i}` })) : [];
+        const rows: Obj[] = [...hostLogs, ...devLogs]
+          .filter((e: Obj) => !logLevel || String(e.level || e.event || 'info').toLowerCase().includes(logLevel))
+          .slice(-160)
+          .reverse();
+        const lvTone = (lv: string) => (/err|fail/i.test(lv) ? 'bad' : /warn/i.test(lv) ? 'warn' : 'neutral');
+        return (
+          <Card
+            variant="flush"
+            title="运行日志"
+            sub="主机代理、串口连接与 ESP32-S3 最近的运行事件（不含对话内容或密钥）。"
+            actions={
+              <div className="row wrap">
+                <Segmented
+                  ariaLabel="日志来源"
+                  value={logSource}
+                  onChange={setLogSource}
+                  options={[
+                    { id: 'all', label: '全部' },
+                    { id: 'host', label: '主机' },
+                    { id: 'device', label: 'ESP32' },
+                  ]}
+                />
+                <select className="u2-select sm u2-log-level" aria-label="日志级别" value={logLevel} onChange={(e) => setLogLevel(e.target.value)}>
+                  <option value="">全部级别</option>
+                  <option value="err">错误</option>
+                  <option value="warn">警告</option>
+                  <option value="info">信息</option>
+                </select>
+                <button type="button" className="u2-btn sm" disabled={loading} onClick={() => void loadRunLogs()}>
+                  <V2Icon name="refresh" size={14} />
+                  刷新日志
+                </button>
+              </div>
+            }
+          >
+            {rows.length === 0 ? (
+              <div className="u2-obs-pad">
+                <EmptyState compact text={loading ? '正在加载日志…' : '暂无符合条件的运行日志。'} />
+              </div>
+            ) : (
+              <div className="u2-table-wrap u2-log-table">
+                <table className="u2-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>来源</th>
+                      <th>级别</th>
+                      <th>内容</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((e) => {
+                      const lv = String(e.level || e.event || 'info');
+                      return (
+                        <tr key={String(e._key)}>
+                          <td className="mono nowrap">
+                            {e.time ? new Date(String(e.time)).toLocaleString('zh-CN') : e.time_ms !== undefined ? `${fmt(Number(e.time_ms) / 1000, 1)}s` : '—'}
+                          </td>
+                          <td>
+                            <Badge tone={e._src === 'ESP32' ? 'accent' : 'neutral'}>{String(e._src)}</Badge>
+                          </td>
+                          <td>
+                            <Badge tone={lvTone(lv)}>{lv}</Badge>
+                          </td>
+                          <td className="break">{String(e.message || e.detail || '—')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {tab === 'inspector' && (
         <div className="stack-lg" role="tabpanel" aria-labelledby="tab-inspector">
@@ -801,7 +922,8 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
           <>
             <div className="row wrap">
               <Badge tone={outcomeTone(record.outcome)}>
-                {outcomeLabels[record.outcome] || record.outcome} {record.http_status || ''}
+                {outcomeLabels[record.outcome] || record.outcome}
+                {record.outcome !== 'cancelled' && record.http_status ? ` ${record.http_status}` : ''}
               </Badge>
               {record.bridged && <Badge tone="accent">协议桥接</Badge>}
               {record.streaming && <Badge>流式</Badge>}
@@ -811,9 +933,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               <KVRow label="上游模型" value={record.source_model || '—'} mono />
               {record.response_model && <KVRow label="响应模型" value={record.response_model} mono />}
               <KVRow label="服务商" value={record.provider_name || record.provider_id || '—'} />
-              <KVRow label="客户端" value={record.client_id || 'api'} />
+              <KVRow label="客户端" value={clientDisplayName(record.client_id)} />
               <KVRow label="接口" value={`${record.protocol} · ${record.endpoint}`} mono />
-              {record.error_code && <KVRow label="错误码" value={<span className="text-bad">{record.error_code}</span>} mono />}
+              {record.error_code && <KVRow label="错误说明" value={<span className="text-bad">{errorCodeDisplay(record.error_code)}（{record.error_code}）</span>} />}
               <KVRow label="总耗时" value={`${Math.round(record.duration_ms)} ms`} mono />
               <KVRow label="首字延迟" value={record.ttft_ms != null ? `${Math.round(record.ttft_ms)} ms` : '—'} mono />
               <KVRow label="输出速度" value={record.tps != null ? `${record.tps.toFixed(1)} tok/s` : '—'} mono />

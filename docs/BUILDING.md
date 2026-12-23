@@ -18,29 +18,32 @@
 
 ## 2. 编译主机桌面应用与 CLI
 
+`scripts/build-agent.ps1` 兼容 **Windows PowerShell 5.1 与 PowerShell 7**，会自动编译无黑框 `WINDOWS_GUI` 单文件程序、写出 `LICENSES.txt`、复制 `README.md` 并生成 `SHA256SUMS`：
+
 ```powershell
-# 完整 Windows 单文件 GUI 托盘程序
-go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=0.6.0" -o dist\release\uart2llm-agent-windows-x64.exe .\cmd\uart2llm
+# 一键构建正式发布目录 dist/release/（推荐）
+.\scripts\build-agent.ps1 -Version 0.6.1
 
 # 带标准控制台输出的调试 CLI
-go build -trimpath -o dist\uart2llm-cli.exe .\cmd\uart2llm
+go build -trimpath -ldflags "-s -w -X main.version=0.6.1" -o dist\uart2llm-cli.exe .\cmd\uart2llm
 ```
-
-（PowerShell 7 环境中也可直接运行 `.\scripts\build-agent.ps1 -Version 0.6.0`。）
 
 ---
 
-## 3. 编译 ESP32-S3 固件（ESP-IDF v6.0.1）
+## 3. 编译并嵌入 ESP32-S3 通用双模固件（ESP-IDF v6.0.1）
 
-加载 ESP-IDF 环境变量后，请为不同传输版本指定独立的 `-B` 与 `-D SDKCONFIG`，避免配置交叉覆盖：
+默认 `firmware/sdkconfig.defaults` 已启用 **UART + 原生 USB-Serial/JTAG 通用双模自适应**，编译后通过 `scripts/embed-firmware.py` 内嵌进 Go 程序（`internal/espflash/assets/esp32s3-universal.tar.gz`）：
 
 ```powershell
-# 1. 标准 UART 版
+# 1. 编译通用双模固件（同时支持原生 USB 口与板载 UART 桥接口）
 idf.py -C firmware -B D:/Project/uart2llm-opensource/firmware/build `
   -D "SDKCONFIG=D:/Project/uart2llm-opensource/firmware/build/sdkconfig" `
   -D "SDKCONFIG_DEFAULTS=D:/Project/uart2llm-opensource/firmware/sdkconfig.defaults" build
 
-# 2. 原生 USB Serial/JTAG 版（推荐日常使用）
+# 2. 将通用固件打包并嵌入 Go 单文件程序
+python scripts/embed-firmware.py --build-dir firmware/build --version 0.6.1
+
+# 3. （可选）单独编译纯原生 USB 验证固件
 idf.py -C firmware -B D:/Project/uart2llm-opensource/firmware/build-usb `
   -D "SDKCONFIG=D:/Project/uart2llm-opensource/firmware/build-usb/sdkconfig" `
   -D "SDKCONFIG_DEFAULTS=D:/Project/uart2llm-opensource/firmware/sdkconfig.usb-validation" build

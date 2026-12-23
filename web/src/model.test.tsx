@@ -1,6 +1,7 @@
 import React from 'react';
 import {describe,it,expect,vi} from 'vitest';
-import {activeUplinkLabel,aggregateProtocolStats,buildPatch,bytes,canCheckProtocol,cellularStatus,changeSummary,configurationRequiresNetwork,configuredProtocols,countdown,deviceFields,deviceTelemetryValue,discoverySnapshotIsCurrent,explainError,formatTokenCount,fresh,hostFields,imageState,knownOutcomeSuccessRate,localProtocolURLs,llmFresh,metricsQuery,metricsQueryKey,outputRate,passwordEdit,persistProtocolChanges,projectedCellularTransport,providerIdentity,providerWriteValue,refreshDiscovery,resetReason,sampleHistory,scaledInput,signalQuality,telemetryEntry,transport,validateField,validateMetricsRange,validateNamespaceURL,wifiConnected,wifiStatus,Obj} from './model';
+import {activeUplinkLabel,aggregateProtocolStats,buildPatch,bytes,canCheckProtocol,cellularStatus,changeSummary,configurationRequiresNetwork,configuredProtocols,countdown,deviceFields,deviceTelemetryValue,discoverySnapshotIsCurrent,explainError,formatAdaptiveTokens,formatTokenCount,fresh,hostFields,imageState,knownOutcomeSuccessRate,localProtocolURLs,llmFresh,metricsQuery,metricsQueryKey,outputRate,passwordEdit,persistProtocolChanges,projectedCellularTransport,providerIdentity,providerWriteValue,refreshDiscovery,resetReason,sampleHistory,scaledInput,signalQuality,sortPortsRecommended,telemetryEntry,transport,validateField,validateMetricsRange,validateNamespaceURL,wifiConnected,wifiStatus,Obj} from './model';
+import {clientDisplayName,errorCodeDisplay} from './aggregation';
 const baseTime=Date.parse('2026-09-16T10:00:00Z');
 const snapshot=(delta=0,extra:Obj={})=>({connected:true,paired:true,sampled_at:new Date(baseTime+delta).toISOString(),link:{link:{session:42}},llm:{requests_last_60s:3},device:{session:42,sample_time_ms:10000+delta,transport:'usb_serial_jtag',uart:{active:false},link:{tx_bytes:1000+delta*2,rx_bytes:1000+delta},memory:{internal_free:100000}},...extra});
 describe('complete product configuration registry',()=>{
@@ -114,5 +115,25 @@ describe('S5 dashboard contracts',()=>{
   expect(explainError(new Error('{"error":{"code":"management_error","message":"another management operation is in progress"}}'))).toContain('另一项管理操作');
   expect(explainError(new Error('device -32602: Wi-Fi profile not found'))).toContain('未找到该已保存的 Wi-Fi');
   expect(explainError(new Error('device RPC: item_504 rejected'))).toContain('开发板执行操作时返回异常');
+  expect(explainError(new Error('UART HELLO timed out'))).toContain('握手响应');
+  expect(explainError(new Error('UART session closed'))).toContain('空板一键刷机');
+  expect(explainError(new Error('{"error":{"code":"invalid_admin_token","message":"rejected"}}'))).toContain('管理员令牌无效');
+ });
+ it('formats adaptive tokens, prioritizes native USB over bridge, and maps client labels',()=>{
+  expect(formatAdaptiveTokens(0)).toBe('0');
+  expect(formatAdaptiveTokens(285)).toBe('285');
+  expect(formatAdaptiveTokens(14200)).toBe('14.2K');
+  expect(formatAdaptiveTokens(285000)).toBe('285K');
+  expect(formatAdaptiveTokens(1280000)).toBe('1.28M');
+  const sorted=sortPortsRecommended([
+   {name:'COM21',kind:'usb_uart_bridge',vid:'1A86',recommended:true},
+   {name:'COM22',kind:'esp32_native_usb',vid:'303A',recommended:true},
+   {name:'COM4',kind:'serial',recommended:false},
+  ]);
+  expect(sorted[0]).toMatchObject({name:'COM22',recommended:true});
+  expect(sorted[1]).toMatchObject({name:'COM21',recommended:false});
+  expect(clientDisplayName('web_chat')).toBe('内置 AI 对话');
+  expect(clientDisplayName('legacy')).toBe('本机 API 调用');
+  expect(errorCodeDisplay('upstream_http_error')).toBe('上游服务返回错误');
  });
 });

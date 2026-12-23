@@ -61,3 +61,22 @@ func TestLocalScannerClaudeCodexRedactionAndSafety(t *testing.T) {
 		t.Fatal("path traversal id was accepted")
 	}
 }
+
+func TestCodexSkipsEnvironmentContextForTitle(t *testing.T) {
+	base := t.TempDir()
+	codexSess := filepath.Join(base, "codex", "sessions", "2026", "12")
+	if err := os.MkdirAll(codexSess, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"session_meta","timestamp":"2026-12-24T01:00:00Z","payload":{"cwd":"D:/work","model":"gpt-5"}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-12-24T01:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>D:/work</cwd>\n  <shell>powershell</shell>\n</environment_context>"}]}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-12-24T01:00:02Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<permissions instructions>Read only</permissions instructions>\n帮我排查串口超时问题"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(codexSess, "rollout-env.jsonl"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sc := NewScanner(filepath.Join(base, "claude"), filepath.Join(base, "codex"))
+	list := sc.List("codex", 10)
+	if len(list) != 1 || list[0].Title != "帮我排查串口超时问题" {
+		t.Fatalf("expected cleaned Codex title, got %+v", list)
+	}
+}

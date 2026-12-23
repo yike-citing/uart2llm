@@ -512,6 +512,7 @@ function App() {
   };
 
   const deviceTone = worstTone(linkStatus.segments.filter((s) => s.id === 'serial' || s.id === 'pairing' || s.id === 'uplink').map((s) => (s.tone === 'neutral' ? 'warn' : s.tone)));
+  const showCellularRow = Boolean(state.connected && (Boolean(deviceConfig['cellular.enabled']) || capabilities.device?.cellular?.supported === true));
   const deviceCard = {
     tone: deviceTone,
     title: state.connected ? `ESP32-S3 · ${conn.port || '已连接'}` : 'ESP32-S3 未连接',
@@ -519,9 +520,10 @@ function App() {
       ['链路', state.connected ? (kind === 'USB' ? '原生 USB' : kind) : '—'],
       ['设备 IP', isFresh && net.address ? String(net.address) : '—'],
       ['空闲 PSRAM', isFresh && psramFree !== null ? bytes(psramFree) : '—'],
-      ['4G 备份', cellStatus.label.replace(/^4G /, '')],
+      ...(showCellularRow ? ([['4G 备份', cellStatus.label.replace(/^4G /, '')]] as [string, string][]) : []),
     ] as [string, string][],
   };
+  const isAuthLockError = /需要授权|访问令牌|管理员令牌|会话已过期|bootstrap_required|authentication required|invalid_admin_token|invalid_bootstrap_ticket/i.test(error);
 
   const togglePause = () =>
     action(
@@ -564,33 +566,28 @@ function App() {
 
         <main className="u2-main">
           {!connected ? (
-            <>
-              {error && !loading && (
-                <Banner tone="bad" title="无法连接本机管理服务">
-                  {error}
-                </Banner>
-              )}
-              <ServiceGate
-                loading={loading}
-                token={adminToken}
-                unlocking={unlocking}
-                onToken={setAdminToken}
-                onRetry={() => setAttempt((a) => a + 1)}
-                onUnlock={async () => {
-                  setUnlocking(true);
-                  try {
-                    await loginWithToken(adminToken);
-                    setAdminToken('');
-                    setError('');
-                    setAttempt((a) => a + 1);
-                  } catch (caught) {
-                    setError(explainError(caught));
-                  } finally {
-                    setUnlocking(false);
-                  }
-                }}
-              />
-            </>
+            <ServiceGate
+              loading={loading}
+              isAuthError={isAuthLockError || !error}
+              error={error}
+              token={adminToken}
+              unlocking={unlocking}
+              onToken={setAdminToken}
+              onRetry={() => setAttempt((a) => a + 1)}
+              onUnlock={async () => {
+                setUnlocking(true);
+                try {
+                  await loginWithToken(adminToken);
+                  setAdminToken('');
+                  setError('');
+                  setAttempt((a) => a + 1);
+                } catch (caught) {
+                  setError(explainError(caught));
+                } finally {
+                  setUnlocking(false);
+                }
+              }}
+            />
           ) : (
             <>
               <div className="u2-banners">

@@ -449,6 +449,7 @@ func serve(c *config.Store, s credentials.Store) (returnErr error) {
 	_ = g.ConfigureStatistics(filepath.Join(config.DefaultDir(), "statistics.json"))
 	defer g.CloseStatistics()
 	a := admin.New(c, s, d, g, at)
+	a.Version = version
 	var ticketRaw [32]byte
 	if _, err := rand.Read(ticketRaw[:]); err != nil {
 		return err

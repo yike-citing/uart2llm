@@ -23,9 +23,12 @@ const (
 )
 
 var (
-	secretKeyRE    = regexp.MustCompile(`sk-[A-Za-z0-9._-]{8,}`)
-	vendorSecretRE = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})`)
-	bearerRE       = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	secretKeyRE      = regexp.MustCompile(`sk-[A-Za-z0-9._-]{8,}`)
+	vendorSecretRE   = regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,})`)
+	bearerRE         = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	xmlInjectedBlock = regexp.MustCompile(`(?is)<\s*(environment_context|permissions[^>\s]*|user_instructions|collaboration_mode|system-reminder|INSTRUCTIONS)[^>]*>.*?</\s*(environment_context|permissions[^>\s]*|user_instructions|collaboration_mode|system-reminder|INSTRUCTIONS)[^>]*>`)
+	agentsHeaderRE   = regexp.MustCompile(`(?im)^#\s*AGENTS\.md instructions[^\n]*\n?`)
+	pureXMLTagLineRE = regexp.MustCompile(`^\s*</?[A-Za-z0-9_.:-]+(?:\s+[^>]*)?/?>\s*$`)
 )
 
 type LocalSummary struct {
@@ -274,7 +277,9 @@ func parseClaudeLine(line []byte, sum *LocalSummary, msgs *[]LocalMessage, inclu
 	}
 	sum.MessageCount++
 	if m.Role == "user" && sum.Title == "" {
-		sum.Title = redactText(firstLine(text), 96)
+		if title := cleanUserPromptTitle(text); title != "" {
+			sum.Title = redactText(title, 96)
+		}
 	}
 	if include && len(*msgs) < maxMessagesOutput {
 		ts, _ := time.Parse(time.RFC3339, row.Timestamp)
@@ -332,7 +337,9 @@ func parseCodexLine(line []byte, sum *LocalSummary, msgs *[]LocalMessage, includ
 		}
 		sum.MessageCount++
 		if item.Role == "user" && sum.Title == "" {
-			sum.Title = redactText(firstLine(text), 96)
+			if title := cleanUserPromptTitle(text); title != "" {
+				sum.Title = redactText(title, 96)
+			}
 		}
 		if include && len(*msgs) < maxMessagesOutput {
 			ts, _ := time.Parse(time.RFC3339, row.Timestamp)
@@ -377,6 +384,19 @@ func extractMessageContent(raw json.RawMessage) string {
 			}
 			return strings.Join(parts, "\n")
 		}
+	}
+	return ""
+}
+
+func cleanUserPromptTitle(text string) string {
+	cleaned := xmlInjectedBlock.ReplaceAllString(text, "\n")
+	cleaned = agentsHeaderRE.ReplaceAllString(cleaned, "\n")
+	for _, line := range strings.Split(cleaned, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || pureXMLTagLineRE.MatchString(trimmed) {
+			continue
+		}
+		return trimmed
 	}
 	return ""
 }

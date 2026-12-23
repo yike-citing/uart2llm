@@ -1,5 +1,4 @@
-#Requires -Version 7.0
-param([string]$Version = '0.6.0')
+param([string]$Version = '0.6.1')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$') { throw 'Invalid version' }
 $root = Split-Path $PSScriptRoot -Parent
@@ -13,11 +12,17 @@ try {
   New-Item -ItemType Directory -Force dist/release | Out-Null
   go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$Version" -o dist/release/uart2llm-agent-windows-x64.exe ./cmd/uart2llm
   if ($LASTEXITCODE -ne 0) { throw 'Agent build failed' }
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   $notices = Get-ChildItem internal/notices -Filter '*.txt' | Sort-Object Name | ForEach-Object {
     "--- $($_.Name) ---`n" + (Get-Content $_.FullName -Raw)
   }
-  $notices -join "`n" | Set-Content dist/release/LICENSES.txt -Encoding utf8NoBOM
-  Copy-Item docs/RELEASE.md dist/release/README.md
+  [System.IO.File]::WriteAllText((Join-Path $root 'dist/release/LICENSES.txt'), ($notices -join "`n"), $utf8NoBom)
+  Copy-Item docs/RELEASE.md dist/release/README.md -Force
+  $hashLines = foreach ($f in @('uart2llm-agent-windows-x64.exe', 'LICENSES.txt', 'README.md')) {
+    $h = (Get-FileHash (Join-Path $root "dist/release/$f") -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$h  $f"
+  }
+  [System.IO.File]::WriteAllText((Join-Path $root 'dist/release/SHA256SUMS'), (($hashLines -join "`n") + "`n"), $utf8NoBom)
 } finally {
   foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
   Pop-Location

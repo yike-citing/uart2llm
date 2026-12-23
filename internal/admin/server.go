@@ -63,6 +63,7 @@ type Server struct {
 	LocalSessions *sessions.Scanner
 	Token           string
 	BootstrapTicket string
+	Version         string
 	Shutdown        func()
 	mu          sync.RWMutex
 	snapshot    map[string]any
@@ -1453,7 +1454,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if !okTicket && !okToken {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":{"code":"bootstrap_required","message":"bootstrap_required: open console from system tray or provide admin token"}}`))
+				if strings.TrimSpace(in.Token) != "" {
+					_, _ = w.Write([]byte(`{"error":{"code":"bootstrap_required","message":"invalid_admin_token: admin token rejected"}}`))
+				} else {
+					_, _ = w.Write([]byte(`{"error":{"code":"bootstrap_required","message":"bootstrap_required: open console from system tray or provide admin token"}}`))
+				}
 				return
 			}
 		}
@@ -1737,7 +1742,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"method": "GET", "path": "/anthropic/v1/files"}, {"method": "POST", "path": "/anthropic/v1/files"}, {"method": "GET", "path": "/anthropic/v1/files/{id}"}, {"method": "DELETE", "path": "/anthropic/v1/files/{id}"}, {"method": "GET", "path": "/anthropic/v1/files/{id}/content"},
 			{"method": "POST", "path": "/v1/messages"}, {"method": "POST", "path": "/v1/messages/count_tokens"},
 		}
-		result = map[string]any{"host": map[string]any{"platform": "windows-x64", "max_concurrent": h.MaxConcurrent, "device_channels": 8, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4, 5, 6, 7, 8}, "telemetry": 9, "logs": 10, "ota": 11}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
+		hostVersion := strings.TrimSpace(s.Version)
+		if hostVersion == "" {
+			hostVersion = "0.6.1"
+		}
+		result = map[string]any{"host": map[string]any{"version": hostVersion, "platform": "windows-x64", "max_concurrent": h.MaxConcurrent, "device_channels": 8, "ota_max_bytes": 4 * 1024 * 1024, "logical_channels": map[string]any{"management": 0, "tcp": []int{1, 2, 3, 4, 5, 6, 7, 8}, "telemetry": 9, "logs": 10, "ota": 11}, "transports": []string{"uart", "usb_serial_jtag_validation"}, "api_families": []string{"chat/completions", "fine_tuning/jobs", "files", "models", "responses", "anthropic/messages"}, "protocols": map[string]any{
 			"chat":      map[string]any{"enabled": true, "implemented_routes": []string{"/v1/chat/completions", "/v1/fine_tuning/jobs", "/v1/files", "/v1/models"}, "upstream_support_verified": discovery.Chat.Verified},
 			"responses": map[string]any{"enabled": h.OpenAIUnified || h.ResponsesEnabled, "implemented_routes": []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/responses/{id}", "/v1/responses/{id}/cancel", "/v1/responses/{id}/input_items"}, "implemented_operations": responsesOperations, "upstream_support_verified": discovery.Responses.Verified},
 			"anthropic": map[string]any{"enabled": h.AnthropicEnabled, "implemented_routes": []string{"/anthropic/v1/messages", "/anthropic/v1/messages/count_tokens", "/anthropic/v1/models", "/anthropic/v1/models/{id}", "/anthropic/v1/files", "/anthropic/v1/files/{id}", "/anthropic/v1/files/{id}/content", "/v1/messages", "/v1/messages/count_tokens"}, "implemented_operations": anthropicOperations, "upstream_support_verified": false},
@@ -1933,14 +1942,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			result = s.Device.Status()
 			if result.(map[string]any)["connected"] == true {
+				s.Log("info", fmt.Sprintf("serial connected: %s (%d baud)", in.Port, in.Baud))
 				bp, _ := json.Marshal(in.Port)
 				bb, _ := json.Marshal(in.Baud)
 				bf, _ := json.Marshal(in.FlowControl)
 				_, e = s.Config.Update(map[string]json.RawMessage{"serial_port": bp, "baud": bb, "flow_control": bf})
 				s.Reconnect.Store(true)
+			} else {
+				s.Log("error", fmt.Sprintf("serial connect %s (%d baud) failed: %v", in.Port, in.Baud, result.(map[string]any)["last_error"]))
 			}
-		} else if prevReconnect && s.Config.Get().SerialPort != "" {
-			s.Reconnect.Store(true)
+		} else {
+			s.Log("error", fmt.Sprintf("serial connect %s (%d baud) failed: %v", in.Port, in.Baud, e))
+			if prevReconnect && s.Config.Get().SerialPort != "" {
+				s.Reconnect.Store(true)
+			}
 		}
 	case "POST /disconnect":
 		s.Reconnect.Store(false)

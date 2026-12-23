@@ -54,7 +54,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
     const sorted = sortPortsRecommended(res as Obj[]);
     setPorts(sorted);
     const rec = sorted.find((p) => p.recommended) || sorted[0];
-    if (rec?.name) setFlashPort((prev) => prev || String(rec.name));
+    if (rec?.name) setFlashPort((prev) => (prev && sorted.some((p) => String(p.name) === prev) ? prev : String(rec.name)));
   };
 
   const loadLogs = async (reset = false) => {
@@ -348,7 +348,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
       <Card
         variant="flush"
         title="运行日志"
-        sub="主机与开发板最近的运行日志（不含对话内容或密钥）。"
+        sub="主机与开发板最近的运行日志（不含对话内容或密钥）。完整历史也可在「用量与日志 → 运行日志」查看。"
         actions={
           <div className="row wrap">
             <Segmented

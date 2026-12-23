@@ -10,6 +10,43 @@ const clientMeta: Record<string, { title: string; blurb: string; pathHint: strin
   opencode: { title: 'OpenCode', blurb: '同步 opencode.json 中的 provider.uart2llm 与主/快模型', pathHint: '~/.config/opencode/opencode.json' },
 };
 
+export function localizeClientWarning(w: string): string {
+  const s = w.trim();
+  if (/^Codex 0\.159\.0 matches/i.test(s)) return 'Codex 0.159.0 与已验证的配置模板一致，重启后请确认实际运行正常。';
+  if (/^Codex CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 Codex CLI，将直接写入用户级 config.toml 与模型目录。';
+  if (/^Codex .+ has not been separately verified/i.test(s)) return '当前 Codex 版本未经单独模板验证，如遇行为差异请查看配置预览。';
+  if (/^Claude Code 2\.1\.243 matches/i.test(s)) return 'Claude Code 2.1.243 与已验证的模型列表模板一致，重启后请确认实际效果。';
+  if (/^Claude Code CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 Claude Code CLI，将直接写入用户级 settings.json。';
+  if (/^Claude Code .+ has not been separately verified/i.test(s)) return '当前 Claude Code 版本未经单独模板验证，必要时请检查 settings.json。';
+  if (/^OpenCode CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 OpenCode CLI，将直接写入用户级 opencode.json。';
+  if (/^OpenCode .+ configured/i.test(s)) return '已按本地 uart2llm 服务商方式配置 OpenCode。';
+  if (/Codex profiles, per-profile config files/i.test(s)) return '项目级配置、profile 或命令行参数可能会覆盖用户级设置，重启客户端后请确认实际生效配置。';
+  if (/The dedicated provider uses a local binding token/i.test(s)) return '专用 uart2llm 服务商使用本机绑定令牌；其他服务商与官方登录不受影响。';
+  if (/Claude project, local, managed/i.test(s)) return '项目级、本地级或命令行设置可能覆盖用户级模型与环境变量，应用后请核对生效配置。';
+  if (/Claude model aliases/i.test(s)) return 'Claude 的默认/快速模型别名已指向所选模型，跨服务商时请留意模型能力差异。';
+  if (/Inherited environment variables/i.test(s)) return '已存在的系统环境变量、apiKeyHelper 或自定义认证头可能会影响鉴权，重启后请确认登录状态。';
+  if (/ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY/i.test(s)) return '为保持身份一致，已同时写入本机绑定令牌到 ANTHROPIC_AUTH_TOKEN 与 ANTHROPIC_API_KEY；官方登录与其他设置保持不变。';
+  if (/Selected model routes through Anthropic-to-OpenAI/i.test(s)) return '当前模型会通过本机代理自动进行 Anthropic → OpenAI 协议桥接。';
+  if (/OpenCode workspace-level/i.test(s)) return '工作区级 opencode.json 或环境变量可能会覆盖用户级配置。';
+  if (/Restart the client and its background/i.test(s)) return '修改完成后请重启对应客户端（及其后台服务）以加载新配置；多文件将逐个写入并自动备份原文件。';
+  return s;
+}
+
+function localizeDiffValue(v: string | undefined): string {
+  if (!v) return '—';
+  if (v === '[absent]') return '无（新增）';
+  if (v === '[redacted]') return '已脱敏隐藏';
+  if (v === '[value omitted: large field]') return '已省略长字段';
+  if (v === '[native model catalog]') return '自动生成模型目录';
+  return v;
+}
+
+function localizeFileAction(action: string): string {
+  if (action === 'create') return '新建文件';
+  if (action === 'update') return '更新文件';
+  return action;
+}
+
 export type ClientSelection = { model: string; fast: string; wire: string };
 
 /** Describes what "应用" would change compared with the currently bound configuration. */
@@ -140,8 +177,22 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
     return null;
   };
 
-  const applySwitch = (c: Client) =>
-    withClientLock(c, `正在写入 ${titleOf(c)} 配置`, async () => {
+  const applySwitch = async (c: Client) => {
+    const devNet = object(u.state.device?.network);
+    const deviceReady = Boolean(u.state.connected && u.state.paired && u.isFresh && devNet.connected);
+    if (!deviceReady || !c.available) {
+      const reasons: string[] = [];
+      if (!deviceReady) reasons.push('当前开发板尚未连接或未连上外网，此时接管会导致该工具暂时无法调用大模型（可随时点击「恢复原配置」还原）。');
+      if (!c.available) reasons.push(`未在系统 PATH 中检测到 ${titleOf(c)} 命令，仍可提前写入本地配置文件。`);
+      const ok = await confirm({
+        title: `确认现在接管 ${titleOf(c)}？`,
+        message: reasons.join('\n'),
+        confirmText: '仍要接管',
+        cancelText: '暂不接管',
+      });
+      if (!ok) return;
+    }
+    await withClientLock(c, `正在写入 ${titleOf(c)} 配置`, async () => {
       const res = await withDeadline((s) => request(`/clients/${c.id}/switch`, 'POST', bodyFor(c), s));
       const binding = extractBinding(res);
       const outcome = binding ? bindingResult(binding) : { ok: true, text: '客户端配置已应用。' };
@@ -149,6 +200,7 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
       setPlan(null);
       await loadAll();
     });
+  };
 
   const previewPlan = (c: Client) =>
     withClientLock(c, `正在生成 ${titleOf(c)} 改动预览`, async () => {
@@ -347,7 +399,15 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                 )}
 
                 {c.message && (stateError || stateDrifted) ? <Banner tone={stateError ? 'bad' : 'warn'}>{c.message}</Banner> : null}
-                {c.binding?.warnings?.length ? <Banner tone="warn">{Array.from(new Set(c.binding.warnings)).join('；')}</Banner> : null}
+                {c.binding?.warnings?.length ? (
+                  <Banner tone="warn" title="注意事项">
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {Array.from(new Set(c.binding.warnings.map(localizeClientWarning))).map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                  </Banner>
+                ) : null}
 
                 <div className="u2-card-foot u2-client-actions">
                   <button type="button" className="u2-btn ghost sm" disabled={disabled || !canRestore} onClick={() => void restoreClient(c)}>
@@ -453,9 +513,17 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
         {plan && (
           <>
             {!plan.can_apply && <Banner tone="bad">当前预览不可应用，请重新检测后再试。</Banner>}
-            {plan.warnings?.length ? <Banner tone="warn">{Array.from(new Set(plan.warnings)).join('；')}</Banner> : null}
+            {plan.warnings?.length ? (
+              <Banner tone="warn" title="配置变更注意事项">
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {Array.from(new Set(plan.warnings.map(localizeClientWarning))).map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              </Banner>
+            ) : null}
             {plan.files.map((f) => (
-              <Card key={f.path} variant="flush" title={<span className="mono text-sm break">{f.path}</span>} actions={<Badge tone="accent">{f.action}</Badge>}>
+              <Card key={f.path} variant="flush" title={<span className="mono text-sm break">{f.path}</span>} actions={<Badge tone="accent">{localizeFileAction(f.action)}</Badge>}>
                 {f.changes.length === 0 ? (
                   <p className="u2-hint" style={{ padding: '0 20px 16px' }}>
                     内容无需变更或将完整生成。
@@ -474,8 +542,8 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                         {f.changes.map((ch, idx) => (
                           <tr key={`${ch.field}-${idx}`}>
                             <td className="mono">{ch.field}</td>
-                            <td className="mono muted">{ch.before || '—'}</td>
-                            <td className="mono text-accent">{ch.after}</td>
+                            <td className="mono muted">{localizeDiffValue(ch.before)}</td>
+                            <td className="mono text-accent">{localizeDiffValue(ch.after)}</td>
                           </tr>
                         ))}
                       </tbody>

@@ -364,7 +364,9 @@ func (m *Manager) planLocked(client string, request PlanRequest) (Plan, error) {
 			f.Edits[i].Before = before
 			beforeText, afterText := previewValue(before), previewValue(f.Edits[i].After)
 			if f.Edits[i].Secret {
-				beforeText = "[redacted]"
+				if len(before) > 0 && beforeText != "[absent]" {
+					beforeText = "[redacted]"
+				}
 				afterText = "[redacted]"
 			}
 			if f.Codec == "catalog" {

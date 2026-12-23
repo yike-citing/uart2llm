@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { request, withDeadline } from './api';
-import { SeriesResult, UsagePage, UsageSummary, formatMicrosCost, formatSingleCost, outcomeLabels, usageSuccessRate } from './aggregation';
-import { Obj, Point, bytes, deviceTelemetryValue, fmt, formatTokenCount, number, object, portKindLabel, resetReason, sortPortsRecommended } from './model';
+import { SeriesResult, UsagePage, UsageSummary, clientDisplayName, formatMicrosCost, formatSingleCost, outcomeLabels, usageSuccessRate } from './aggregation';
+import { Obj, Point, bytes, deviceTelemetryValue, fmt, formatAdaptiveTokens, number, object, portKindLabel, resetReason, sortPortsRecommended } from './model';
 import { ChainSegment, LinkStatus } from './status';
 import { AreaChart, Badge, Card, ChartSeries, EmptyState, KVRow, Meter, Notify, PageHeader, Segmented, Stat, StatusDot, UIContext, V2Icon } from './v2-primitives';
 
@@ -195,27 +195,35 @@ export function V2Dashboard({
         return <p className="u2-hint">此开发板绑定过其他电脑：按一下板载 BOOT 键后，使用页面顶部的「重试配对」。</p>;
       }
       return (
-        <div className="row wrap">
-          {ports.slice(0, 3).map((p) => (
-            <button
-              type="button"
-              key={String(p.name)}
-              className={`u2-btn sm ${p.recommended ? 'primary' : ''}`}
-              disabled={u.blocked}
-              title={String(p.friendly_name || p.description || p.name)}
-              onClick={() => connectPort(String(p.name))}
-            >
-              连接 {String(p.name)}
-              <span className="u2-dash-port-kind">{portKindLabel(p)}</span>
+        <div className="stack-xs">
+          <div className="row wrap">
+            {ports.slice(0, 3).map((p) => (
+              <button
+                type="button"
+                key={String(p.name)}
+                className={`u2-btn sm ${p.recommended ? 'primary' : ''}`}
+                disabled={u.blocked}
+                title={String(p.friendly_name || p.description || p.name)}
+                onClick={() => connectPort(String(p.name))}
+              >
+                连接 {String(p.name)}
+                <span className="u2-dash-port-kind">
+                  {portKindLabel(p)}
+                  {p.recommended ? ' · 推荐' : ''}
+                </span>
+              </button>
+            ))}
+            {ports.length === 0 && <span className="u2-hint">未检测到串口，请确认数据线已插好。</span>}
+            <button type="button" className="u2-btn ghost sm" onClick={() => onNavigate('hardware')}>
+              查看全部串口
             </button>
-          ))}
-          {ports.length === 0 && <span className="u2-hint">未检测到串口，请确认数据线已插好。</span>}
-          <button type="button" className="u2-btn ghost sm" onClick={() => onNavigate('hardware')}>
-            查看全部串口
-          </button>
-          <button type="button" className="u2-btn ghost sm" onClick={() => onNavigate('hardware-firmware')}>
-            空板刷机
-          </button>
+            <button type="button" className="u2-btn ghost sm" onClick={() => onNavigate('hardware-firmware')}>
+              空板刷机
+            </button>
+          </div>
+          {ports.some((p) => p.kind === 'esp32_native_usb') && ports.some((p) => p.kind === 'usb_uart_bridge') && (
+            <span className="u2-hint">双口开发板请优先插板面印有「USB」字样的接口（免驱、高速直连）；UART/COM 口在离线电脑上可能需预装驱动。</span>
+          )}
         </div>
       );
     }
@@ -273,9 +281,6 @@ export function V2Dashboard({
                 { id: '30d', label: '30 天' },
               ]}
             />
-            <button type="button" className="u2-btn icon-only" aria-label="刷新概览" title="刷新" disabled={loading} onClick={() => void loadUsage()}>
-              <V2Icon name="refresh" size={16} />
-            </button>
           </>
         }
       />
@@ -344,11 +349,11 @@ export function V2Dashboard({
         <Stat
           label="Token 用量"
           icon="token"
-          value={formatTokenCount(tokens?.total ?? 0)}
+          value={formatAdaptiveTokens(tokens?.total ?? 0)}
           sub={
             <>
               <span>
-                入 {formatTokenCount(tokens?.input ?? 0)} · 出 {formatTokenCount(tokens?.output ?? 0)}
+                入 {formatAdaptiveTokens(tokens?.input ?? 0)} · 出 {formatAdaptiveTokens(tokens?.output ?? 0)}
               </span>
               <span>缓存 {cacheRatio}</span>
             </>
@@ -395,7 +400,7 @@ export function V2Dashboard({
           }
         >
           {chartMode === 'tokens' ? (
-            <AreaChart series={tokenSeries} labels={tokenLabels} emptyText="当前时间范围内还没有请求记录。" height={220} />
+            <AreaChart series={tokenSeries} labels={tokenLabels} legendMode="sum" formatValue={formatAdaptiveTokens} emptyText="当前时间范围内还没有请求记录。" height={220} />
           ) : (
             <AreaChart series={serialSeries(hwPoints)} labels={hwLabels} emptyText="连接并配对开发板后每秒采样。" height={220} />
           )}
@@ -411,8 +416,8 @@ export function V2Dashboard({
             <Meter label="CPU 负载" value={fresh(cpuPct !== null ? `${fmt(cpuPct, 0)}%` : '—')} percent={u.isFresh ? cpuPct : null} />
             <Meter
               label="并发槽位"
-              value={`${u.active} / ${maxConcurrent}`}
-              percent={(u.active / maxConcurrent) * 100}
+              value={u.state.connected ? `${u.active} / ${maxConcurrent}` : '—'}
+              percent={u.state.connected ? (u.active / maxConcurrent) * 100 : null}
             />
           </div>
           <div className="u2-kv-list">
@@ -470,20 +475,22 @@ export function V2Dashboard({
               <tbody>
                 {recentItems.map((r) => (
                   <tr key={r.id}>
-                    <td className="mono nowrap">{new Date(r.finished_at || r.started_at).toLocaleTimeString('zh-CN')}</td>
+                    <td className="mono nowrap">
+                      {new Date(r.finished_at || r.started_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
+                    </td>
                     <td>
                       <div className="row-sm">
                         <span className="mono strong">{r.public_model || r.source_model || '—'}</span>
                         {r.bridged && <Badge tone="accent">桥接</Badge>}
                       </div>
                       <div className="sub">
-                        {r.client_id || 'api'} · {r.provider_name || r.provider_id || '默认'}
+                        {clientDisplayName(r.client_id)} · {r.provider_name || r.provider_id || '默认'}
                       </div>
                     </td>
                     <td>
                       <Badge tone={outcomeTone(r.outcome)}>
                         {outcomeLabels[r.outcome] || r.outcome}
-                        {r.http_status ? ` ${r.http_status}` : ''}
+                        {r.outcome !== 'cancelled' && r.http_status ? ` ${r.http_status}` : ''}
                       </Badge>
                     </td>
                     <td className="num mono">
@@ -491,7 +498,7 @@ export function V2Dashboard({
                       <div className="sub">{r.tps != null ? `${r.tps.toFixed(1)} tok/s` : '—'}</div>
                     </td>
                     <td className="num mono">
-                      <div>{r.tokens ? formatTokenCount(r.tokens.total) : '—'}</div>
+                      <div>{r.tokens ? formatAdaptiveTokens(r.tokens.total) : '—'}</div>
                       <div className="sub">{formatSingleCost(r.cost_micros, r.currency)}</div>
                     </td>
                   </tr>

@@ -250,3 +250,38 @@ func TestWiFiProfileGuardsAndPlaygroundLegacyBridge(t *testing.T) {
 	}
 	_ = gateway.ProtocolChat
 }
+
+func TestP0P1AdminSessionVersionConnectLogAndWebChatClientID(t *testing.T) {
+	s := testAdmin(t)
+	s.BootstrapTicket = "valid-ticket"
+	s.Token = "admin-secret"
+	s.Version = "0.6.1"
+
+	// 1. POST /session distinguishes invalid_admin_token from empty bootstrap_required.
+	wEmpty := callAdmin(s, "POST", "/session", `{}`, "", "http://localhost:8766")
+	if wEmpty.Code != http.StatusUnauthorized || !strings.Contains(wEmpty.Body.String(), `"bootstrap_required"`) {
+		t.Fatalf("expected bootstrap_required, got %d %s", wEmpty.Code, wEmpty.Body.String())
+	}
+	wBadTok := callAdmin(s, "POST", "/session", `{"token":"wrong"}`, "", "http://localhost:8766")
+	if wBadTok.Code != http.StatusUnauthorized || !strings.Contains(wBadTok.Body.String(), "invalid_admin_token") {
+		t.Fatalf("expected invalid_admin_token, got %d %s", wBadTok.Code, wBadTok.Body.String())
+	}
+
+	// 2. GET /capabilities exposes host.version.
+	wCap := callAdmin(s, "GET", "/capabilities", "", "admin-secret", "http://localhost:8766")
+	if wCap.Code != http.StatusOK || !strings.Contains(wCap.Body.String(), `"version":"0.6.1"`) {
+		t.Fatalf("expected host.version=0.6.1, got %d %s", wCap.Code, wCap.Body.String())
+	}
+
+	// 3. Failed POST /connect writes an error log entry.
+	dev := &busyAwareFakeDevice{connected: false, paired: false, connectFail: true}
+	s.Device = dev
+	wConn := callAdmin(s, "POST", "/connect", `{"port":"COM22","baud":115200}`, "admin-secret", "http://localhost:8766")
+	if wConn.Code == http.StatusOK {
+		t.Fatalf("expected connect failure, got %d %s", wConn.Code, wConn.Body.String())
+	}
+	wLogs := callAdmin(s, "GET", "/logs?after=0", "", "admin-secret", "http://localhost:8766")
+	if !strings.Contains(wLogs.Body.String(), "serial connect COM22") {
+		t.Fatalf("expected failed connect attempt in /logs, got %s", wLogs.Body.String())
+	}
+}
