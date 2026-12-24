@@ -77,6 +77,8 @@ type Server struct {
 	ActualAPI   string
 	configTimer *time.Timer
 	configEpoch uint64
+	manualConnectPort string
+	manualConnectErr  string
 	history            []map[string]any
 	observed           map[string]string
 	eventID            uint64
@@ -563,8 +565,44 @@ func (s *Server) legacyWiFiProfiles(ctx context.Context) (map[string]any, error)
 	return out, nil
 }
 
+func (s *Server) setManualConnectFailure(port, errMsg string) {
+	s.mu.Lock()
+	s.manualConnectPort = strings.TrimSpace(port)
+	s.manualConnectErr = errMsg
+	s.mu.Unlock()
+}
+
+func (s *Server) clearManualConnectFailure() {
+	s.mu.Lock()
+	s.manualConnectPort = ""
+	s.manualConnectErr = ""
+	s.mu.Unlock()
+}
+
+func (s *Server) effectiveDeviceStatus() map[string]any {
+	raw := s.Device.Status()
+	out := make(map[string]any, len(raw)+2)
+	for k, v := range raw {
+		out[k] = v
+	}
+	if out["connected"] == true {
+		s.clearManualConnectFailure()
+		return out
+	}
+	s.mu.RLock()
+	mp, me := s.manualConnectPort, s.manualConnectErr
+	s.mu.RUnlock()
+	if mp != "" {
+		out["port"] = mp
+		if me != "" {
+			out["last_error"] = me
+		}
+	}
+	return out
+}
+
 func (s *Server) refresh(ctx context.Context) {
-	status := s.Device.Status()
+	status := s.effectiveDeviceStatus()
 	receivedAt := time.Now().UTC()
 	var previousDevice map[string]any
 	s.mu.RLock()
@@ -962,14 +1000,14 @@ func (s *Server) liveSnapshot() map[string]any {
 		}
 	} else if _, hasConn := out["connection"]; !hasConn {
 		if s.Device != nil {
-			st := s.Device.Status()
+			st := s.effectiveDeviceStatus()
 			out["connection"] = st
 			out["link"] = st
 		}
 	}
 	if _, ok := out["connected"]; !ok {
 		if s.Device != nil {
-			st := s.Device.Status()
+			st := s.effectiveDeviceStatus()
 			out["connected"] = st["connected"]
 			out["paired"] = st["paired"]
 		} else {
@@ -1338,6 +1376,7 @@ func (s *Server) flashBlank(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if connected {
+				s.clearManualConnectFailure()
 				portRaw, _ := json.Marshal(portName)
 				baudRaw, _ := json.Marshal(115200)
 				flowRaw, _ := json.Marshal(false)
@@ -1527,7 +1566,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = json.RawMessage(openAPIDocument)
 	case "GET /state":
 		result = s.liveSnapshot()
-		result.(map[string]any)["connection"] = s.Device.Status()
+		result.(map[string]any)["connection"] = s.effectiveDeviceStatus()
 	case "GET /metrics":
 		stats := s.Gateway.Statistics()
 		if r.URL.Query().Get("period") == "" && r.URL.Query().Get("bucket") == "" {
@@ -1942,23 +1981,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			result = s.Device.Status()
 			if result.(map[string]any)["connected"] == true {
-				s.Log("info", fmt.Sprintf("serial connected: %s (%d baud)", in.Port, in.Baud))
+				s.clearManualConnectFailure()
+				s.Log("info", fmt.Sprintf("serial connected: %s", in.Port))
 				bp, _ := json.Marshal(in.Port)
 				bb, _ := json.Marshal(in.Baud)
 				bf, _ := json.Marshal(in.FlowControl)
 				_, e = s.Config.Update(map[string]json.RawMessage{"serial_port": bp, "baud": bb, "flow_control": bf})
 				s.Reconnect.Store(true)
 			} else {
-				s.Log("error", fmt.Sprintf("serial connect %s (%d baud) failed: %v", in.Port, in.Baud, result.(map[string]any)["last_error"]))
+				errMsg := fmt.Sprintf("%v", result.(map[string]any)["last_error"])
+				s.setManualConnectFailure(in.Port, errMsg)
+				s.Log("error", fmt.Sprintf("serial connect %s failed: %s", in.Port, errMsg))
 			}
 		} else {
-			s.Log("error", fmt.Sprintf("serial connect %s (%d baud) failed: %v", in.Port, in.Baud, e))
+			s.setManualConnectFailure(in.Port, e.Error())
+			s.Log("error", fmt.Sprintf("serial connect %s failed: %v", in.Port, e))
 			if prevReconnect && s.Config.Get().SerialPort != "" {
 				s.Reconnect.Store(true)
 			}
 		}
 	case "POST /disconnect":
 		s.Reconnect.Store(false)
+		s.clearManualConnectFailure()
 		s.Device.Disconnect()
 		s.endConfigMaintenance()
 		result = map[string]bool{"connected": false}

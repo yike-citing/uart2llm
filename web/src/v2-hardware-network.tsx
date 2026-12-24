@@ -303,7 +303,15 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
         }
       >
         {!u.state.paired ? (
-          <EmptyState compact text="开发板连接并完成配对后，这里会显示网络状态。" />
+          <EmptyState
+            compact
+            text="开发板连接并完成配对后，这里会显示网络状态。"
+            action={
+              <button type="button" className="u2-btn sm primary" onClick={() => onGoTab('link')}>
+                前往「连接」页面
+              </button>
+            }
+          />
         ) : (
           <>
             <div className="u2-net-hero">
@@ -420,7 +428,7 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
 
       <Card
         title="添加网络"
-        sub="连接后直接写入开发板，无需倒计时确认。"
+        sub="连接后立即生效并保存到开发板，下次开机自动连接。"
         icon="plus"
         actions={
           <button type="button" className="u2-btn sm" disabled={locked || u.active > 0 || scanning} title={u.active > 0 ? '请等待进行中的请求结束后再扫描' : ''} onClick={() => void scan()}>
@@ -449,13 +457,13 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
             </div>
           ))}
 
-        <form className="stack" onSubmit={(e) => void saveWiFi(e)}>
+        <form className="stack" style={locked ? { opacity: 0.55 } : undefined} onSubmit={(e) => void saveWiFi(e)}>
           <div className="u2-form-grid">
             <FormField label="网络名称 (SSID)" htmlFor="wifi-ssid">
               <input
                 id="wifi-ssid"
                 className="u2-input"
-                placeholder="输入名称，或点击上方扫描结果"
+                placeholder={locked ? '请先连接开发板后再扫描或输入 Wi-Fi 名称' : '输入名称，或点击上方扫描结果'}
                 disabled={locked}
                 value={ssid}
                 onChange={(e) => {
@@ -492,7 +500,14 @@ export function HardwareNetwork({ ui: u, notify, onGoTab }: { ui: UIContext; not
           </div>
         </form>
 
-        <details className="u2-advanced">
+        <details
+          className="u2-advanced"
+          open={locked ? false : undefined}
+          style={locked ? { opacity: 0.52, pointerEvents: 'none' } : undefined}
+          onToggle={(e) => {
+            if (locked) e.currentTarget.open = false;
+          }}
+        >
           <summary>高级 IPv4 设置（主机名 / DHCP / 静态地址）</summary>
           <div className="stack">
             <div className="u2-form-grid">

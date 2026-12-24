@@ -18,6 +18,8 @@ import {
   UsageSummary,
   clientDisplayName,
   errorCodeDisplay,
+  fillSeriesBuckets,
+  formatLatencyMs,
   formatMicrosCost,
   formatSingleCost,
   operationError,
@@ -25,6 +27,7 @@ import {
   usageSuccessRate,
 } from './aggregation';
 import { Obj, bytes, fmt, formatAdaptiveTokens, object } from './model';
+import { MarkdownView } from './markdown';
 import {
   AreaChart,
   Badge,
@@ -93,7 +96,23 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
   const [loading, setLoading] = useState(false);
 
   // Ledger
-  const [range, setRange] = useState<RangeKey>('24h');
+  const [range, setRangeState] = useState<RangeKey>(() => {
+    try {
+      const saved = localStorage.getItem('u2_range');
+      if (saved === 'today' || saved === '24h' || saved === '7d' || saved === '30d') return saved;
+    } catch {
+      /* ignore */
+    }
+    return '24h';
+  });
+  const setRange = (next: RangeKey) => {
+    setRangeState(next);
+    try {
+      localStorage.setItem('u2_range', next);
+    } catch {
+      /* ignore */
+    }
+  };
   const [providerFilter, setProviderFilter] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [clientFilter, setClientFilter] = useState('');
@@ -127,6 +146,8 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
   const [runLogs, setRunLogs] = useState<Obj>({});
   const [logSource, setLogSource] = useState<'all' | 'host' | 'device'>('all');
   const [logLevel, setLogLevel] = useState('');
+  const [autoLogs, setAutoLogs] = useState(false);
+  const [providerNames, setProviderNames] = useState<Record<string, string>>({});
 
   // Inspector
   const [inspStatus, setInspStatus] = useState<InspectorStatus>({ enabled: false, count: 0, capacity: 100 });
@@ -273,6 +294,34 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
     };
   }, [tab, selectedSessionId]);
 
+  useEffect(() => {
+    let alive = true;
+    void request('/providers')
+      .then((res) => {
+        if (!alive) return;
+        const list = Array.isArray(object(res).providers) ? (object(res).providers as Obj[]) : [];
+        const map: Record<string, string> = {};
+        for (const p of list) {
+          const id = String(p.id || '').trim();
+          const name = String(p.display_name || id).trim();
+          if (id) map[id] = name;
+        }
+        setProviderNames(map);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'logs' || !autoLogs) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void loadRunLogs();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [tab, autoLogs, loadRunLogs]);
+
   // Inspector auto-refresh while capture is on and the page is visible.
   const inspectorRef = useRef(loadInspector);
   inspectorRef.current = loadInspector;
@@ -383,7 +432,8 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
     </select>
   );
 
-  const buckets = series?.buckets || [];
+  const bounds = queryBounds(range);
+  const buckets = fillSeriesBuckets(series?.buckets || [], bounds.start, bounds.end, bounds.bucket);
   const serLabels = buckets.map((b) =>
     new Date(b.start).toLocaleString(
       'zh-CN',
@@ -441,7 +491,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               ]}
             />
             <div className="row wrap">
-              {filterSelect('全部服务商', providerFilter, setProviderFilter, facets.providers)}
+              {filterSelect('全部服务商', providerFilter, setProviderFilter, facets.providers, (id) => providerNames[id] || id)}
               {filterSelect('全部模型', modelFilter, setModelFilter, facets.models)}
               {filterSelect('全部客户端', clientFilter, setClientFilter, facets.clients, (c) => clientDisplayName(c))}
               {filterSelect('全部状态', outcomeFilter, setOutcomeFilter, facets.outcomes, (o) => outcomeLabels[o] || o)}
@@ -466,11 +516,25 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               sub={summary ? <span>入 {formatAdaptiveTokens(summary.tokens.input)} · 缓存 {formatAdaptiveTokens(summary.tokens.cache_read)} · 出 {formatAdaptiveTokens(summary.tokens.output)}</span> : undefined}
             />
             <Stat label="估算费用" icon="coin" value={summary ? formatMicrosCost(summary.cost_by_currency) : '—'} sub={<span>按单价规则自动结算</span>} />
-            <Stat label="本地记录" icon="server" value={summary ? fmt(summary.status.retained) : '—'} unit={summary ? '条' : undefined} sub={summary?.status.truncated ? <span className="text-warn">较早的记录已截断</span> : <span>保存在本机</span>} />
+            <Stat label="历史总记录" icon="server" value={summary ? fmt(summary.status.retained) : '—'} unit={summary ? '条' : undefined} sub={summary?.status.truncated ? <span className="text-warn">较早的记录已截断</span> : <span>保存在本机</span>} />
           </section>
 
           <Card title="Token 趋势">
-            <AreaChart series={serLines} labels={serLabels} legendMode="sum" formatValue={formatAdaptiveTokens} emptyText="当前筛选条件下没有数据。" height={200} />
+            <AreaChart
+              series={serLines}
+              labels={serLabels}
+              legendMode="sum"
+              formatValue={formatAdaptiveTokens}
+              emptyText="当前筛选条件下没有数据。"
+              emptyAction={
+                range !== '30d' && summary && summary.total === 0 && (summary.status?.retained ?? 0) > 0 && !filtersActive ? (
+                  <button type="button" className="u2-btn sm tonal" onClick={() => setRange('30d')}>
+                    查看近 30 天历史记录 →
+                  </button>
+                ) : undefined
+              }
+              height={200}
+            />
           </Card>
 
           <Card
@@ -491,7 +555,17 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
           >
             {items.length === 0 ? (
               <div className="u2-obs-pad">
-                <EmptyState compact text={filtersActive ? '没有符合筛选条件的记录。' : '这个时间范围内还没有请求记录。'} />
+                <EmptyState
+                  compact
+                  text={filtersActive ? '没有符合筛选条件的记录。' : '这个时间范围内还没有请求记录。'}
+                  action={
+                    range !== '30d' && (summary?.status?.retained ?? 0) > 0 && !filtersActive ? (
+                      <button type="button" className="u2-btn sm tonal" onClick={() => setRange('30d')}>
+                        切到 30 天
+                      </button>
+                    ) : undefined
+                  }
+                />
               </div>
             ) : (
               <div className="u2-table-wrap u2-obs-table">
@@ -521,7 +595,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                           }
                         }}
                       >
-                        <td className="mono nowrap">{new Date(r.finished_at || r.started_at).toLocaleString('zh-CN')}</td>
+                        <td className="mono nowrap">
+                          {new Date(r.finished_at || r.started_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}
+                        </td>
                         <td>
                           <div className="row-sm">
                             <span className="mono strong">{r.public_model || r.source_model || '—'}</span>
@@ -538,19 +614,19 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                             {outcomeLabels[r.outcome] || r.outcome}
                             {r.outcome !== 'cancelled' && r.http_status ? ` ${r.http_status}` : ''}
                           </Badge>
-                          {r.error_code && <div className="u2-err-text">{errorCodeDisplay(r.error_code)}</div>}
+                          {r.error_code && <div className="u2-err-text">{errorCodeDisplay(r.error_code, r.http_status)}</div>}
                         </td>
-                        <td className="num mono">
-                          <div>{Math.round(r.duration_ms)} ms</div>
-                          <div className="sub">
-                            {r.ttft_ms != null ? `${Math.round(r.ttft_ms)} ms` : '—'} · {r.tps != null ? `${r.tps.toFixed(1)}/s` : '—'}
+                        <td className="num mono nowrap">
+                          <div>{formatLatencyMs(r.duration_ms)}</div>
+                          <div className="sub nowrap">
+                            {r.ttft_ms != null ? formatLatencyMs(r.ttft_ms) : '—'} · {r.tps != null ? `${r.tps.toFixed(1)} tok/s` : '—'}
                           </div>
                         </td>
-                        <td className="num mono">
+                        <td className="num mono nowrap">
                           {r.tokens ? (
                             <>
                               <div>{formatAdaptiveTokens(r.tokens.total)}</div>
-                              <div className="sub">
+                              <div className="sub nowrap">
                                 {formatAdaptiveTokens(r.tokens.input)} / {formatAdaptiveTokens(r.tokens.output)}
                               </div>
                             </>
@@ -622,7 +698,7 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                               <span className="mono">{r.public_model || r.source_model}</span> {r.bridged && <Badge tone="accent">桥接</Badge>}
                             </td>
                             <td className="num mono">
-                              {Math.round(r.ttft_ms ?? r.duration_ms)} ms · {r.tps ? `${r.tps.toFixed(1)}/s` : '—'}
+                              {formatLatencyMs(r.ttft_ms ?? r.duration_ms)} · {r.tps ? `${r.tps.toFixed(1)} tok/s` : '—'}
                             </td>
                             <td className="num mono">{r.tokens ? formatAdaptiveTokens(r.tokens.total) : '—'}</td>
                             <td>
@@ -727,15 +803,35 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               </div>
             ) : (
               <div className="u2-local-messages">
-                {localDetail.messages.map((m, idx) => (
-                  <div className={`u2-local-msg ${m.role === 'user' ? 'user' : ''}`} key={`${idx}-${m.timestamp || ''}`}>
-                    <div className="row-between">
-                      <Badge tone={m.role === 'user' ? 'accent' : 'ok'}>{m.role === 'user' ? '用户' : m.role === 'assistant' ? '助手' : m.role}</Badge>
-                      <span className="u2-hint mono">{m.model || ''}</span>
+                {localDetail.messages.map((m, idx) => {
+                  const isContextBlob =
+                    m.role === 'developer' ||
+                    m.role === 'system' ||
+                    /^\s*<(environment_context|app-context|permissions|user_instructions|collaboration_mode|system-reminder)\b/i.test(m.content || '');
+                  if (isContextBlob) {
+                    return (
+                      <details className="u2-advanced" key={`${idx}-${m.timestamp || ''}`}>
+                        <summary>系统与环境上下文（已折叠 · {m.role}）</summary>
+                        <pre className="u2-code-block">{m.content}</pre>
+                      </details>
+                    );
+                  }
+                  return (
+                    <div className={`u2-local-msg ${m.role === 'user' ? 'user' : ''}`} key={`${idx}-${m.timestamp || ''}`}>
+                      <div className="row-between">
+                        <Badge tone={m.role === 'user' ? 'accent' : 'ok'}>{m.role === 'user' ? '用户' : m.role === 'assistant' ? '助手' : m.role}</Badge>
+                        <span className="u2-hint mono">{m.model || ''}</span>
+                      </div>
+                      {m.role === 'assistant' ? (
+                        <div className="u2-local-md">
+                          <MarkdownView content={m.content} />
+                        </div>
+                      ) : (
+                        <pre className="u2-code-block">{m.content}</pre>
+                      )}
                     </div>
-                    <pre className="u2-code-block">{m.content}</pre>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -750,6 +846,28 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
           .slice(-160)
           .reverse();
         const lvTone = (lv: string) => (/err|fail/i.test(lv) ? 'bad' : /warn/i.test(lv) ? 'warn' : 'neutral');
+        const lvLabel = (lv: string) => (/err|fail/i.test(lv) ? '错误' : /warn/i.test(lv) ? '警告' : /^info$/i.test(lv) ? '信息' : /^debug$/i.test(lv) ? '调试' : lv);
+        const formatRuntimeLog = (raw: string) => {
+          const s = raw.trim();
+          if (s === 'daemon ready') return '后台代理已就绪（daemon ready）';
+          const okConn = s.match(/^serial connected:\s*(.+)$/i);
+          if (okConn) return `串口已连接：${okConn[1]}`;
+          const failConn = s.match(/^serial connect (\S+) failed:\s*(.+)$/i);
+          if (failConn) {
+            let reason = failConn[2];
+            if (/uart session closed/i.test(reason)) reason = `串口会话已关闭，未收到开发板固件应答（${reason}）`;
+            else if (/uart hello timed out/i.test(reason)) reason = `等待开发板握手响应超时（${reason}）`;
+            return `串口 ${failConn[1]} 连接失败：${reason}`;
+          }
+          return raw;
+        };
+        const logCopyText = rows
+          .map((e) => {
+            const ts = e.time ? new Date(String(e.time)).toLocaleString('zh-CN') : e.time_ms !== undefined ? `${fmt(Number(e.time_ms) / 1000, 1)}s` : '—';
+            const lv = String(e.level || e.event || 'info');
+            return `[${ts}] [${String(e._src)}] [${lv}] ${formatRuntimeLog(String(e.message || e.detail || '—'))}`;
+          })
+          .join('\n');
         return (
           <Card
             variant="flush"
@@ -772,11 +890,10 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                   <option value="err">错误</option>
                   <option value="warn">警告</option>
                   <option value="info">信息</option>
+                  <option value="debug">调试</option>
                 </select>
-                <button type="button" className="u2-btn sm" disabled={loading} onClick={() => void loadRunLogs()}>
-                  <V2Icon name="refresh" size={14} />
-                  刷新日志
-                </button>
+                <ToggleSwitch label="自动刷新" checked={autoLogs} onChange={setAutoLogs} />
+                <CopyButton value={logCopyText} label="复制日志" notify={notify} />
               </div>
             }
           >
@@ -807,9 +924,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
                             <Badge tone={e._src === 'ESP32' ? 'accent' : 'neutral'}>{String(e._src)}</Badge>
                           </td>
                           <td>
-                            <Badge tone={lvTone(lv)}>{lv}</Badge>
+                            <Badge tone={lvTone(lv)}>{lvLabel(lv)}</Badge>
                           </td>
-                          <td className="break">{String(e.message || e.detail || '—')}</td>
+                          <td className="break">{formatRuntimeLog(String(e.message || e.detail || '—'))}</td>
                         </tr>
                       );
                     })}
@@ -935,9 +1052,9 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               <KVRow label="服务商" value={record.provider_name || record.provider_id || '—'} />
               <KVRow label="客户端" value={clientDisplayName(record.client_id)} />
               <KVRow label="接口" value={`${record.protocol} · ${record.endpoint}`} mono />
-              {record.error_code && <KVRow label="错误说明" value={<span className="text-bad">{errorCodeDisplay(record.error_code)}（{record.error_code}）</span>} />}
-              <KVRow label="总耗时" value={`${Math.round(record.duration_ms)} ms`} mono />
-              <KVRow label="首字延迟" value={record.ttft_ms != null ? `${Math.round(record.ttft_ms)} ms` : '—'} mono />
+              {record.error_code && <KVRow label="错误说明" value={<span className="text-bad">{errorCodeDisplay(record.error_code, record.http_status)}（{record.error_code}）</span>} />}
+              <KVRow label="总耗时" value={formatLatencyMs(record.duration_ms)} mono />
+              <KVRow label="首字延迟" value={record.ttft_ms != null ? formatLatencyMs(record.ttft_ms) : '—'} mono />
               <KVRow label="输出速度" value={record.tps != null ? `${record.tps.toFixed(1)} tok/s` : '—'} mono />
               {record.tokens && (
                 <>
@@ -950,9 +1067,29 @@ export function V2Observability({ notify, onNavigate: _onNavigate }: { notify: N
               {!record.tokens && <KVRow label="Token" value="上游未提供用量" />}
               <KVRow label="费用" value={formatSingleCost(record.cost_micros, record.currency)} mono />
               {record.tool_calls ? <KVRow label="工具调用" value={`${record.tool_calls} 次`} /> : null}
-              <KVRow label="请求 ID" value={record.id} mono />
-              {record.session_id && <KVRow label="会话 ID" value={record.session_id} mono />}
-              <KVRow label="配置版本" value={`r${record.config_revision}`} mono />
+              <KVRow
+                label="请求 ID"
+                value={
+                  <span className="row-sm">
+                    <span>{record.id}</span>
+                    <CopyButton value={record.id} label="复制请求 ID" notify={notify} iconOnly />
+                  </span>
+                }
+                mono
+              />
+              {record.session_id && (
+                <KVRow
+                  label="会话 ID"
+                  value={
+                    <span className="row-sm">
+                      <span>{record.session_id}</span>
+                      <CopyButton value={record.session_id} label="复制会话 ID" notify={notify} iconOnly />
+                    </span>
+                  }
+                  mono
+                />
+              )}
+              <KVRow label="配置版本" value={record.config_revision > 0 ? `r${record.config_revision}` : '本地初始配置'} mono={record.config_revision > 0} />
             </div>
           </>
         )}

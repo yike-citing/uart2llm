@@ -418,6 +418,26 @@ html[data-family='cupertino'] .u2-btn:not(.primary):not(.tonal):not(.danger):not
   background: var(--bg-active);
 }
 
+html[data-theme='nebula'] .u2-btn:not(.primary):not(.tonal):not(.danger):not(.ghost) {
+  color: #d6d5ff;
+  background: rgba(125, 122, 255, 0.16);
+  border-color: rgba(165, 163, 255, 0.24);
+}
+
+html[data-theme='nebula'] .u2-btn:not(.primary):not(.tonal):not(.danger):not(.ghost):hover:not(:disabled) {
+  background: rgba(125, 122, 255, 0.24);
+  color: #ffffff;
+}
+
+html[data-theme='nebula'] .u2-btn.tonal {
+  color: #d6d5ff;
+  background: rgba(125, 122, 255, 0.22);
+}
+
+html[data-theme='nebula'] .u2-btn:disabled {
+  opacity: 0.62;
+}
+
 /* ---------- Form controls ---------- */
 .u2-field {
   display: flex;
@@ -1114,6 +1134,11 @@ html[data-family='material'] .u2-stat {
   color: var(--bad);
 }
 
+.u2-banner.bad .u2-hint,
+.u2-banner.warn .u2-hint {
+  color: color-mix(in srgb, var(--text-primary) 78%, var(--text-secondary) 22%);
+}
+
 .u2-banner.accent .u2-banner-icon {
   color: var(--accent);
 }
@@ -1203,10 +1228,20 @@ html[data-family='cupertino'] .u2-drawer {
 .u2-drawer-body {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: var(--sp-5);
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
+}
+
+.u2-drawer-body > * {
+  flex-shrink: 0;
+}
+
+.u2-diff-nowrap {
+  white-space: nowrap;
+  min-width: 92px;
 }
 
 .u2-drawer-foot {
@@ -1322,7 +1357,18 @@ html[data-family='cupertino'] .u2-modal-actions .u2-btn {
 html[data-family='cupertino'] .u2-card,
 html[data-family='cupertino'] .u2-panel,
 html[data-family='cupertino'] .u2-stat,
-html[data-family='cupertino'] .u2-popover,
+html[data-family='cupertino'] .u2-popover {
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+}
+
+html[data-theme='glacier'] .u2-popover {
+  background: rgba(255, 255, 255, 0.97);
+}
+
+html[data-theme='nebula'] .u2-popover {
+  background: rgba(34, 34, 52, 0.97);
+}
 html[data-family='cupertino'] .u2-modal,
 html[data-family='cupertino'] .u2-drawer,
 html[data-family='cupertino'] .u2-toast {
@@ -1333,17 +1379,33 @@ html[data-family='cupertino'] .u2-toast {
 /* ---------- Toasts ---------- */
 .u2-toast-stack {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  top: 8px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
   z-index: 80;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--sp-2);
-  width: min(400px, calc(100vw - 40px));
+  width: fit-content;
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+body:has(.u2-drawer-backdrop) .u2-toast-stack {
+  top: auto;
+  bottom: 20px;
+  left: 24px;
+  transform: none;
+  align-items: flex-start;
 }
 
 .u2-toast {
-  padding: 10px 10px 10px 14px;
+  pointer-events: auto;
+  padding: 8px 10px 8px 14px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);

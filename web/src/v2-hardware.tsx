@@ -32,7 +32,10 @@ export function V2Hardware({
   };
 
   const net = object(u.state.device?.network);
-  const linkTone = u.state.connected && u.state.paired ? 'ok' : u.state.connected ? 'warn' : 'bad';
+  const conn = object(u.state.connection || u.state.link);
+  const isConnecting = Boolean(u.busyLabel && u.busyLabel.startsWith('正在连接 '));
+  const portMissing = /the system cannot find the file specified|cannot find the file|no such file/i.test(String(conn.last_error || ''));
+  const linkTone = u.state.connected && u.state.paired ? 'ok' : isConnecting ? 'neutral' : u.state.connected || portMissing ? 'warn' : 'bad';
   const netTone = !u.state.paired ? 'neutral' : u.isFresh && net.connected ? 'ok' : u.isFresh && wifiConnected(net) ? 'warn' : 'bad';
 
   return (

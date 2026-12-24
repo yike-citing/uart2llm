@@ -15,13 +15,13 @@ export type ThemeDefinition = {
 
 export const THEMES: ThemeDefinition[] = [
   { id: 'auto', label: '跟随系统', description: '随操作系统在深色与浅色之间切换', family: 'classic', scheme: 'auto', swatch: ['#0a0e15', '#f3f5f9', '#22d3ee'] },
-  { id: 'dark', label: '深色', description: '默认 · 低亮度的控制台风格', family: 'classic', scheme: 'dark', swatch: ['#0a0e15', '#131a25', '#22d3ee'] },
+  { id: 'dark', label: '深色', description: '默认 · 低亮度深色控制台', family: 'classic', scheme: 'dark', swatch: ['#0a0e15', '#131a25', '#22d3ee'] },
   { id: 'light', label: '浅色', description: '高对比度的明亮界面', family: 'classic', scheme: 'light', swatch: ['#f3f5f9', '#ffffff', '#0284c7'] },
   { id: 'ocean', label: '深海', description: 'Material You · 深蓝色调', family: 'material', scheme: 'dark', swatch: ['#0f1419', '#253a52', '#9ecaff'] },
   { id: 'aurora', label: '极光', description: 'Material You · 青绿色调', family: 'material', scheme: 'dark', swatch: ['#0c1414', '#1d4741', '#5fdbc6'] },
   { id: 'mist', label: '晨雾', description: 'Material You · 浅色冷蓝', family: 'material', scheme: 'light', swatch: ['#eef3f7', '#c9e6ff', '#00658e'] },
-  { id: 'glacier', label: '冰川', description: 'Apple 风格 · 浅色毛玻璃', family: 'cupertino', scheme: 'light', swatch: ['#dcecff', '#ffffff', '#007aff'] },
-  { id: 'nebula', label: '星云', description: 'Apple 风格 · 深色靛蓝毛玻璃', family: 'cupertino', scheme: 'dark', swatch: ['#14123a', '#2a2a44', '#7d7aff'] },
+  { id: 'glacier', label: '冰川', description: 'Apple · 浅色毛玻璃', family: 'cupertino', scheme: 'light', swatch: ['#dcecff', '#ffffff', '#007aff'] },
+  { id: 'nebula', label: '星云', description: 'Apple · 深色毛玻璃', family: 'cupertino', scheme: 'dark', swatch: ['#14123a', '#2a2a44', '#635bff'] },
 ];
 
 const STORAGE_KEY = 'u2_theme';

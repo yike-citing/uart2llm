@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {APIError} from './api';
-import {Binding,Plan,UsageCounts,UsagePage,UsageStatus,bindingResult,canApplyPlan,emptyUsageFilters,operationError,planKey,usageQuery,usageSuccessRate} from './aggregation';
+import {Binding,Plan,UsageCounts,UsagePage,UsageStatus,bindingResult,canApplyPlan,emptyUsageFilters,errorCodeDisplay,fillSeriesBuckets,formatLatencyMs,operationError,planKey,usageQuery,usageSuccessRate} from './aggregation';
 
 const now=Date.parse('2026-10-23T07:00:00Z');
 const plan:Plan={plan_id:'synthetic-plan',client_id:'codex',model:'public',revision:7,expires_at:new Date(now+300000).toISOString(),restart_required:true,can_apply:true,warnings:[],files:[{path:'temporary/config.toml',action:'update',changes:[{field:'model_providers.uart2llm.experimental_bearer_token',before:'[redacted]',after:'[redacted]'}]}]};
@@ -46,5 +46,19 @@ describe('client preview validity',()=>{
  it('shows conflicts and unavailable reasons without turning them into success',()=>{
   expect(operationError(new APIError(409,'{"error":{"message":"file changed"}}'))).toContain('重新检测并预览');
   expect(operationError(new APIError(503,'{"error":{"message":"storage unavailable"}}'))).toContain('storage unavailable');
+ });
+ it('fills missing day buckets, formats latency readably, and explains 401 auth errors',()=>{
+  const start=new Date('2026-12-01T00:00:00Z');
+  const end=new Date('2026-12-04T00:00:00Z');
+  const filled=fillSeriesBuckets([
+   {start:'2026-12-01T00:00:00Z',requests:2,succeeded:2,failed:0,input_tokens:100,cache_read_tokens:0,output_tokens:20,total_tokens:120},
+   {start:'2026-12-04T00:00:00Z',requests:1,succeeded:1,failed:0,input_tokens:50,cache_read_tokens:0,output_tokens:10,total_tokens:60},
+  ],start,end,'day');
+  expect(filled).toHaveLength(4);
+  expect(filled[1].total_tokens).toBe(0);
+  expect(filled[2].total_tokens).toBe(0);
+  expect(formatLatencyMs(850)).toBe('850 ms');
+  expect(formatLatencyMs(17372)).toBe('17.4 秒');
+  expect(errorCodeDisplay('upstream_http_error',401)).toContain('API Key');
  });
 });

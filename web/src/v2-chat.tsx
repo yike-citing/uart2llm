@@ -125,7 +125,9 @@ export function relativeTime(iso: string | undefined, now = Date.now()): string 
   if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
   if (diff < 24 * 3600_000) return `${Math.floor(diff / 3600_000)} 小时前`;
   const d = new Date(ts);
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
 }
 
 function normalizeMessages(list: ChatMessage[] | undefined): ChatMessage[] {
@@ -219,7 +221,7 @@ export function V2Chat({
 
   // Follow the stream on every content update unless the user scrolled up.
   useEffect(() => {
-    if (stickRef.current) scrollToBottom();
+    if (messages.length > 0 && stickRef.current) scrollToBottom();
   }, [messages]);
 
   useEffect(() => {
@@ -227,14 +229,21 @@ export function V2Chat({
     stickRef.current = true;
     setShowJump(false);
     requestAnimationFrame(() => {
-      scrollToBottom();
-      textareaRef.current?.focus();
+      if (messages.length > 0) scrollToBottom();
+      else if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      if (!readiness) textareaRef.current?.focus();
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!input) {
+      el.style.height = '';
+      el.style.overflowY = 'hidden';
+      return;
+    }
     el.style.height = 'auto';
     const full = el.scrollHeight;
     el.style.height = `${Math.min(200, full)}px`;
@@ -346,17 +355,20 @@ export function V2Chat({
   };
 
   const devNet = object(u.state.device?.network);
-  const readiness: { text: string; action: string; target: string } | null = !u.state.connected
-    ? { text: '开发板未连接，暂时无法对话。', action: '连接开发板', target: 'hardware' }
-    : !u.state.paired
-      ? { text: '开发板正在配对，完成后即可对话。', action: '查看设备', target: 'hardware' }
-      : !u.isFresh || !devNet.connected
-        ? { text: '开发板尚未连接外网，请先连接 Wi-Fi 或手机热点。', action: '连接网络', target: 'hardware-network' }
-        : models.length === 0 && !loadingModels
-          ? { text: '还没有可用的模型，请先添加模型服务。', action: '添加模型', target: 'providers' }
-          : u.state.llm?.paused
-            ? { text: '本机代理已暂停接收新请求，可在顶栏恢复。', action: '系统设置', target: 'settings' }
-            : null;
+  const readiness: { text: string; action: string; target: string } | null =
+    !u.state.connected && models.length === 0 && !loadingModels
+      ? { text: '请先连接开发板，并在「模型服务」中添加至少一个模型后再开始对话。', action: '去连接开发板', target: 'hardware' }
+      : !u.state.connected
+        ? { text: '开发板未连接，暂时无法对话。', action: '连接开发板', target: 'hardware' }
+        : !u.state.paired
+          ? { text: '开发板正在配对，完成后即可对话。', action: '查看设备', target: 'hardware' }
+          : !u.isFresh || !devNet.connected
+            ? { text: '开发板尚未连接外网，请先连接 Wi-Fi 或手机热点。', action: '连接网络', target: 'hardware-network' }
+            : models.length === 0 && !loadingModels
+              ? { text: '还没有可用的模型，请先添加模型服务。', action: '添加模型', target: 'providers' }
+              : u.state.llm?.paused
+                ? { text: '本机代理已暂停接收新请求，可在顶栏恢复。', action: '系统设置', target: 'settings' }
+                : null;
 
   /** Streams one assistant reply for `history` (which must end with a user message). */
   const streamReply = async (history: ChatMessage[]) => {
@@ -431,6 +443,10 @@ export function V2Chat({
         lines.forEach(handleLine);
       }
       if (buffer) handleLine(buffer);
+      const finalAssistant = latest.find((m) => m.id === assistantId);
+      if (finalAssistant && !finalAssistant.content.trim() && !finalAssistant.thinking?.trim() && !finalAssistant.error) {
+        updateAssistant((m) => ({ ...m, error: '模型未返回任何内容，请检查该服务商的 API Key、额度或网络连接后重试。' }));
+      }
     } catch (caught) {
       if ((caught as Error)?.name === 'AbortError') {
         latest = latest.filter((m) => m.id !== assistantId || Boolean(m.content.trim() || m.thinking?.trim()));
@@ -483,7 +499,7 @@ export function V2Chat({
 
       <section className="u2-chat-layout">
         <aside className="u2-chat-sidebar" aria-label="历史会话">
-          <button type="button" className="u2-btn primary block" disabled={streaming} onClick={startNewThread}>
+          <button type="button" className={`u2-btn ${readiness ? '' : 'primary '}block`} disabled={streaming} onClick={startNewThread}>
             <V2Icon name="plus" size={15} />
             新建对话
           </button>
@@ -564,13 +580,27 @@ export function V2Chat({
               )}
             </div>
             <div className="u2-chat-controls">
-              <select className="u2-select sm mono" style={{ minWidth: 220, maxWidth: 360 }} aria-label="选择对话模型" value={model} disabled={streaming || models.length === 0} onChange={(e) => setModel(e.target.value)}>
+              <select
+                className="u2-select sm mono u2-chat-model-select"
+                aria-label="选择对话模型"
+                title={
+                  model
+                    ? (() => {
+                        const found = models.find((m) => m.public_model === model);
+                        return found ? `${found.public_model} · ${found.provider_name}` : model;
+                      })()
+                    : ''
+                }
+                value={model}
+                disabled={streaming || models.length === 0}
+                onChange={(e) => setModel(e.target.value)}
+              >
                 {models.length === 0 ? (
                   <option value="">{loadingModels ? '正在加载模型…' : '暂无可用模型'}</option>
                 ) : (
                   models.map((m) => (
-                    <option key={m.id} value={m.public_model}>
-                      {m.public_model} · {m.provider_name}
+                    <option key={m.id} value={m.public_model} title={`${m.public_model} · ${m.provider_name}`}>
+                      {m.public_model}
                     </option>
                   ))
                 )}
@@ -583,9 +613,9 @@ export function V2Chat({
                 ))}
                 {presetId === 'custom' && <option value="custom">自定义</option>}
               </select>
-              <button type="button" className="u2-btn ghost sm" title="导出为 Markdown" aria-label="导出为 Markdown" disabled={messages.length === 0} onClick={exportMarkdown}>
+              <button type="button" className="u2-btn ghost sm u2-chat-export-btn" title="导出为 Markdown (.md)" aria-label="导出为 Markdown" disabled={messages.length === 0} onClick={exportMarkdown}>
                 <V2Icon name="download" size={14} />
-                导出
+                <span className="u2-chat-export-label">导出 .md</span>
               </button>
             </div>
           </div>
@@ -595,7 +625,7 @@ export function V2Chat({
               <Banner
                 tone="warn"
                 actions={
-                  <button type="button" className="u2-btn sm" onClick={() => onNavigate(readiness.target)}>
+                  <button type="button" className="u2-btn primary sm" onClick={() => onNavigate(readiness.target)}>
                     {readiness.action}
                   </button>
                 }
@@ -620,7 +650,10 @@ export function V2Chat({
                         key={s.title}
                         type="button"
                         className="u2-chat-sample"
+                        disabled={Boolean(readiness)}
+                        title={readiness ? readiness.text : s.text}
                         onClick={() => {
+                          if (readiness) return;
                           setInput(s.text);
                           textareaRef.current?.focus();
                         }}
@@ -665,22 +698,27 @@ export function V2Chat({
                             </span>
                           ) : null}
                         </div>
-                        {m.error && (
-                          <div className="u2-msg-error" role="alert">
-                            <V2Icon name="alert" size={15} />
-                            <span className="grow">{m.error}</span>
-                            {m.id === lastAssistantId && (
-                              <button type="button" className="u2-btn sm" disabled={streaming} onClick={() => void regenerate()}>
-                                重试
-                              </button>
-                            )}
-                          </div>
-                        )}
+                        {(() => {
+                          const emptyFailed = !(streaming && m.id === lastAssistantId) && !m.content.trim() && !m.thinking?.trim() && !m.error;
+                          const shownError = m.error || (emptyFailed ? '本次回复未生成内容（可能是上游 API Key 无效、额度不足或网络中断）。' : '');
+                          if (!shownError) return null;
+                          return (
+                            <div className="u2-msg-error" role="alert">
+                              <V2Icon name="alert" size={15} />
+                              <span className="grow">{shownError}</span>
+                              {m.id === lastAssistantId && (
+                                <button type="button" className="u2-btn sm" disabled={streaming} onClick={() => void regenerate()}>
+                                  重试
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {!(streaming && m.id === lastAssistantId) && (m.content || m.error) && (
                           <div className="u2-msg-actions">
                             {m.content && <CopyButton value={m.content} label="复制" />}
                             {m.id === lastAssistantId && (
-                              <button type="button" className="u2-btn ghost sm" disabled={streaming} onClick={() => void regenerate()}>
+                              <button type="button" className="u2-btn ghost sm" disabled={streaming || Boolean(readiness)} title={readiness ? readiness.text : '重新生成回复'} onClick={() => void regenerate()}>
                                 <V2Icon name="refresh" size={14} />
                                 重新生成
                               </button>
@@ -717,9 +755,9 @@ export function V2Chat({
                 className="u2-composer-input"
                 rows={1}
                 aria-label="输入问题"
-                placeholder={models.length > 0 ? '输入问题或粘贴文本，Enter 发送，Shift + Enter 换行' : '请先在「模型服务」中添加至少一个模型'}
+                placeholder={readiness ? '请先完成上方提示步骤后再开始对话' : '输入问题或粘贴文本，Enter 发送，Shift + Enter 换行'}
                 value={input}
-                disabled={models.length === 0}
+                disabled={models.length === 0 || Boolean(readiness)}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {

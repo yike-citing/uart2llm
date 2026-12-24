@@ -105,6 +105,9 @@ async function send(path: string, method: string, body?: unknown, signal?: Abort
   return data;
 }
 export async function request(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  if (bootstrapTicket && path !== '/session') {
+    await createSession();
+  }
   const generation = sessionGeneration;
   try { return await send(path, method, body, signal); }
   catch (error) {

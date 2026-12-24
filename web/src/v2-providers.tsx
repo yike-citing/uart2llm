@@ -95,6 +95,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   const [wizURL, setWizURL] = useState('');
   const [wizProto, setWizProto] = useState<'openai' | 'anthropic'>('openai');
   const [wizKey, setWizKey] = useState('');
+  const [showWizKey, setShowWizKey] = useState(false);
   const [wizModels, setWizModels] = useState<string[]>([]);
   const [wizCustomModel, setWizCustomModel] = useState('');
   const [wizErrors, setWizErrors] = useState<Record<string, string>>({});
@@ -108,11 +109,13 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   const [pProto, setPProto] = useState<'openai' | 'anthropic'>('openai');
   const [pTimeout, setPTimeout] = useState('60');
   const [pKey, setPKey] = useState('');
+  const [showProvKey, setShowProvKey] = useState(false);
   const [pErrors, setPErrors] = useState<Record<string, string>>({});
 
   // Credential
   const [keyTarget, setKeyTarget] = useState<Obj | null>(null);
   const [keyValue, setKeyValue] = useState('');
+  const [showCredKey, setShowCredKey] = useState(false);
 
   // Discovery
   const [discOpen, setDiscOpen] = useState(false);
@@ -270,9 +273,21 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
   };
   const presetDisplayTitle = (p: ProviderPreset) => {
     const vk = presetVendorKey(p);
-    if (vk === 'deepseek') return 'DeepSeek';
-    if (vk === 'zhipu') return '智谱 GLM';
-    return p.name;
+    const titles: Record<string, string> = {
+      deepseek: 'DeepSeek',
+      zhipu: '智谱 GLM',
+      'anthropic-official': 'Anthropic 官方',
+      'openai-official': 'OpenAI 官方',
+      siliconflow: '硅基流动',
+      dashscope: '阿里云百炼',
+      volcengine: '火山方舟',
+      'minimax-anthropic': 'MiniMax',
+      'custom-openai': '自定义 OpenAI',
+      'custom-anthropic': '自定义 Anthropic',
+      moonshot: 'Moonshot Kimi',
+      openrouter: 'OpenRouter',
+    };
+    return titles[vk] || p.name;
   };
   const siblingPresets = (p: ProviderPreset | null) => {
     if (!p) return [];
@@ -288,7 +303,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
       setWizModels(picked.models.map((m) => m.id));
     } else {
       setWizName('');
-      setWizURL('https://');
+      setWizURL('');
       setWizProto('openai');
       setWizModels([]);
     }
@@ -372,7 +387,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
     } else {
       setEditProvId(null);
       setPName('');
-      setPURL('https://');
+      setPURL('');
       setPProto('openai');
       setPTimeout('60');
     }
@@ -578,17 +593,21 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         subtitle="接入大模型服务商并发布可用模型；所有请求都经开发板加密转发，API Key 只保存在本机凭据库。"
         actions={
           <>
-            <button type="button" className="u2-btn ghost" disabled={busy} onClick={() => void importLegacy()}>
-              导入旧版配置
-            </button>
+            {providers.length > 0 && (
+              <button type="button" className="u2-btn ghost" disabled={busy} onClick={() => void importLegacy()}>
+                导入旧版配置
+              </button>
+            )}
             <button type="button" className="u2-btn" disabled={busy} onClick={() => openProviderDrawer()}>
               <V2Icon name="plus" size={15} />
               自定义接入
             </button>
-            <button type="button" className="u2-btn primary" disabled={busy} onClick={() => openPresetWizard()}>
-              <V2Icon name="spark" size={15} />
-              从预设添加
-            </button>
+            {(providers.length > 0 || loading) && (
+              <button type="button" className="u2-btn primary" disabled={busy} onClick={() => openPresetWizard()}>
+                <V2Icon name="spark" size={15} />
+                从预设添加
+              </button>
+            )}
           </>
         }
       />
@@ -607,16 +626,11 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         <EmptyState
           icon="layers"
           title="还没有接入任何模型服务"
-          text={`从 ${presets.length || 14} 个内置预设中选择（DeepSeek、Kimi、通义千问、智谱、OpenAI、Anthropic 等），或填写任意兼容接口。`}
+          text="从 10 家主流厂商预设（含双协议模板）与 2 套自定义模板中选择（DeepSeek、Kimi、通义千问、智谱、OpenAI、Anthropic 等），或填写任意兼容接口。"
           action={
-            <>
-              <button type="button" className="u2-btn primary" disabled={busy} onClick={() => openPresetWizard()}>
-                从预设添加
-              </button>
-              <button type="button" className="u2-btn" disabled={busy} onClick={() => openProviderDrawer()}>
-                自定义接入
-              </button>
-            </>
+            <button type="button" className="u2-btn primary" disabled={busy} onClick={() => openPresetWizard()}>
+              从预设添加
+            </button>
           }
         />
       ) : (
@@ -675,7 +689,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                     </p>
                   )}
 
-                  <div className="row wrap mt-auto">
+                  <div className="row mt-auto" style={{ gap: 4, flexWrap: 'nowrap' }}>
                     {next === 'key' ? (
                       <button
                         type="button"
@@ -692,13 +706,14 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                     ) : (
                       <button type="button" className={`u2-btn sm ${next === 'discover' ? 'primary' : ''}`} disabled={busy || !canDiscover} title={discoverHint} onClick={() => void discoverModels(p)}>
                         <V2Icon name="search" size={13} />
-                        探测模型
+                        {!deviceOnline && hasCred ? '探测（需连板）' : '探测模型'}
                       </button>
                     )}
                     <span className="grow" />
                     <button
                       type="button"
-                      className="u2-btn ghost sm icon-only"
+                      className="u2-btn ghost sm"
+                      style={{ padding: '0 8px' }}
                       title="更新密钥"
                       aria-label={`更新 ${p.display_name || pid} 的密钥`}
                       disabled={busy}
@@ -708,9 +723,19 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                       }}
                     >
                       <V2Icon name="key" size={14} />
+                      密钥
                     </button>
-                    <button type="button" className="u2-btn ghost sm icon-only" title="编辑" aria-label={`编辑 ${p.display_name || pid}`} disabled={busy} onClick={() => openProviderDrawer(p)}>
+                    <button
+                      type="button"
+                      className="u2-btn ghost sm"
+                      style={{ padding: '0 8px' }}
+                      title="编辑"
+                      aria-label={`编辑 ${p.display_name || pid}`}
+                      disabled={busy}
+                      onClick={() => openProviderDrawer(p)}
+                    >
                       <V2Icon name="edit" size={14} />
+                      编辑
                     </button>
                     <button type="button" className="u2-btn ghost sm icon-only u2-danger-icon" title="删除" aria-label={`删除 ${p.display_name || pid}`} disabled={busy} onClick={() => void removeProvider(p)}>
                       <V2Icon name="trash" size={14} />
@@ -731,7 +756,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
               已发布的模型 <Badge>{mappings.length}</Badge>
             </>
           }
-          sub="对外名称是编程工具和 AI 对话中看到的模型名；OpenAI 兼容模型可自动桥接给 Claude Code 使用。"
+          sub="对外名称是编程工具和 AI 对话中看到的模型名；点击名称即可行内编辑，修改后点击底部「保存」生效。"
           actions={
             <div className="row wrap">
               <input className="u2-input sm u2-provider-search" placeholder="搜索模型" aria-label="搜索模型" value={modelSearch} onChange={(e) => setModelSearch(e.target.value)} />
@@ -791,10 +816,13 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                           <ToggleSwitch ariaLabel={`启用模型 ${m.downstream_model}`} checked={m.enabled !== false} disabled={busy} onChange={(checked) => updateMapping(key, { enabled: checked })} />
                         </td>
                         <td>
-                          <input className="u2-input sm mono" aria-label="对外名称" value={String(m.downstream_model || '')} disabled={busy} onChange={(e) => updateMapping(key, { downstream_model: e.target.value })} />
+                          <input className="u2-input sm mono" aria-label="对外名称" title={String(m.downstream_model || '')} value={String(m.downstream_model || '')} disabled={busy} onChange={(e) => updateMapping(key, { downstream_model: e.target.value })} />
+                          <span className="u2-mapping-sub mono" title={`${String(prov?.display_name || m.source_provider || '')} · ${String(m.source_model || '')}`}>
+                            {String(prov?.display_name || m.source_provider || '—')} · {String(m.source_model || '')}
+                          </span>
                         </td>
                         <td>
-                          <input className="u2-input sm mono" aria-label="上游模型名" value={String(m.source_model || '')} disabled={busy} onChange={(e) => updateMapping(key, { source_model: e.target.value })} />
+                          <input className="u2-input sm mono" aria-label="上游模型名" title={String(m.source_model || '')} value={String(m.source_model || '')} disabled={busy} onChange={(e) => updateMapping(key, { source_model: e.target.value })} />
                         </td>
                         <td className="nowrap">{String(prov?.display_name || m.source_provider || '—')}</td>
                         <td>
@@ -859,7 +887,7 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         open={presetOpen}
         title="从预设添加服务商"
         subtitle="选择预设后填写 API Key，一步完成接入、加入开发板白名单并发布默认模型。"
-        width={680}
+        width={720}
         onClose={() => setPresetOpen(false)}
         footer={
           <>
@@ -887,67 +915,60 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
                 key={vk}
                 role="radio"
                 aria-checked={isSelected}
+                title={p.description}
                 className={`u2-preset-tile ${isSelected ? 'active' : ''}`}
                 onClick={() => applyPresetSelection(variants.find((x) => x.protocol === 'openai') || p, true)}
               >
                 <span className="row-between">
-                  <strong>{presetDisplayTitle(p)}</strong>
+                  <strong className="truncate">{presetDisplayTitle(p)}</strong>
                   <Badge tone={p.protocol === 'anthropic' ? 'accent' : 'neutral'}>
-                    {variants.length > 1 ? '双协议' : p.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容'}
+                    {variants.length > 1 ? '双协议' : p.protocol === 'anthropic' ? 'Anthropic' : 'OpenAI'}
                   </Badge>
                 </span>
-                <span className="u2-hint">{p.description}</span>
               </button>
             );
           })}
           {filteredPresets.length === 0 && <p className="u2-hint">没有匹配的预设。</p>}
         </div>
+        {activePreset?.description && (
+          <div className="stack-xs">
+            <span className="u2-hint">{activePreset.description}</span>
+            {!deviceOnline && <span className="u2-hint">当前未连接开发板，保存后将在连板时自动同步白名单。</span>}
+          </div>
+        )}
         <hr className="u2-divider" />
         <Field label="API Key（必填）" hint="只保存在系统凭据库，不会写入明文文件。" error={wizErrors.key} htmlFor="wiz-key">
-          <input
-            ref={wizKeyRef}
-            id="wiz-key"
-            className={`u2-input mono ${wizErrors.key ? 'invalid' : ''}`}
-            type="password"
-            autoComplete="new-password"
-            placeholder="sk-…"
-            value={wizKey}
-            onChange={(e) => {
-              setWizKey(e.target.value);
-              if (wizErrors.key) setWizErrors((er) => ({ ...er, key: '' }));
-            }}
-          />
-        </Field>
-        {activeSiblings.length > 1 && (
-          <Field label="协议模式" hint="推荐保持 OpenAI 兼容模式，本机代理会自动桥接给 Claude Code 与 Codex 使用。">
-            <Segmented
-              ariaLabel="协议模式"
-              value={wizProto}
-              onChange={(proto) => {
-                const match = activeSiblings.find((x) => x.protocol === proto);
-                if (match) applyPresetSelection(match, false);
-                else setWizProto(proto);
+          <div className="u2-gate-pass-wrap">
+            <input
+              ref={wizKeyRef}
+              id="wiz-key"
+              data-autofocus
+              className={`u2-input mono ${wizErrors.key ? 'invalid' : ''}`}
+              type={showWizKey ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder={
+                activePreset && presetVendorKey(activePreset) === 'zhipu'
+                  ? '粘贴智谱 API Key（格式如 id.secret）'
+                  : activePreset?.protocol === 'anthropic'
+                    ? 'sk-ant-…'
+                    : 'sk-…'
+              }
+              value={wizKey}
+              onChange={(e) => {
+                setWizKey(e.target.value);
+                if (wizErrors.key) setWizErrors((er) => ({ ...er, key: '' }));
               }}
-              options={[
-                { id: 'openai', label: 'OpenAI 兼容（推荐）' },
-                { id: 'anthropic', label: 'Anthropic 原生' },
-              ]}
             />
-          </Field>
-        )}
-        <div className="u2-form-grid">
-          <Field label="服务商名称" error={wizErrors.name} htmlFor="wiz-name">
-            <input id="wiz-name" className={`u2-input ${wizErrors.name ? 'invalid' : ''}`} value={wizName} onChange={(e) => setWizName(e.target.value)} />
-          </Field>
-          <Field label="接口协议" htmlFor="wiz-proto">
-            <select id="wiz-proto" className="u2-select" value={wizProto} onChange={(e) => setWizProto(e.target.value === 'anthropic' ? 'anthropic' : 'openai')}>
-              <option value="openai">OpenAI 兼容（可桥接 Claude）</option>
-              <option value="anthropic">Anthropic 原生</option>
-            </select>
-          </Field>
-        </div>
-        <Field label="Base URL" hint="必须为 HTTPS，支持自定义端口与路径。" error={wizErrors.url} htmlFor="wiz-url">
-          <input id="wiz-url" className={`u2-input mono ${wizErrors.url ? 'invalid' : ''}`} value={wizURL} onChange={(e) => setWizURL(e.target.value)} />
+            <button
+              type="button"
+              className="u2-btn ghost sm icon-only u2-gate-eye"
+              aria-label={showWizKey ? '隐藏 API Key' : '显示 API Key'}
+              title={showWizKey ? '隐藏 API Key' : '显示 API Key'}
+              onClick={() => setShowWizKey((v) => !v)}
+            >
+              <V2Icon name={showWizKey ? 'eye-off' : 'eye'} size={14} />
+            </button>
+          </div>
         </Field>
         {activePreset && activePreset.models.length > 0 && (
           <Field label={`默认发布的模型（已选 ${wizModels.length}）`}>
@@ -970,9 +991,50 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
             </div>
           </Field>
         )}
-        <Field label="追加模型 ID（可选）" htmlFor="wiz-extra">
-          <input id="wiz-extra" className="u2-input mono" placeholder="例如 deepseek-reasoner" value={wizCustomModel} onChange={(e) => setWizCustomModel(e.target.value)} />
-        </Field>
+        <details className="u2-advanced" open={activePreset?.category === 'custom' || Boolean(wizErrors.name || wizErrors.url)}>
+          <summary>高级接口设置（协议模式、名称与地址，普通用户保持默认即可）</summary>
+          <div className="stack">
+            {activeSiblings.length > 1 ? (
+              <Field label="协议模式" hint="推荐保持 OpenAI 兼容模式，本机代理会自动桥接给 Claude Code 与 Codex 使用。">
+                <Segmented
+                  ariaLabel="协议模式"
+                  value={wizProto}
+                  onChange={(proto) => {
+                    const match = activeSiblings.find((x) => x.protocol === proto);
+                    if (match) applyPresetSelection(match, false);
+                    else setWizProto(proto);
+                  }}
+                  options={[
+                    { id: 'openai', label: 'OpenAI 兼容（推荐）' },
+                    { id: 'anthropic', label: 'Anthropic 原生' },
+                  ]}
+                />
+              </Field>
+            ) : (
+              <Field label="接口协议" htmlFor="wiz-proto">
+                <select id="wiz-proto" className="u2-select" value={wizProto} onChange={(e) => setWizProto(e.target.value === 'anthropic' ? 'anthropic' : 'openai')}>
+                  <option value="openai">OpenAI 兼容（可桥接 Claude）</option>
+                  <option value="anthropic">Anthropic 原生</option>
+                </select>
+              </Field>
+            )}
+            <Field label="服务商名称" error={wizErrors.name} htmlFor="wiz-name">
+              <input id="wiz-name" className={`u2-input ${wizErrors.name ? 'invalid' : ''}`} value={wizName} onChange={(e) => setWizName(e.target.value)} />
+            </Field>
+            <Field label="Base URL" hint="必须为 HTTPS，支持自定义端口与路径。" error={wizErrors.url} htmlFor="wiz-url">
+              <input id="wiz-url" className={`u2-input mono ${wizErrors.url ? 'invalid' : ''}`} value={wizURL} onChange={(e) => setWizURL(e.target.value)} />
+            </Field>
+            <Field label="追加模型 ID（可选）" htmlFor="wiz-extra">
+              <input
+                id="wiz-extra"
+                className="u2-input mono"
+                placeholder={activePreset?.models?.[0]?.id ? `例如 ${activePreset.models[0].id}` : '例如 model-name'}
+                value={wizCustomModel}
+                onChange={(e) => setWizCustomModel(e.target.value)}
+              />
+            </Field>
+          </div>
+        </details>
       </Drawer>
 
       {/* Provider create / edit */}
@@ -986,18 +1048,31 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
             <button type="button" className="u2-btn" onClick={() => setProvDrawerOpen(false)}>
               取消
             </button>
-            <button type="button" className="u2-btn" disabled={busy} onClick={() => void submitProviderDrawer(false)}>
-              仅保存
-            </button>
-            <button
-              type="button"
-              className="u2-btn primary"
-              disabled={busy || !deviceOnline || (!pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set))}
-              title={!deviceOnline ? '开发板联网后才能探测模型' : !pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set) ? '请先填写 API Key 后再探测模型' : ''}
-              onClick={() => void submitProviderDrawer(true)}
-            >
-              保存并探测模型
-            </button>
+            {deviceOnline ? (
+              <>
+                <button type="button" className="u2-btn" disabled={busy} onClick={() => void submitProviderDrawer(false)}>
+                  仅保存
+                </button>
+                <button
+                  type="button"
+                  className="u2-btn primary"
+                  disabled={busy || (!pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set))}
+                  title={!pKey.trim() && !(editProvId && providers.find((x) => x.id === editProvId)?.credential_set) ? '请先填写 API Key 后再探测模型' : ''}
+                  onClick={() => void submitProviderDrawer(true)}
+                >
+                  保存并探测模型
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="u2-btn" disabled title="开发板联网后才能探测模型" onClick={() => void submitProviderDrawer(true)}>
+                  保存并探测模型（需连板）
+                </button>
+                <button type="button" className="u2-btn primary" disabled={busy} onClick={() => void submitProviderDrawer(false)}>
+                  仅保存
+                </button>
+              </>
+            )}
           </>
         }
       >
@@ -1018,8 +1093,27 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
             <input id="prov-timeout" className={`u2-input mono ${pErrors.timeout ? 'invalid' : ''}`} inputMode="numeric" value={pTimeout} onChange={(e) => setPTimeout(e.target.value)} />
           </Field>
         </div>
-        <Field label={editProvId ? '更新 API Key（留空则保留原密钥）' : 'API Key'} htmlFor="prov-key">
-          <input id="prov-key" className="u2-input mono" type="password" autoComplete="new-password" value={pKey} onChange={(e) => setPKey(e.target.value)} />
+        <Field label={editProvId ? '更新 API Key（留空则保留原密钥）' : 'API Key（必填）'} htmlFor="prov-key">
+          <div className="u2-gate-pass-wrap">
+            <input
+              id="prov-key"
+              className="u2-input mono"
+              type={showProvKey ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder={editProvId ? '留空则保持原密钥不变' : 'sk-…'}
+              value={pKey}
+              onChange={(e) => setPKey(e.target.value)}
+            />
+            <button
+              type="button"
+              className="u2-btn ghost sm icon-only u2-gate-eye"
+              aria-label={showProvKey ? '隐藏 API Key' : '显示 API Key'}
+              title={showProvKey ? '隐藏 API Key' : '显示 API Key'}
+              onClick={() => setShowProvKey((v) => !v)}
+            >
+              <V2Icon name={showProvKey ? 'eye-off' : 'eye'} size={14} />
+            </button>
+          </div>
         </Field>
       </Drawer>
 
@@ -1068,7 +1162,27 @@ export function V2Providers({ ui: u, notify, onNavigate: _onNavigate }: { ui: UI
         }
       >
         <Field label="API Key" htmlFor="cred-key" hint="保存密钥不会影响页面上其他未保存的改动。">
-          <input id="cred-key" className="u2-input mono" type="password" autoComplete="new-password" data-autofocus value={keyValue} onChange={(e) => setKeyValue(e.target.value)} />
+          <div className="u2-gate-pass-wrap">
+            <input
+              id="cred-key"
+              className="u2-input mono"
+              type={showCredKey ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder="sk-…"
+              data-autofocus
+              value={keyValue}
+              onChange={(e) => setKeyValue(e.target.value)}
+            />
+            <button
+              type="button"
+              className="u2-btn ghost sm icon-only u2-gate-eye"
+              aria-label={showCredKey ? '隐藏 API Key' : '显示 API Key'}
+              title={showCredKey ? '隐藏 API Key' : '显示 API Key'}
+              onClick={() => setShowCredKey((v) => !v)}
+            >
+              <V2Icon name={showCredKey ? 'eye-off' : 'eye'} size={14} />
+            </button>
+          </div>
         </Field>
       </Drawer>
 

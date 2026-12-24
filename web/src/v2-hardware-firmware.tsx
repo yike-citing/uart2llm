@@ -212,10 +212,10 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
                 <div className="u2-input-group">
                   <select id="flash-port" className="u2-select mono" value={flashPort} disabled={u.blocked} onChange={(e) => setFlashPort(e.target.value)}>
                     <option value="">请选择串口…</option>
-                    {ports.map((p) => (
+                    {ports.map((p, idx) => (
                       <option key={String(p.name)} value={String(p.name)}>
                         {String(p.name)} · {portKindLabel(p)}
-                        {p.recommended ? '（推荐）' : ''}
+                        {idx === 0 && p.recommended ? '（推荐）' : ''}
                       </option>
                     ))}
                   </select>
@@ -223,6 +223,9 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
                     <V2Icon name="refresh" size={15} />
                   </button>
                 </div>
+                {ports.filter((p) => p.kind === 'esp32_native_usb').length >= 2 && (
+                  <span className="u2-hint">检测到多个原生 USB 口：刷机前不确定哪个是目标板时，请先拔插一下开发板并点击右侧刷新，消失再出现的即为目标端口。</span>
+                )}
               </Field>
               <KV
                 label="内置固件"
@@ -235,7 +238,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
                 <V2Icon name="bolt" size={15} />
                 {flash.phase === 'error' ? '重新刷写' : '开始刷写'}
               </button>
-              <span className="u2-hint">刷写完成后会自动连接并完成加密配对。</span>
+              <span className="u2-hint">刷写约需 1 分钟，期间请勿拔线；完成后会自动连接并完成加密配对。不确定是否空板？可先到「连接」页试连一次。点击后会弹出确认提示。</span>
             </div>
           </div>
         ) : flash.phase === 'running' ? (
@@ -345,10 +348,12 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
         </Card>
       </section>
 
+      <details className="u2-advanced">
+        <summary>展开设备维护日志（完整历史请在「用量与日志 → 运行日志」查看）</summary>
       <Card
         variant="flush"
         title="运行日志"
-        sub="主机与开发板最近的运行日志（不含对话内容或密钥）。完整历史也可在「用量与日志 → 运行日志」查看。"
+        sub="主机与开发板最近的运行日志（不含对话内容或密钥）。"
         actions={
           <div className="row wrap">
             <Segmented
@@ -402,7 +407,9 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
                         <Badge tone={e._src === 'ESP32' ? 'accent' : 'neutral'}>{String(e._src)}</Badge>
                       </td>
                       <td>
-                        <Badge tone={levelTone(lv)}>{lv}</Badge>
+                        <Badge tone={levelTone(lv)}>
+                          {/err|fail/i.test(lv) ? '错误' : /warn/i.test(lv) ? '警告' : /^info$/i.test(lv) ? '信息' : /^debug$/i.test(lv) ? '调试' : lv}
+                        </Badge>
                       </td>
                       <td className="break">{String(e.message || e.detail || '—')}</td>
                     </tr>
@@ -413,6 +420,7 @@ export function HardwareFirmware({ ui: u, notify }: { ui: UIContext; notify: Not
           </div>
         )}
       </Card>
+      </details>
     </>
   );
 }

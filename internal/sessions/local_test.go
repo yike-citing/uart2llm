@@ -79,4 +79,30 @@ func TestCodexSkipsEnvironmentContextForTitle(t *testing.T) {
 	if len(list) != 1 || list[0].Title != "帮我排查串口超时问题" {
 		t.Fatalf("expected cleaned Codex title, got %+v", list)
 	}
+
+	// File-context header skipped in favor of actual prompt.
+	filesContent := `{"type":"session_meta","timestamp":"2026-12-24T01:05:00Z","payload":{"cwd":"D:/work","model":"gpt-5"}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-12-24T01:05:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"\n# Files mentioned by the user:\n- D:/work/main.go\n\n帮我解释这个文件"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(codexSess, "rollout-files.jsonl"), []byte(filesContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Guardian review prompt gets friendly Chinese label.
+	guardianContent := `{"type":"session_meta","timestamp":"2026-12-24T01:06:00Z","payload":{"cwd":"D:/work","model":"gpt-5"}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-12-24T01:06:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The following is the Codex agent history whose request action you are assessing."}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(codexSess, "rollout-guardian.jsonl"), []byte(guardianContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list2 := sc.List("codex", 10)
+	foundFiles, foundGuardian := false, false
+	for _, s := range list2 {
+		if s.Title == "帮我解释这个文件" {
+			foundFiles = true
+		}
+		if s.Title == "[Codex 安全审查子会话]" {
+			foundGuardian = true
+		}
+	}
+	if !foundFiles || !foundGuardian {
+		t.Fatalf("expected cleaned file & guardian titles, got %+v", list2)
+	}
 }

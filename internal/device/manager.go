@@ -82,6 +82,12 @@ func (m *Manager) Connect(ctx context.Context, name string, baud int, flow bool)
 	m.op.Lock()
 	defer m.op.Unlock()
 	m.disconnect()
+	m.mu.Lock()
+	m.port = name
+	m.baud = baud
+	m.flow = flow
+	m.lastError = ""
+	m.mu.Unlock()
 	p, e := serialport.Open(name, baud, flow)
 	if e != nil {
 		m.fail(e)

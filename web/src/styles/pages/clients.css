@@ -12,12 +12,24 @@
   border-color: color-mix(in srgb, var(--ok) 35%, transparent);
 }
 
+.u2-client-path-wrap {
+  min-height: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .u2-client-path {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: var(--fs-xs);
   color: var(--text-muted);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .u2-client-path svg {

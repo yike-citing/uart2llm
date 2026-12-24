@@ -13,7 +13,7 @@ const clientMeta: Record<string, { title: string; blurb: string; pathHint: strin
 export function localizeClientWarning(w: string): string {
   const s = w.trim();
   if (/^Codex 0\.159\.0 matches/i.test(s)) return 'Codex 0.159.0 与已验证的配置模板一致，重启后请确认实际运行正常。';
-  if (/^Codex CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 Codex CLI，将直接写入用户级 config.toml 与模型目录。';
+  if (/^Codex CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 Codex 命令行（已发现配置目录），仍可直接写入用户级 config.toml 与模型目录。';
   if (/^Codex .+ has not been separately verified/i.test(s)) return '当前 Codex 版本未经单独模板验证，如遇行为差异请查看配置预览。';
   if (/^Claude Code 2\.1\.243 matches/i.test(s)) return 'Claude Code 2.1.243 与已验证的模型列表模板一致，重启后请确认实际效果。';
   if (/^Claude Code CLI version was not detected/i.test(s)) return '未在系统 PATH 中检测到 Claude Code CLI，将直接写入用户级 settings.json。';
@@ -47,6 +47,31 @@ function localizeFileAction(action: string): string {
   return action;
 }
 
+function renderDiffAfter(field: string, raw: string | undefined): React.ReactNode {
+  if (!raw || raw === '[redacted]' || raw === '[absent]' || raw === '[value omitted: large field]' || raw === '[native model catalog]') {
+    return localizeDiffValue(raw);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 80 && trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const count = Object.keys(parsed as Record<string, unknown>).length;
+        const summary = field.endsWith('.models') ? `已包含 ${count} 个模型定义（点击展开 / 收起 JSON）` : `已包含 ${count} 项配置（点击展开 / 收起 JSON）`;
+        return (
+          <details className="u2-advanced" style={{ textAlign: 'left' }}>
+            <summary style={{ padding: '6px 10px', fontSize: 'var(--fs-xs)' }}>{summary}</summary>
+            <pre className="u2-code-block" style={{ maxHeight: 240, fontSize: 11 }}>{JSON.stringify(parsed, null, 2)}</pre>
+          </details>
+        );
+      }
+    } catch {
+      /* fallback to plain string */
+    }
+  }
+  return localizeDiffValue(raw).replace(/([\\/])/g, '$1\u200b');
+}
+
 export type ClientSelection = { model: string; fast: string; wire: string };
 
 /** Describes what "应用" would change compared with the currently bound configuration. */
@@ -72,6 +97,7 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
   const confirm = useConfirm();
   const [clients, setClients] = useState<Client[]>([]);
   const [catalogByClient, setCatalogByClient] = useState<Record<string, CatalogModel[]>>({});
+  const [providerReadyMap, setProviderReadyMap] = useState<Record<string, boolean>>({});
   const [revision, setRevision] = useState(0);
   const [modelSel, setModelSel] = useState<Record<string, string>>({});
   const [fastSel, setFastSel] = useState<Record<string, string>>({});
@@ -91,12 +117,22 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cliRes, codexCat, claudeCat, openCat] = await Promise.all([
+      const [cliRes, codexCat, claudeCat, openCat, provRes] = await Promise.all([
         withDeadline((s) => request('/clients', 'GET', undefined, s)),
         withDeadline((s) => request('/catalog?client=codex&switchboard=1', 'GET', undefined, s)),
         withDeadline((s) => request('/catalog?client=claude&switchboard=1', 'GET', undefined, s)),
         withDeadline((s) => request('/catalog?client=opencode&switchboard=1', 'GET', undefined, s)),
+        withDeadline((s) => request('/providers', 'GET', undefined, s)).catch(() => null),
       ]);
+      if (provRes) {
+        const provList = Array.isArray(object(provRes).providers) ? (object(provRes).providers as Record<string, unknown>[]) : [];
+        const pMap: Record<string, boolean> = {};
+        for (const p of provList) {
+          const pid = String(p.id || '').trim();
+          if (pid) pMap[pid] = Boolean(p.credential_set || p.ready);
+        }
+        setProviderReadyMap(pMap);
+      }
       const list = (v: unknown) => (Array.isArray((v as { models?: CatalogModel[] })?.models) ? (v as { models: CatalogModel[] }).models : []);
       const cliList = Array.isArray((cliRes as { clients?: Client[] })?.clients) ? (cliRes as { clients: Client[] }).clients : [];
       const cats: Record<string, CatalogModel[]> = { codex: list(codexCat), claude: list(claudeCat), opencode: list(openCat) };
@@ -180,8 +216,11 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
   const applySwitch = async (c: Client) => {
     const devNet = object(u.state.device?.network);
     const deviceReady = Boolean(u.state.connected && u.state.paired && u.isFresh && devNet.connected);
-    if (!deviceReady || !c.available) {
+    const selModel = (catalogByClient[c.id] || []).find((m) => m.public_model === modelSel[c.id]);
+    const missingKey = Boolean(selModel?.provider_id && providerReadyMap[selModel.provider_id] === false);
+    if (!deviceReady || !c.available || missingKey) {
       const reasons: string[] = [];
+      if (missingKey) reasons.push(`所选模型所属服务商「${selModel?.provider_name || selModel?.provider_id}」尚未配置 API Key，接管后暂时无法调用模型。`);
       if (!deviceReady) reasons.push('当前开发板尚未连接或未连上外网，此时接管会导致该工具暂时无法调用大模型（可随时点击「恢复原配置」还原）。');
       if (!c.available) reasons.push(`未在系统 PATH 中检测到 ${titleOf(c)} 命令，仍可提前写入本地配置文件。`);
       const ok = await confirm({
@@ -189,6 +228,7 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
         message: reasons.join('\n'),
         confirmText: '仍要接管',
         cancelText: '暂不接管',
+        tone: 'danger',
       });
       if (!ok) return;
     }
@@ -285,7 +325,7 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
             const stateDrifted = c.state === 'drifted' || c.binding?.state === 'drifted';
             const canRestore = Boolean(c.binding && c.binding.state !== 'unconfigured' && c.binding.state !== 'restored');
             const badgeTone = stateError ? 'bad' : stateDrifted ? 'warn' : bound ? 'ok' : c.available ? 'neutral' : 'warn';
-            const badgeLabel = stateError ? '配置异常' : stateDrifted ? '外部已改动' : bound ? '已接管' : c.available ? '未接管' : '未安装';
+            const badgeLabel = stateError ? '配置异常' : stateDrifted ? '外部已改动' : bound ? '已接管' : !c.available ? '未安装' : '未接管';
             const sel: ClientSelection = { model: modelSel[c.id] || '', fast: fastSel[c.id] || '', wire: wireSel[c.id] || '' };
             const pending = clientPendingChange(c, sel);
             const selectedObj = models.find((m) => m.public_model === sel.model);
@@ -308,9 +348,16 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                   </Badge>
                 </div>
 
-                <div className="u2-client-path mono truncate" title={c.config_path || meta.pathHint}>
-                  <V2Icon name="logs" size={13} />
-                  {c.config_path || meta.pathHint}
+                <div className="u2-client-path-wrap">
+                  <div className="u2-client-path mono" title={c.config_path || meta.pathHint}>
+                    <V2Icon name="logs" size={13} />
+                    <span className="truncate">{c.config_path || meta.pathHint}</span>
+                  </div>
+                  {c.available && !c.version && !bound ? (
+                    <span className="u2-hint">已检测到配置目录（未在 PATH 检测到命令行）</span>
+                  ) : !c.available && !bound ? (
+                    <span className="u2-hint">未检测到配置目录与命令行（可提前新建用户级配置）</span>
+                  ) : null}
                 </div>
 
                 <div className="u2-client-state">
@@ -356,7 +403,6 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                         {models.map((m) => (
                           <option key={m.id} value={m.public_model}>
                             {m.public_model} — {m.provider_name}
-                            {m.bridged ? '（桥接）' : ''}
                           </option>
                         ))}
                       </select>
@@ -398,6 +444,11 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                   </div>
                 )}
 
+                {selectedObj?.provider_id && providerReadyMap[selectedObj.provider_id] === false ? (
+                  <Banner tone="warn">
+                    所选模型所属服务商「{selectedObj.provider_name || selectedObj.provider_id}」尚未配置 API Key，请先前往「模型服务」补充密钥。
+                  </Banner>
+                ) : null}
                 {c.message && (stateError || stateDrifted) ? <Banner tone={stateError ? 'bad' : 'warn'}>{c.message}</Banner> : null}
                 {c.binding?.warnings?.length ? (
                   <Banner tone="warn" title="注意事项">
@@ -417,7 +468,13 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                   <button type="button" className="u2-btn sm" disabled={disabled || !sel.model} onClick={() => void previewPlan(c)}>
                     预览改动
                   </button>
-                  <button type="button" className="u2-btn primary sm" disabled={disabled || !sel.model || !pending.changed} onClick={() => void applySwitch(c)}>
+                  <button
+                    type="button"
+                    className={`u2-btn ${c.available || bound ? 'primary ' : ''}sm`}
+                    disabled={disabled || !sel.model || !pending.changed}
+                    title={!c.available && !bound ? '未检测到命令行安装，点击可提前写入配置文件' : undefined}
+                    onClick={() => void applySwitch(c)}
+                  >
                     {busy ? '写入中…' : bound ? '应用' : '一键接管'}
                   </button>
                 </div>
@@ -497,7 +554,8 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
       <Drawer
         open={Boolean(plan)}
         title={`改动预览 · ${plan ? clientMeta[plan.client_id]?.title || plan.client_id : ''}`}
-        subtitle={plan ? `目标模型 ${plan.model} · 配置版本 r${plan.revision}${plan.restart_required ? ' · 需重启客户端生效' : ''}` : ''}
+        subtitle={plan ? `目标模型 ${plan.model}${plan.revision > 0 ? ` · 配置版本 r${plan.revision}` : ''}${plan.restart_required ? ' · 需重启客户端生效' : ''}` : ''}
+        width={780}
         onClose={() => setPlan(null)}
         footer={
           <>
@@ -522,36 +580,49 @@ export function V2Clients({ ui: u, notify, onNavigate }: { ui: UIContext; notify
                 </ul>
               </Banner>
             ) : null}
-            {plan.files.map((f) => (
-              <Card key={f.path} variant="flush" title={<span className="mono text-sm break">{f.path}</span>} actions={<Badge tone="accent">{localizeFileAction(f.action)}</Badge>}>
-                {f.changes.length === 0 ? (
-                  <p className="u2-hint" style={{ padding: '0 20px 16px' }}>
-                    内容无需变更或将完整生成。
-                  </p>
-                ) : (
-                  <div className="u2-table-wrap">
-                    <table className="u2-table">
-                      <thead>
-                        <tr>
-                          <th>字段</th>
-                          <th>原值</th>
-                          <th>新值（已脱敏）</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {f.changes.map((ch, idx) => (
-                          <tr key={`${ch.field}-${idx}`}>
-                            <td className="mono">{ch.field}</td>
-                            <td className="mono muted">{localizeDiffValue(ch.before)}</td>
-                            <td className="mono text-accent">{localizeDiffValue(ch.after)}</td>
+            {plan.files.map((f) => {
+              const isCatalogOnly = f.changes.length === 1 && f.changes[0].after === '[native model catalog]';
+              return (
+                <Card key={f.path} variant="flush" title={<span className="mono text-sm break">{f.path}</span>} actions={<Badge tone="accent">{localizeFileAction(f.action)}</Badge>}>
+                  {f.changes.length === 0 ? (
+                    <p className="u2-hint" style={{ padding: '0 20px 16px' }}>
+                      内容无需变更或将完整生成。
+                    </p>
+                  ) : isCatalogOnly ? (
+                    <p className="u2-hint" style={{ padding: '0 20px 16px', lineHeight: 1.6 }}>
+                      将自动生成原生模型能力目录文件（包含已发布模型的上下文窗口、输出上限与工具调用支持），不会修改你的其他配置。
+                    </p>
+                  ) : (
+                    <div className="u2-table-wrap">
+                      <table className="u2-table">
+                        <thead>
+                          <tr>
+                            <th>字段</th>
+                            <th className="u2-diff-nowrap">原值</th>
+                            <th>新值（已脱敏）</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Card>
-            ))}
+                        </thead>
+                        <tbody>
+                          {f.changes.map((ch, idx) => (
+                            <tr key={`${ch.field}-${idx}`}>
+                              <td className="mono" style={{ verticalAlign: 'top', wordBreak: 'normal', overflowWrap: 'break-word', minWidth: 200 }}>
+                                {ch.field.replace(/([._])/g, '$1\u200b')}
+                              </td>
+                              <td className={`mono muted ${ch.before === '[absent]' || ch.before === '[redacted]' ? 'u2-diff-nowrap' : ''}`} style={{ verticalAlign: 'top' }}>
+                                {localizeDiffValue(ch.before)}
+                              </td>
+                              <td className={`mono text-accent ${ch.after === '[redacted]' ? 'u2-diff-nowrap' : ''}`} style={{ verticalAlign: 'top', wordBreak: 'normal', overflowWrap: 'break-word' }}>
+                                {renderDiffAfter(ch.field, ch.after)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
           </>
         )}
       </Drawer>

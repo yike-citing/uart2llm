@@ -5,8 +5,9 @@
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--sp-3);
+  align-items: stretch;
 }
 
 .u2-setup-step {
@@ -135,5 +136,11 @@
   }
   .u2-linkpath-node {
     flex: 1 1 160px;
+  }
+}
+
+@media (max-height: 820px) {
+  .u2-setup-step {
+    padding: 10px 12px;
   }
 }

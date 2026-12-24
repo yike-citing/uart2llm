@@ -391,12 +391,48 @@ func extractMessageContent(raw json.RawMessage) string {
 func cleanUserPromptTitle(text string) string {
 	cleaned := xmlInjectedBlock.ReplaceAllString(text, "\n")
 	cleaned = agentsHeaderRE.ReplaceAllString(cleaned, "\n")
-	for _, line := range strings.Split(cleaned, "\n") {
+	trimmedAll := strings.TrimSpace(cleaned)
+	if strings.HasPrefix(trimmedAll, "The following is the Codex agent history") {
+		return "[Codex 安全审查子会话]"
+	}
+	lines := strings.Split(cleaned, "\n")
+	inFilesBlock := false
+	firstFileName := ""
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || pureXMLTagLineRE.MatchString(trimmed) {
 			continue
 		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "# files mentioned by the user") || strings.HasPrefix(lower, "## files mentioned by the user") {
+			inFilesBlock = true
+			continue
+		}
+		if inFilesBlock {
+			if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "`") ||
+				(len(trimmed) >= 3 && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) ||
+				strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "## ") {
+				if firstFileName == "" && !strings.HasPrefix(trimmed, "#") {
+					candidate := strings.TrimSpace(strings.TrimLeft(trimmed, "-*`"))
+					candidate = strings.TrimRight(candidate, "`")
+					if idx := strings.LastIndexAny(candidate, `/\`); idx >= 0 && idx+1 < len(candidate) {
+						candidate = candidate[idx+1:]
+					}
+					if candidate != "" {
+						firstFileName = candidate
+					}
+				}
+				continue
+			}
+			inFilesBlock = false
+		}
+		if strings.HasPrefix(lower, "# user request") || strings.HasPrefix(lower, "## user request") || strings.HasPrefix(lower, "# request:") {
+			continue
+		}
 		return trimmed
+	}
+	if firstFileName != "" {
+		return "文件上下文会话（" + firstFileName + "）"
 	}
 	return ""
 }

@@ -3,7 +3,12 @@
 package credentials
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -24,11 +29,42 @@ type credential struct {
 	Attributes              uintptr
 	TargetAlias, UserName   *uint16
 }
-type Windows struct{}
+type Windows struct {
+	prefix string
+}
 
-func New(string) (Store, error) { return Windows{}, nil }
-func (Windows) Get(key string) (string, error) {
-	p, e := syscall.UTF16PtrFromString("uart2llm/" + key)
+func defaultAppDataDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(base, "uart2llm"))
+}
+
+// New isolates non-default UART2LLM_DATA_DIR sandboxes with a hashed prefix
+// while keeping the default %APPDATA%\uart2llm target name unchanged for
+// backward compatibility with existing saved credentials.
+func New(dir string) (Store, error) {
+	prefix := "uart2llm/"
+	if trimmed := strings.TrimSpace(dir); trimmed != "" {
+		cleanDir := filepath.Clean(trimmed)
+		defDir := defaultAppDataDir()
+		if defDir == "" || !strings.EqualFold(cleanDir, defDir) {
+			sum := sha256.Sum256([]byte(strings.ToLower(cleanDir)))
+			prefix = "uart2llm-" + hex.EncodeToString(sum[:4]) + "/"
+		}
+	}
+	return Windows{prefix: prefix}, nil
+}
+func (w Windows) target(key string) string {
+	p := w.prefix
+	if p == "" {
+		p = "uart2llm/"
+	}
+	return p + key
+}
+func (w Windows) Get(key string) (string, error) {
+	p, e := syscall.UTF16PtrFromString(w.target(key))
 	if e != nil {
 		return "", e
 	}
@@ -46,8 +82,8 @@ func (Windows) Get(key string) (string, error) {
 	}
 	return string(unsafe.Slice(c.Blob, int(c.BlobSize))), nil
 }
-func (Windows) Set(key, value string) error {
-	p, e := syscall.UTF16PtrFromString("uart2llm/" + key)
+func (w Windows) Set(key, value string) error {
+	p, e := syscall.UTF16PtrFromString(w.target(key))
 	if e != nil {
 		return e
 	}
@@ -65,8 +101,8 @@ func (Windows) Set(key, value string) error {
 	}
 	return nil
 }
-func (Windows) Delete(key string) error {
-	p, e := syscall.UTF16PtrFromString("uart2llm/" + key)
+func (w Windows) Delete(key string) error {
+	p, e := syscall.UTF16PtrFromString(w.target(key))
 	if e != nil {
 		return e
 	}

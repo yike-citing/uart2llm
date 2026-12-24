@@ -38,10 +38,14 @@ export type Notify = (kind: 'ok' | 'bad', text: string) => void;
 
 export async function copyText(value: string) {
   if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext !== false) {
-    await navigator.clipboard.writeText(value);
-    return;
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      // Fallback to execCommand when clipboard API fails (e.g. unfocused document).
+    }
   }
-  if (typeof document === 'undefined') throw new Error('当前环境不支持复制。');
+  if (typeof document === 'undefined') throw new Error('复制失败，请手动选中复制。');
   const area = document.createElement('textarea');
   area.value = value;
   area.setAttribute('readonly', '');
@@ -49,9 +53,15 @@ export async function copyText(value: string) {
   area.style.opacity = '0';
   document.body.appendChild(area);
   area.select();
-  const ok = document.execCommand('copy');
-  document.body.removeChild(area);
-  if (!ok) throw new Error('当前浏览器环境不支持自动复制，请手动选择复制。');
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(area);
+  }
+  if (!ok) throw new Error('复制失败，请手动选中复制。');
 }
 
 /* ==========================================================================
@@ -85,6 +95,7 @@ const ICON_PATHS: Record<string, string> = {
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-4.35-4.35',
   sliders: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
   eye: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  'eye-off': 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22',
   copy: 'M9 8h11v13H9zM5 16H3V3h11v2',
   check: 'M5 12l4 4L19 6',
   close: 'M18 6 6 18M6 6l12 12',
@@ -751,10 +762,17 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       }),
     [],
   );
-  const settle = (value: boolean) => {
-    request?.resolve(value);
-    setRequest(null);
-  };
+  const settle = useCallback((value: boolean) => {
+    setRequest((prev) => {
+      prev?.resolve(value);
+      return null;
+    });
+  }, []);
+  useEffect(() => {
+    const onHash = () => settle(false);
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [settle]);
   const danger = request?.tone === 'danger';
   return (
     <ConfirmContext.Provider value={confirm}>
@@ -781,10 +799,13 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Popover open state that closes on outside click and Escape. */
-export function usePopover() {
+/** Popover open state that closes on outside click, Escape, and route changes. */
+export function usePopover(closeKey?: string) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    setOpen(false);
+  }, [closeKey]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: Event) => {
@@ -829,6 +850,7 @@ export function AreaChart({
   labels,
   unit = '',
   emptyText = '暂无样本数据，发起请求或连接设备后自动绘制。',
+  emptyAction,
   height = 200,
   legendMode = 'last',
   formatValue,
@@ -837,12 +859,31 @@ export function AreaChart({
   labels?: string[];
   unit?: string;
   emptyText?: string;
+  emptyAction?: React.ReactNode;
   height?: number;
   legendMode?: 'last' | 'sum';
   formatValue?: (v: number) => string;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [measuredW, setMeasuredW] = useState(640);
   const [hover, setHover] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w >= 240) setMeasuredW(w);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const chartW = Math.max(360, measuredW);
   const flat = series.flatMap((s) => s.values).filter((v): v is number => v !== null && Number.isFinite(v));
   const maxVal = Math.max(1, ...flat);
   const minVal = Math.min(0, ...flat);
@@ -850,11 +891,11 @@ export function AreaChart({
   const rawCount = Math.max(0, ...series.map((s) => s.values.length));
   const count = Math.max(1, rawCount);
 
-  const left = 44;
-  const right = 628;
+  const left = 48;
+  const right = chartW - 14;
   const top = 12;
   const bottom = height - 26;
-  const plotW = right - left;
+  const plotW = Math.max(1, right - left);
   const plotH = bottom - top;
 
   const coordX = (i: number) => (count <= 1 ? left + plotW / 2 : left + (i / (count - 1)) * plotW);
@@ -898,13 +939,13 @@ export function AreaChart({
       setHover(0);
       return;
     }
-    const x = ((e.clientX - rect.left) / rect.width) * 640;
+    const x = ((e.clientX - rect.left) / rect.width) * chartW;
     const idx = Math.round(((x - left) / plotW) * (count - 1));
     setHover(idx >= 0 && idx < count ? idx : null);
   };
 
   return (
-    <div className="u2-chart-wrap">
+    <div className="u2-chart-wrap" ref={wrapRef}>
       <div className="u2-chart-legend">
         {series.map((s) => {
           const valid = s.values.filter((v): v is number => v !== null && Number.isFinite(v));
@@ -932,11 +973,13 @@ export function AreaChart({
         <div className="u2-chart-empty" style={{ height }}>
           <V2Icon name="pulse" size={22} />
           <span>{emptyText}</span>
+          {emptyAction}
         </div>
       ) : (
         <svg
-          viewBox={`0 0 640 ${height}`}
+          viewBox={`0 0 ${chartW} ${height}`}
           width="100%"
+          height={height}
           role="img"
           aria-label={series.map((s) => s.label).join(' / ')}
           onMouseMove={onMove}
@@ -956,7 +999,7 @@ export function AreaChart({
             return (
               <g key={t}>
                 <line x1={left} x2={right} y1={y} y2={y} style={{ stroke: 'var(--grid-line)' }} strokeDasharray={t === 0 ? undefined : '3 4'} />
-                <text x={left - 8} y={y + 4} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+                <text x={left - 8} y={y + 4} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="11" className="mono">
                   {compactNumber(val)}
                 </text>
               </g>
@@ -985,16 +1028,16 @@ export function AreaChart({
               })}
             </g>
           )}
-          <text x={singleBucket ? left + plotW / 2 : left} y={height - 6} textAnchor={singleBucket ? 'middle' : 'start'} style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+          <text x={singleBucket ? left + plotW / 2 : left} y={height - 6} textAnchor={singleBucket ? 'middle' : 'start'} style={{ fill: 'var(--text-muted)' }} fontSize="11" className="mono">
             {firstLabel}
           </text>
           {midLabel && (
-            <text x={(left + right) / 2} y={height - 6} textAnchor="middle" style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+            <text x={(left + right) / 2} y={height - 6} textAnchor="middle" style={{ fill: 'var(--text-muted)' }} fontSize="11" className="mono">
               {midLabel}
             </text>
           )}
           {lastLabel && (
-            <text x={right} y={height - 6} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="10.5" className="mono">
+            <text x={right} y={height - 6} textAnchor="end" style={{ fill: 'var(--text-muted)' }} fontSize="11" className="mono">
               {lastLabel}
             </text>
           )}

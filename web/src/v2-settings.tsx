@@ -135,84 +135,89 @@ export function V2Settings({
         <ThemeGrid value={theme} onChange={onTheme} />
       </Card>
 
-      <Card
-        title="连接池与并发"
-        sub="开启连接池可复用上游 TLS 连接，显著减少经串口建立连接的耗时。"
-        icon="gauge"
-        footer={
-          <>
-            {poolDirty && <span className="u2-hint grow">有未保存的修改</span>}
-            <button
-              type="button"
-              className="u2-btn ghost sm"
-              disabled={!poolDirty || u.blocked}
-              onClick={() => {
-                setPool(poolDrafts(host));
-                setPoolErrors({});
-              }}
-            >
-              还原
-            </button>
-            <button type="button" className="u2-btn primary sm" disabled={!poolDirty || u.blocked} onClick={() => void savePool()}>
-              保存
-            </button>
-          </>
-        }
-      >
-        <ToggleSwitch label={fieldOf('pool_enabled').label} checked={Boolean(pool.pool_enabled)} disabled={u.blocked} onChange={(v) => setPool((p) => ({ ...p, pool_enabled: v }))} />
-        <div className="u2-form-grid">{POOL_KEYS.map(numberField)}</div>
-      </Card>
-
-      <Card
-        title="本机监听地址"
-        sub="只允许绑定 localhost / 127.0.0.1 / [::1]；修改后需重启后台才会生效。"
-        icon="server"
-        footer={
-          <>
-            {listenDirty && <span className="u2-hint grow">有未保存的修改</span>}
-            <button
-              type="button"
-              className="u2-btn ghost sm"
-              disabled={!listenDirty || u.blocked}
-              onClick={() => {
-                setListen({ api_listen: String(host.api_listen || ''), admin_listen: String(host.admin_listen || '') });
-                setListenErrors({});
-              }}
-            >
-              还原
-            </button>
-            <button type="button" className="u2-btn primary sm" disabled={!listenDirty || u.blocked} onClick={() => void saveListen()}>
-              保存
-            </button>
-          </>
-        }
-      >
-        {u.config.restart_required && (
-          <Banner tone="warn" title="需要重启后台">
-            新地址已保存，重启后生效。当前生效：API {String(eff.api_listen || '—')} · 管理 {String(eff.admin_listen || '—')}
-          </Banner>
-        )}
-        <div className="u2-form-grid">
-          {LISTEN_KEYS.map((key) => {
-            const f = fieldOf(key);
-            const err = listenErrors[key];
-            return (
-              <Field key={key} label={f.label} hint={f.hint} error={err} htmlFor={`set-${key}`}>
-                <input
-                  id={`set-${key}`}
-                  className={`u2-input mono ${err ? 'invalid' : ''}`}
-                  disabled={u.blocked}
-                  value={String(listen[key] ?? '')}
-                  onChange={(e) => {
-                    setListen((l) => ({ ...l, [key]: e.target.value }));
-                    setListenErrors((er) => ({ ...er, [key]: '' }));
+      <details className="u2-advanced" open={Boolean(u.config.restart_required || poolDirty || listenDirty)}>
+        <summary>高级代理与网络设置（普通办公用户无需修改）</summary>
+        <div className="stack-lg">
+          <Card
+            title="连接池与并发"
+            sub="开启连接池可复用上游 TLS 连接，显著减少经串口建立连接的耗时。"
+            icon="gauge"
+            footer={
+              <>
+                {poolDirty && <span className="u2-hint grow">有未保存的修改</span>}
+                <button
+                  type="button"
+                  className="u2-btn ghost sm"
+                  disabled={!poolDirty || u.blocked}
+                  onClick={() => {
+                    setPool(poolDrafts(host));
+                    setPoolErrors({});
                   }}
-                />
-              </Field>
-            );
-          })}
+                >
+                  还原
+                </button>
+                <button type="button" className="u2-btn primary sm" disabled={!poolDirty || u.blocked} onClick={() => void savePool()}>
+                  保存
+                </button>
+              </>
+            }
+          >
+            <ToggleSwitch label={fieldOf('pool_enabled').label} checked={Boolean(pool.pool_enabled)} disabled={u.blocked} onChange={(v) => setPool((p) => ({ ...p, pool_enabled: v }))} />
+            <div className="u2-settings-pool-grid">{POOL_KEYS.map(numberField)}</div>
+          </Card>
+
+          <Card
+            title="本机监听地址"
+            sub="只允许绑定 localhost / 127.0.0.1 / [::1]；修改后需重启后台才会生效。"
+            icon="server"
+            footer={
+              <>
+                {listenDirty && <span className="u2-hint grow">有未保存的修改</span>}
+                <button
+                  type="button"
+                  className="u2-btn ghost sm"
+                  disabled={!listenDirty || u.blocked}
+                  onClick={() => {
+                    setListen({ api_listen: String(host.api_listen || ''), admin_listen: String(host.admin_listen || '') });
+                    setListenErrors({});
+                  }}
+                >
+                  还原
+                </button>
+                <button type="button" className="u2-btn primary sm" disabled={!listenDirty || u.blocked} onClick={() => void saveListen()}>
+                  保存
+                </button>
+              </>
+            }
+          >
+            {u.config.restart_required && (
+              <Banner tone="warn" title="需要重启后台">
+                新地址已保存，重启后生效。当前生效：API {String(eff.api_listen || '—')} · 管理 {String(eff.admin_listen || '—')}
+              </Banner>
+            )}
+            <div className="u2-form-grid">
+              {LISTEN_KEYS.map((key) => {
+                const f = fieldOf(key);
+                const err = listenErrors[key];
+                return (
+                  <Field key={key} label={f.label} hint={f.hint} error={err} htmlFor={`set-${key}`}>
+                    <input
+                      id={`set-${key}`}
+                      className={`u2-input mono ${err ? 'invalid' : ''}`}
+                      disabled={u.blocked}
+                      value={String(listen[key] ?? '')}
+                      onChange={(e) => {
+                        setListen((l) => ({ ...l, [key]: e.target.value }));
+                        setListenErrors((er) => ({ ...er, [key]: '' }));
+                      }}
+                    />
+                  </Field>
+                );
+              })}
+            </div>
+          </Card>
         </div>
-      </Card>
+      </details>
 
       <section className="grid-2 items-start">
         <Card title="关于" icon="info">
@@ -225,7 +230,44 @@ export function V2Settings({
               label="多目标白名单"
               value={!u.state.paired ? '待连接开发板后读取' : capDev.multi_target === true ? '已支持（32 个目标）' : '单目标兼容模式'}
             />
-            <KVRow label="配置版本" value={u.config.revision !== undefined ? `r${String(u.config.revision)}` : '—'} mono />
+            <KVRow
+              label="配置版本"
+              value={
+                u.config.revision === undefined
+                  ? '—'
+                  : Number(u.config.revision) > 0
+                    ? `r${String(u.config.revision)}`
+                    : Array.isArray(object(u.config.provider_catalog).providers) && (object(u.config.provider_catalog).providers as unknown[]).length > 0
+                      ? '本地配置（待同步设备）'
+                      : '初始状态'
+              }
+              mono={Number(u.config.revision || 0) > 0}
+            />
+          </div>
+          <div className="row wrap">
+            <button
+              type="button"
+              className="u2-btn sm"
+              disabled={u.blocked}
+              onClick={() =>
+                void u.run(
+                  async () => {
+                    const data = await request('/diagnostics', 'POST', { action: 'export' });
+                    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'uart2llm-diagnostic.json';
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  },
+                  '诊断包已导出。',
+                  '正在导出诊断包',
+                )
+              }
+            >
+              <V2Icon name="download" size={14} />
+              导出诊断 JSON
+            </button>
           </div>
           <p className="u2-hint">
             快速排障：1. 双口开发板优先插板载「USB」口；2. 全新空板在「设备与网络 → 固件与维护」执行空板一键刷机；3. 在「模型服务」填入 API Key 后即可开始 AI 对话或接管编程工具。

@@ -21,11 +21,10 @@
 `scripts/build-agent.ps1` 兼容 **Windows PowerShell 5.1 与 PowerShell 7**，会自动编译无黑框 `WINDOWS_GUI` 单文件程序、写出 `LICENSES.txt`、复制 `README.md` 并生成 `SHA256SUMS`：
 
 ```powershell
-# 一键构建正式发布目录 dist/release/（推荐）
+# 一键构建正式发布目录 dist/release/（推荐；含 GUI、CLI、LICENSES.txt、README.md 与 SHA256SUMS）
 .\scripts\build-agent.ps1 -Version 0.6.1
 
-# 带标准控制台输出的调试 CLI
-go build -trimpath -ldflags "-s -w -X main.version=0.6.1" -o dist\uart2llm-cli.exe .\cmd\uart2llm
+# 说明：dist/ 根目录仅放置可选开发辅助工具（如 link-bench.exe）与调试副本，正式分发请使用 dist/release/。
 ```
 
 ---

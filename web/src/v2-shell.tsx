@@ -1,7 +1,7 @@
 import React from 'react';
 import { THEMES, ThemeId, resolveTheme } from './theme';
 import { LinkStatus, Tone } from './status';
-import { Badge, Banner, Spinner, StatusDot, V2Icon, usePopover } from './v2-primitives';
+import { Badge, Banner, CopyButton, Spinner, StatusDot, V2Icon } from './v2-primitives';
 
 /* ==========================================================================
    Navigation model
@@ -36,17 +36,28 @@ const toneToBadge = (t: Tone) => (t === 'neutral' ? 'neutral' : t);
    Top bar
    ========================================================================== */
 
-export function StatusChip({ status, onNavigate }: { status: LinkStatus; onNavigate: (to: string) => void }) {
-  const { open, setOpen, anchorRef } = usePopover();
+export function StatusChip({
+  status,
+  open,
+  onToggle,
+  onClose,
+  onNavigate,
+}: {
+  status: LinkStatus;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onNavigate: (to: string) => void;
+}) {
   return (
-    <div className="u2-popover-anchor" ref={anchorRef}>
+    <div className="u2-popover-anchor">
       <button
         type="button"
         className={`u2-status-chip ${status.tone}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         title="查看完整链路状态"
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
       >
         <StatusDot tone={toneToBadge(status.tone)} pulse={status.tone !== 'ok'} />
         <span>{status.label}</span>
@@ -67,7 +78,7 @@ export function StatusChip({ status, onNavigate }: { status: LinkStatus; onNavig
                 type="button"
                 className={`u2-chain-item ${s.tone}`}
                 onClick={() => {
-                  setOpen(false);
+                  onClose();
                   onNavigate(s.target);
                 }}
               >
@@ -120,18 +131,27 @@ export function ThemeGrid({ value, onChange }: { value: ThemeId; onChange: (id: 
   );
 }
 
-export function ThemePicker({ value, onChange }: { value: ThemeId; onChange: (id: ThemeId) => void }) {
-  const { open, setOpen, anchorRef } = usePopover();
+export function ThemePicker({
+  value,
+  open,
+  onToggle,
+  onChange,
+}: {
+  value: ThemeId;
+  open: boolean;
+  onToggle: () => void;
+  onChange: (id: ThemeId) => void;
+}) {
   const scheme = resolveTheme(value);
   return (
-    <div className="u2-popover-anchor" ref={anchorRef}>
+    <div className="u2-popover-anchor">
       <button
         type="button"
         className="u2-btn ghost icon-only"
         title="切换界面主题"
         aria-label="切换界面主题"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
       >
         <V2Icon name={scheme === 'light' || scheme === 'mist' || scheme === 'glacier' ? 'sun' : 'palette'} size={17} />
       </button>
@@ -155,6 +175,7 @@ export function ThemePicker({ value, onChange }: { value: ThemeId; onChange: (id
 
 export function TopBar({
   status,
+  routeKey,
   busyLabel,
   paused,
   canControl,
@@ -166,6 +187,7 @@ export function TopBar({
   onRefresh,
 }: {
   status: LinkStatus | null;
+  routeKey?: string;
   busyLabel: string;
   paused: boolean;
   canControl: boolean;
@@ -176,8 +198,32 @@ export function TopBar({
   onTogglePause: () => void;
   onRefresh: () => void;
 }) {
+  const [openPop, setOpenPop] = React.useState<'status' | 'theme' | null>(null);
+  const barRef = React.useRef<HTMLElement | null>(null);
+  React.useEffect(() => {
+    setOpenPop(null);
+  }, [routeKey]);
+  React.useEffect(() => {
+    if (!openPop) return;
+    const onDown = (e: Event) => {
+      const target = e.target as Node | null;
+      if (barRef.current && target && !barRef.current.contains(target)) setOpenPop(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenPop(null);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openPop]);
+
   return (
-    <header className="u2-topbar">
+    <header className="u2-topbar" ref={barRef}>
       <div className="u2-topbar-left">
         <a
           href="#dashboard"
@@ -195,7 +241,15 @@ export function TopBar({
             <span className="u2-brand-sub">串口安全大模型代理</span>
           </span>
         </a>
-        {status && <StatusChip status={status} onNavigate={onNavigate} />}
+        {status && !(busyLabel.startsWith('正在连接 ') && !status.ready) && (
+          <StatusChip
+            status={status}
+            open={openPop === 'status'}
+            onToggle={() => setOpenPop((p) => (p === 'status' ? null : 'status'))}
+            onClose={() => setOpenPop(null)}
+            onNavigate={onNavigate}
+          />
+        )}
         {busyLabel && (
           <span className="u2-busy-indicator" role="status">
             <Spinner />
@@ -204,7 +258,7 @@ export function TopBar({
         )}
       </div>
       <div className="u2-topbar-right">
-        {canControl && (
+        {canControl && (status?.ready || paused) && (
           <button
             type="button"
             className={`u2-btn sm ${paused ? 'tonal' : 'ghost'}`}
@@ -216,17 +270,24 @@ export function TopBar({
             {paused ? '恢复代理' : '暂停新请求'}
           </button>
         )}
-        <ThemePicker value={theme} onChange={onTheme} />
-        <button
-          type="button"
-          className="u2-btn ghost icon-only"
-          title="立即刷新状态与配置"
-          aria-label="刷新全局状态"
-          disabled={!canControl || busy}
-          onClick={onRefresh}
-        >
-          <V2Icon name="refresh" size={16} />
-        </button>
+        <ThemePicker
+          value={theme}
+          open={openPop === 'theme'}
+          onToggle={() => setOpenPop((p) => (p === 'theme' ? null : 'theme'))}
+          onChange={onTheme}
+        />
+        {canControl && (
+          <button
+            type="button"
+            className="u2-btn ghost icon-only"
+            title="立即刷新状态与配置"
+            aria-label="刷新全局状态"
+            disabled={busy}
+            onClick={onRefresh}
+          >
+            <V2Icon name="refresh" size={16} />
+          </button>
+        )}
       </div>
     </header>
   );
@@ -300,10 +361,10 @@ export function NavRail({
 
 export type Toast = { id: number; kind: 'ok' | 'bad'; text: string };
 
-export function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: number) => void }) {
+export function ToastStack({ toasts, noRail = false, onDismiss }: { toasts: Toast[]; noRail?: boolean; onDismiss: (id: number) => void }) {
   if (!toasts.length) return null;
   return (
-    <div className="u2-toast-stack" aria-live="polite">
+    <div className={`u2-toast-stack${noRail ? ' u2-toast-stack--no-rail' : ''}`} aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`u2-toast ${t.kind}`} role={t.kind === 'bad' ? 'alert' : 'status'}>
           <span className="u2-toast-icon">
@@ -342,7 +403,9 @@ export function ServiceGate({
   onUnlock: () => void;
   onRetry: () => void;
 }) {
+  const [showToken, setShowToken] = React.useState(false);
   const hasToken = token.trim().length > 0;
+  const isWrongToken = Boolean(error && /无效|过期|rejected|invalid_admin_token/i.test(error));
   const submitUnlock = () => {
     if (hasToken) onUnlock();
   };
@@ -351,17 +414,17 @@ export function ServiceGate({
       <span className="u2-gate-icon">{loading ? <Spinner /> : <V2Icon name={isAuthError ? 'lock' : 'alert'} size={26} />}</span>
       <div className="stack-xs">
         <h2 style={{ fontSize: 'var(--fs-xl)' }}>
-          {loading ? '正在连接本机管理服务…' : isAuthError ? '需要验证本机访问权限' : '无法连接本机管理服务'}
+          {loading ? '正在连接本机管理服务…' : isAuthError ? '欢迎使用 UART2LLM' : '无法连接本机管理服务'}
         </h2>
         <p className="secondary">
           {isAuthError
-            ? '推荐方式（免输命令）：右键电脑右下角系统托盘中的蓝色闪电图标 → 点击「打开控制台」，即可自动携带本机票据直接进入。'
+            ? '为保护本机配置安全，请右键电脑右下角系统托盘中的蓝色闪电图标，点击「打开控制台」即可免输令牌直接进入。'
             : '请确认 uart2llm 后台程序正在运行（双击 uart2llm-agent-windows-x64.exe 或从开始菜单启动）。'}
         </p>
       </div>
       {error && !loading && (
-        <Banner tone={isAuthError ? 'warn' : 'bad'} title={isAuthError ? '访问验证未通过' : '连接失败'}>
-          {error}
+        <Banner tone={isAuthError ? (isWrongToken ? 'bad' : 'accent') : 'bad'} title={isAuthError ? (isWrongToken ? '管理员令牌无效' : '尚未解锁当前浏览器') : '连接失败'}>
+          {isAuthError && isWrongToken ? '请核对令牌是否完整、首尾无多余空格，或改从托盘免密进入。' : error}
         </Banner>
       )}
       <form
@@ -370,26 +433,50 @@ export function ServiceGate({
           if (hasToken) onUnlock();
         }}
       >
-        <input
-          type="password"
-          className="u2-input mono"
-          placeholder="管理员令牌（高级：.\uart2llm-agent-windows-x64.exe token admin）"
-          aria-label="管理员令牌"
-          value={token}
-          onChange={(e) => onToken(e.target.value)}
-        />
-        <button type="submit" className={`u2-btn ${hasToken ? 'primary' : ''}`} disabled={unlocking || !hasToken}>
+        <div className="u2-gate-pass-wrap">
+          <input
+            type={showToken ? 'text' : 'password'}
+            className="u2-input mono"
+            placeholder="或在此粘贴本机管理员令牌"
+            aria-label="管理员令牌"
+            value={token}
+            onChange={(e) => onToken(e.target.value)}
+          />
+          <button
+            type="button"
+            className="u2-btn ghost sm icon-only u2-gate-eye"
+            aria-label={showToken ? '隐藏令牌' : '显示令牌'}
+            title={showToken ? '隐藏令牌' : '显示令牌'}
+            onClick={() => setShowToken((v) => !v)}
+          >
+            <V2Icon name={showToken ? 'eye-off' : 'eye'} size={14} />
+          </button>
+        </div>
+        <button type="submit" className="u2-btn primary" disabled={unlocking || !hasToken}>
           {unlocking ? '验证中…' : '令牌解锁'}
         </button>
         <button
           type="button"
-          className={`u2-btn ${hasToken ? '' : 'primary'}`}
+          className={`u2-btn ${isAuthError ? 'ghost' : 'outline'}`}
+          style={isAuthError ? { color: 'var(--text-muted)' } : undefined}
           disabled={loading || unlocking}
           onClick={() => (hasToken ? submitUnlock() : onRetry())}
         >
-          重试连接
+          {isAuthError ? '重新检测状态' : '重试连接'}
         </button>
       </form>
+      {isAuthError && (
+        <details className="u2-advanced" style={{ width: '100%', textAlign: 'left' }}>
+          <summary>开发者：使用命令行获取管理员令牌</summary>
+          <div className="u2-gate-cli-hint">
+            <span>
+              终端运行：<code className="u2-inline-code">.\uart2llm-cli.exe token admin</code>
+            </span>
+            <CopyButton value=".\uart2llm-cli.exe token admin" label="复制命令" size="sm" />
+          </div>
+          <p className="u2-hint" style={{ marginTop: 8 }}>若右下角未见蓝色闪电托盘图标，请关闭命令行窗口并直接双击 uart2llm-agent-windows-x64.exe 启动桌面端。</p>
+        </details>
+      )}
     </section>
   );
 }

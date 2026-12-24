@@ -10,8 +10,15 @@
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
   gap: var(--sp-4);
-  height: calc(100vh - var(--topbar-h) - 170px);
-  min-height: 520px;
+  height: calc(100vh - var(--topbar-h) - 186px);
+  min-height: 500px;
+}
+
+@media (max-width: 1120px) {
+  .u2-chat-layout {
+    grid-template-columns: 204px minmax(0, 1fr);
+    gap: var(--sp-3);
+  }
 }
 
 /* ---------- Sidebar ---------- */
@@ -210,6 +217,138 @@ html[data-family='cupertino'] .u2-chat-sidebar {
   max-width: 240px;
 }
 
+.u2-chat-controls .u2-chat-model-select {
+  min-width: 200px;
+  max-width: 340px;
+}
+
+@media (max-width: 1180px) {
+  .u2-chat-page {
+    gap: var(--sp-2);
+  }
+  .u2-chat-page > .u2-page-head h1 {
+    font-size: var(--fs-xl);
+  }
+  .u2-chat-page > .u2-page-head p {
+    font-size: var(--fs-xs);
+    margin-top: 2px;
+  }
+  .u2-chat-layout {
+    height: calc(100vh - var(--topbar-h) - 168px);
+    min-height: 430px;
+  }
+  .u2-chat-head {
+    gap: var(--sp-2);
+    padding: 8px var(--sp-3);
+    flex-wrap: nowrap;
+  }
+  .u2-chat-title {
+    flex: 1 1 0;
+    min-width: 80px;
+  }
+  .u2-chat-controls {
+    gap: 6px;
+    flex-wrap: nowrap;
+    flex: 0 0 auto;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .u2-chat-controls .u2-chat-model-select {
+    flex: 0 1 180px;
+    min-width: 120px;
+    max-width: 180px;
+  }
+  .u2-chat-controls .u2-select:not(.u2-chat-model-select) {
+    max-width: 122px;
+    flex-shrink: 0;
+  }
+  .u2-chat-export-label {
+    display: none;
+  }
+  .u2-chat-export-btn {
+    border-color: var(--border-subtle);
+  }
+  .u2-chat-banner {
+    padding: var(--sp-2) var(--sp-3) 0;
+  }
+  .u2-chat-banner .u2-banner {
+    padding: 8px 12px;
+  }
+  .u2-chat-scroll {
+    padding: var(--sp-2) var(--sp-3);
+  }
+  .u2-chat-welcome {
+    gap: 6px;
+    padding: 8px var(--sp-2);
+  }
+  .u2-chat-welcome-icon {
+    width: 38px;
+    height: 38px;
+  }
+  .u2-chat-welcome h3 {
+    font-size: var(--fs-lg);
+  }
+  .u2-chat-welcome p {
+    font-size: var(--fs-xs);
+  }
+  .u2-chat-samples {
+    margin-top: 6px;
+    gap: 6px;
+  }
+  .u2-chat-sample {
+    padding: 8px 10px;
+  }
+  .u2-composer-wrap {
+    padding: 8px var(--sp-3);
+  }
+  .u2-composer {
+    padding: 6px 6px 6px 12px;
+  }
+  .u2-composer-hint {
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-height: 820px) {
+  .u2-chat-page > .u2-page-head {
+    align-items: center;
+  }
+  .u2-chat-page > .u2-page-head p {
+    display: none;
+  }
+  .u2-chat-layout {
+    height: calc(100vh - var(--topbar-h) - 134px);
+    min-height: 400px;
+  }
+  .u2-chat-welcome-icon {
+    display: none;
+  }
+  .u2-chat-welcome {
+    gap: 4px;
+    padding: 4px var(--sp-2);
+  }
+  .u2-chat-welcome p {
+    margin: 0;
+  }
+  .u2-chat-banner .u2-banner {
+    padding: 6px 10px;
+    font-size: var(--fs-xs);
+  }
+  .u2-chat-samples {
+    margin-top: 4px;
+    gap: 6px;
+  }
+  .u2-chat-sample {
+    padding: 6px 10px;
+  }
+  .u2-composer-wrap {
+    padding: 6px var(--sp-3);
+  }
+}
+
 .u2-chat-banner {
   padding: var(--sp-3) var(--sp-4) 0;
 }
@@ -236,7 +375,8 @@ html[data-family='cupertino'] .u2-chat-sidebar {
   align-items: center;
   text-align: center;
   gap: var(--sp-3);
-  padding: 6vh var(--sp-2) var(--sp-4);
+  padding: 24px var(--sp-2) var(--sp-4);
+  margin: auto 0;
 }
 
 .u2-chat-welcome-icon {
@@ -285,9 +425,14 @@ html[data-family='cupertino'] .u2-chat-sidebar {
     background var(--dur-fast) var(--ease);
 }
 
-.u2-chat-sample:hover {
+.u2-chat-sample:hover:not(:disabled) {
   border-color: var(--accent-line);
   background: var(--bg-hover);
+}
+
+.u2-chat-sample:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .u2-chat-sample svg {
@@ -497,7 +642,8 @@ html[data-family='material'] .u2-composer {
 
 .u2-composer-input {
   flex: 1;
-  min-height: 24px;
+  box-sizing: border-box;
+  min-height: 32px;
   max-height: 200px;
   overflow-y: hidden;
   border: 0;
@@ -506,8 +652,8 @@ html[data-family='material'] .u2-composer {
   background: transparent;
   color: var(--text-primary);
   font-size: 14px;
-  line-height: 1.6;
-  padding: 6px 0;
+  line-height: 1.45;
+  padding: 5px 0;
 }
 
 .u2-composer-input::placeholder {

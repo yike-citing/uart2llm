@@ -42,9 +42,14 @@ func main() {
 		platform.AttachConsole()
 	}
 	if e := run(os.Args[1:]); e != nil {
-		fmt.Fprintln(os.Stderr, "uart2llm:", e)
+		msg := e.Error()
+		lower := strings.ToLower(msg)
+		if strings.Contains(lower, "connectex") || strings.Contains(lower, "connection refused") {
+			msg = "后台代理未运行，请先双击 uart2llm-agent-windows-x64.exe 启动桌面端，或运行 .\\uart2llm-cli.exe start"
+		}
+		fmt.Fprintln(os.Stderr, "uart2llm:", msg)
 		if len(os.Args) == 1 {
-			platform.ShowError("uart2llm", e.Error())
+			platform.ShowError("uart2llm", msg)
 		}
 		os.Exit(1)
 	}
@@ -266,7 +271,13 @@ func run(args []string) error {
 			body = bytes.NewReader(b)
 			size = int64(len(b))
 		}
-		return printRequest(cfg, secrets, args[1], args[2], body, size)
+		adminPath := args[2]
+		if strings.HasPrefix(adminPath, "/admin/v1/") {
+			adminPath = strings.TrimPrefix(adminPath, "/admin/v1")
+		} else if adminPath == "/admin/v1" {
+			adminPath = "/"
+		}
+		return printRequest(cfg, secrets, args[1], adminPath, body, size)
 	default:
 		return errors.New("unknown command; run uart2llm help")
 	}
@@ -291,18 +302,19 @@ func setUpstreamCredential(c *config.Store, s credentials.Store, protocol, name,
 }
 
 func usage() {
-	fmt.Println(`uart2llm - UART OpenAI gateway
+	fmt.Println(`uart2llm-cli - 串口安全大模型代理命令行工具
+提示：普通办公用户与开发者请直接双击 uart2llm-agent-windows-x64.exe（内置通用固件、免命令行托盘界面）。
 Commands:
   init | serve | start | stop | status | tray | ports | version | licenses
   connect --port COM3 --baud 115200 [--rtscts]
-  pair pairing.json
+  pair pairing.json        (可选，仅用于企业预置锁板模式；普通板自动配对)
   token api|admin
   credentials set-upstream [--protocol openai|chat|responses|anthropic] < key.txt
   config get|schema|confirm|rollback|set patch.json
   firmware firmware.bin
   admin METHOD /path [json-file|-]
-Configuration directory: UART2LLM_DATA_DIR or %APPDATA%/uart2llm.
-API defaults to http://localhost:8765/v1; management to http://localhost:8766.`)
+配置目录：UART2LLM_DATA_DIR 或 %APPDATA%/uart2llm。
+API 默认地址：http://localhost:8765/v1；管理控制台：http://localhost:8766。`)
 }
 
 // The same executable is the desktop launcher, detached daemon and CLI.
@@ -385,7 +397,16 @@ func printRequest(c *config.Store, s credentials.Store, method, path string, bod
 		return e
 	}
 	defer r.Body.Close()
-	_, e = io.Copy(os.Stdout, r.Body)
+	b, e := io.ReadAll(io.LimitReader(r.Body, 4*1024*1024))
+	if e != nil {
+		return e
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, b, "", "  ") == nil {
+		_, e = fmt.Fprintln(os.Stdout, pretty.String())
+		return e
+	}
+	_, e = os.Stdout.Write(b)
 	return e
 }
 func listen(address string) ([]net.Listener, error) {
@@ -534,8 +555,9 @@ func serve(c *config.Store, s credentials.Store) (returnErr error) {
 		}
 	}()
 	a.Log("info", "daemon ready")
-	fmt.Println("API:", a.ActualAPI, "Management:", a.ActualAdmin)
-	fmt.Println("Configuration:", filepath.Join(config.DefaultDir(), "config.json"))
+	fmt.Printf("控制台地址: http://%s\nAPI 地址:   http://%s/v1\n", a.ActualAdmin, a.ActualAPI)
+	fmt.Println("提示: 浏览器打开后若提示需要授权，请运行 .\\uart2llm-cli.exe token admin 获取管理员令牌，或双击 uart2llm-agent-windows-x64.exe 托盘免密进入。")
+	fmt.Println("配置文件:", filepath.Join(config.DefaultDir(), "config.json"))
 	select {
 	case <-ctx.Done():
 	case e = <-errorsC:

@@ -74,7 +74,8 @@ export function clientDisplayName(id?:string|null):string {
  if(key==='opencode')return 'OpenCode';
  return String(id);
 }
-export function errorCodeDisplay(code?:string|null):string {
+export function errorCodeDisplay(code?:string|null,httpStatus?:number):string {
+ if(httpStatus===401||httpStatus===403)return '上游鉴权失败，请检查该服务商的 API Key';
  const raw=String(code||'').trim();
  if(!raw)return '—';
  const map:Record<string,string>={
@@ -91,6 +92,33 @@ export function errorCodeDisplay(code?:string|null):string {
   upstream_key_missing:'缺少 API Key',
  };
  return map[raw.toLowerCase()]||raw;
+}
+export function formatLatencyMs(ms?:number|null):string {
+ if(ms===undefined||ms===null||!Number.isFinite(ms))return '—';
+ if(ms<1000)return `${Math.round(ms)} ms`;
+ return `${(ms/1000).toFixed(1)} 秒`;
+}
+export function fillSeriesBuckets(buckets:SeriesBucket[],start:Date,end:Date,bucket:string):SeriesBucket[]{
+ if(!buckets.length||(bucket!=='day'&&bucket!=='hour'))return buckets;
+ const stepMs=bucket==='day'?86400000:3600000;
+ const byKey=new Map<number,SeriesBucket>();
+ for(const b of buckets){
+  const t=Math.floor(Date.parse(b.start)/stepMs)*stepMs;
+  if(Number.isFinite(t))byKey.set(t,b);
+ }
+ const first=Math.floor(start.getTime()/stepMs)*stepMs;
+ const last=Math.floor(end.getTime()/stepMs)*stepMs;
+ if(!Number.isFinite(first)||!Number.isFinite(last)||first>last)return buckets;
+ const maxSteps=90;
+ const totalSteps=Math.floor((last-first)/stepMs)+1;
+ const begin=totalSteps>maxSteps?last-(maxSteps-1)*stepMs:first;
+ const out:SeriesBucket[]=[];
+ for(let t=begin;t<=last;t+=stepMs){
+  const existing=byKey.get(t);
+  if(existing){out.push(existing);}
+  else{out.push({start:new Date(t).toISOString(),requests:0,succeeded:0,failed:0,input_tokens:0,cache_read_tokens:0,output_tokens:0,total_tokens:0});}
+ }
+ return out;
 }
 export function planKey(client:string,model:string,version:string,revision:number):string{return JSON.stringify([client,model,version.trim(),revision]);}
 export function canApplyPlan(plan:Plan|null,key:string,expectedKey:string,revision:number,now=Date.now()):boolean {

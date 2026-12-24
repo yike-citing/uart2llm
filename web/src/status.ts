@@ -24,8 +24,10 @@ export type LinkStatusInput = {
   isFresh: boolean;
   serviceConfigured: boolean;
   readyProtocols?: string[];
+  providerSummary?: string;
   maintenance: boolean;
   maxConcurrent?: number;
+  connectingPort?: string;
 };
 
 const toneRank: Record<Tone, number> = { ok: 0, neutral: 1, warn: 2, bad: 3 };
@@ -39,7 +41,7 @@ export function worstTone(tones: Tone[]): Tone {
  * its popover, the navigation dots and the overview checklist all read this,
  * so the console never shows four different wordings for the same state.
  */
-export function buildLinkStatus({ state, isFresh, serviceConfigured, readyProtocols = [], maintenance, maxConcurrent = 8 }: LinkStatusInput): LinkStatus {
+export function buildLinkStatus({ state, isFresh, serviceConfigured, readyProtocols = [], providerSummary, maintenance, maxConcurrent = 8, connectingPort = '' }: LinkStatusInput): LinkStatus {
   const device = object(state.device);
   const net = object(device.network);
   const llm = object(state.llm);
@@ -47,11 +49,21 @@ export function buildLinkStatus({ state, isFresh, serviceConfigured, readyProtoc
   const connected = Boolean(state.connected);
   const paired = Boolean(state.paired);
   const port = String(conn.port || '').trim();
+  const lastErr = String(conn.last_error || '');
+  const portMissing = /the system cannot find the file specified|cannot find the file|no such file/i.test(lastErr);
   const needsBoot = conn.claim_requires_boot === true;
 
   const serial: ChainSegment = connected
     ? { id: 'serial', label: '开发板串口', tone: 'ok', detail: `${port || '已连接'} · ${computerLinkLabel(state)}`, target: 'hardware' }
-    : { id: 'serial', label: '开发板串口', tone: 'bad', detail: port ? `${port} 未响应，点击重新连接` : '未连接开发板', target: 'hardware' };
+    : connectingPort
+      ? { id: 'serial', label: '开发板串口', tone: 'neutral', detail: `正在尝试与 ${connectingPort} 建立加密握手…`, target: 'hardware' }
+      : {
+          id: 'serial',
+          label: '开发板串口',
+          tone: portMissing ? 'warn' : 'bad',
+          detail: port ? (portMissing ? `上次使用的 ${port} 未插入，请选择当前端口` : `${port} 未响应，请检查固件或重试`) : '未连接开发板',
+          target: 'hardware',
+        };
 
   const pairing: ChainSegment = paired
     ? { id: 'pairing', label: '加密配对', tone: 'ok', detail: 'SRP + AES-GCM 端到端加密', target: 'hardware' }
@@ -87,7 +99,7 @@ export function buildLinkStatus({ state, isFresh, serviceConfigured, readyProtoc
         id: 'models',
         label: '模型服务',
         tone: 'ok',
-        detail: readyProtocols.length ? `${readyProtocols.map((p) => (p === 'anthropic' ? 'Anthropic' : 'OpenAI')).join(' + ')} 已就绪` : '已就绪',
+        detail: providerSummary || (readyProtocols.length ? `${readyProtocols.map((p) => (p === 'anthropic' ? 'Anthropic 协议' : 'OpenAI 兼容')).join(' + ')} 已就绪` : '已就绪'),
         target: 'providers',
       }
     : { id: 'models', label: '模型服务', tone: 'warn', detail: '尚未配置可用模型', target: 'providers' };

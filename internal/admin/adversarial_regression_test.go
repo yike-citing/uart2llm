@@ -284,4 +284,19 @@ func TestP0P1AdminSessionVersionConnectLogAndWebChatClientID(t *testing.T) {
 	if !strings.Contains(wLogs.Body.String(), "serial connect COM22") {
 		t.Fatalf("expected failed connect attempt in /logs, got %s", wLogs.Body.String())
 	}
+
+	// 4. Failed manual POST /connect port remains visible in GET /state even if
+	// Device.Status() later reports a stale disconnected port (e.g. from background reconnect).
+	wState := callAdmin(s, "GET", "/state", "", "admin-secret", "http://localhost:8766")
+	if !strings.Contains(wState.Body.String(), `"port":"COM22"`) {
+		t.Fatalf("expected GET /state connection.port to stay COM22 after failed manual connect, got %s", wState.Body.String())
+	}
+	wDisc := callAdmin(s, "POST", "/disconnect", `{}`, "admin-secret", "http://localhost:8766")
+	if wDisc.Code != http.StatusOK {
+		t.Fatalf("expected disconnect ok, got %d %s", wDisc.Code, wDisc.Body.String())
+	}
+	wStateAfter := callAdmin(s, "GET", "/state", "", "admin-secret", "http://localhost:8766")
+	if strings.Contains(wStateAfter.Body.String(), `"port":"COM22"`) {
+		t.Fatalf("expected POST /disconnect to clear manual connect failure port, got %s", wStateAfter.Body.String())
+	}
 }

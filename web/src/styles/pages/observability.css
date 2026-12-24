@@ -79,6 +79,28 @@
   font-size: var(--fs-md);
 }
 
+.u2-local-md {
+  max-height: 360px;
+  overflow-y: auto;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+}
+
+@media (max-width: 1180px) {
+  .u2-obs-table th,
+  .u2-obs-table td {
+    padding: 7px 6px;
+    font-size: 12px;
+  }
+  .u2-obs-table td .sub {
+    font-size: 11px;
+  }
+  .u2-obs-table .u2-err-text {
+    max-width: 110px;
+    line-height: 1.3;
+  }
+}
+
 @media (max-width: 980px) {
   .u2-split {
     grid-template-columns: 1fr;

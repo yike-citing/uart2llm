@@ -39,13 +39,69 @@
 
 .u2-mapping-table td:nth-child(2),
 .u2-mapping-table td:nth-child(3) {
-  min-width: 170px;
+  min-width: 120px;
+}
+
+.u2-mapping-table td:nth-child(2) .u2-input,
+.u2-mapping-table td:nth-child(3) .u2-input {
+  background: transparent;
+  border-color: transparent;
+  border-bottom: 1px dashed var(--border-strong);
+  border-radius: 4px 4px 0 0;
+  padding-left: 6px;
+  padding-right: 6px;
+}
+
+.u2-mapping-table td:nth-child(2) .u2-input:hover,
+.u2-mapping-table td:nth-child(3) .u2-input:hover {
+  border-color: var(--border-subtle);
+  background: var(--bg-inset);
+}
+
+.u2-mapping-table td:nth-child(2) .u2-input:focus,
+.u2-mapping-table td:nth-child(3) .u2-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-inset);
 }
 
 .u2-mapping-table th:last-child,
 .u2-mapping-table td:last-child {
   white-space: nowrap;
   width: 1%;
+}
+
+@media (max-width: 1180px) {
+  .u2-mapping-table th:nth-child(3),
+  .u2-mapping-table td:nth-child(3),
+  .u2-mapping-table th:nth-child(4),
+  .u2-mapping-table td:nth-child(4) {
+    display: none;
+  }
+  .u2-mapping-table td:nth-child(2) {
+    min-width: 210px;
+    max-width: 280px;
+  }
+  .u2-mapping-table th,
+  .u2-mapping-table td {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+.u2-mapping-sub {
+  display: none;
+}
+
+@media (max-width: 1180px) {
+  .u2-mapping-sub {
+    display: block;
+    padding: 0 6px;
+    font-size: var(--fs-xs);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .u2-mapping-table tr.u2-row-changed td:first-child {
@@ -58,13 +114,25 @@
 
 .u2-preset-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: var(--sp-2);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 680px) {
+  .u2-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .u2-preset-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .u2-preset-tile {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-inset);
   color: inherit;
@@ -72,7 +140,7 @@
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   transition:
     border-color var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease);

@@ -13,12 +13,22 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
   const [flow, setFlow] = useState(Boolean(u.config.host?.flow_control));
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [connectingPort, setConnectingPort] = useState('');
+  const globalConnecting = u.busyLabel?.startsWith('正在连接 ') ? u.busyLabel.slice('正在连接 '.length).trim() : '';
+  const activeConnPort = connectingPort || globalConnecting;
   const [connectDiag, setConnectDiag] = useState<{ port: string; kind: string; vid: string; raw: string; friendly: string } | null>(null);
   useUnsavedChanges(Boolean(password));
 
   const loadPorts = async () => {
     const res = await request('/ports');
-    if (Array.isArray(res)) setPorts(sortPortsRecommended(res as Obj[]));
+    if (Array.isArray(res)) {
+      const sorted = sortPortsRecommended(res as Obj[]);
+      setPorts(sorted);
+      setManualPort((prev) => {
+        if (prev && sorted.some((p) => String(p.name || '').toUpperCase() === prev.toUpperCase())) return prev;
+        return sorted[0]?.name ? String(sorted[0].name) : prev;
+      });
+    }
   };
 
   useEffect(() => {
@@ -35,6 +45,17 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
   const connected = Boolean(u.state.connected);
   const paired = Boolean(u.state.paired);
   const activePort = connected ? String(conn.port || '').trim().toUpperCase() : '';
+
+  useEffect(() => {
+    if (connected && paired) setConnectDiag(null);
+  }, [connected, paired]);
+
+  useEffect(() => {
+    const backendPort = String(conn.port || '').trim().toUpperCase();
+    if (connectDiag && backendPort && backendPort !== connectDiag.port.toUpperCase()) {
+      setConnectDiag(null);
+    }
+  }, [conn.port, connectDiag]);
 
   const defaultBaud = Number(u.config.host?.baud) > 0 ? Number(u.config.host?.baud) : 115200;
   const defaultFlow = Boolean(u.config.host?.flow_control);
@@ -55,26 +76,32 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
     const kind = String(meta?.kind || '');
     const vid = String(meta?.vid || '').toUpperCase();
     setConnectDiag(null);
-    await u.run(
-      async () => {
-        try {
-          const res = object(await request('/connect', 'POST', { port: clean, baud: baudRate, flow_control: flowControl }));
-          await u.reload();
-          if (res.connected !== true) {
-            const raw = String(res.last_error || '未收到开发板响应');
-            setConnectDiag({ port: clean, kind, vid, raw, friendly: explainError(raw) });
-            throw new Error(raw);
+    setConnectingPort(clean);
+    try {
+      await u.run(
+        async () => {
+          try {
+            const res = object(await request('/connect', 'POST', { port: clean, baud: baudRate, flow_control: flowControl }));
+            await u.reload();
+            if (res.connected !== true) {
+              const raw = String(res.last_error || '未收到开发板响应');
+              setConnectDiag({ port: clean, kind, vid, raw, friendly: explainError(raw) });
+              return;
+            }
+            setConnectDiag(null);
+            _notify('ok', `已连接 ${clean}。`);
+          } catch (err) {
+            const raw = err instanceof Error ? err.message : String(err);
+            setConnectDiag({ port: clean, kind, vid, raw, friendly: explainError(err) });
+            await u.reload().catch(() => {});
           }
-          setConnectDiag(null);
-        } catch (err) {
-          const raw = err instanceof Error ? err.message : String(err);
-          setConnectDiag({ port: clean, kind, vid, raw, friendly: explainError(err) });
-          throw err;
-        }
-      },
-      `已连接 ${clean}。`,
-      `正在连接 ${clean}`,
-    );
+        },
+        '',
+        `正在连接 ${clean}`,
+      );
+    } finally {
+      setConnectingPort('');
+    }
   };
 
   const disconnect = async () => {
@@ -127,19 +154,26 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
           </div>
         ) : (
           <div className="stack">
-            <EmptyState
-              icon="usb"
-              title="开发板未连接"
-              text="用数据线把 ESP32-S3 插到电脑上，然后在下方选择对应的串口；首次连接会自动完成加密配对。"
-            />
+            {activeConnPort ? (
+              <Banner tone="accent" icon="usb" title={`正在尝试连接 ${activeConnPort}`}>
+                正在与开发板建立加密握手，请稍候…
+              </Banner>
+            ) : (
+              <EmptyState
+                icon="usb"
+                title="开发板未连接"
+                text="用数据线把 ESP32-S3 插到电脑上，然后在下方选择对应的串口；首次连接会自动完成加密配对。"
+              />
+            )}
             {(() => {
-              const fallbackPort = String(conn.port || '').trim();
+              if (activeConnPort) return null;
+              const fallbackPort = String(conn.port || u.config.host?.serial_port || '').trim();
               const fallbackMeta = ports.find((p) => String(p.name || '').toUpperCase() === fallbackPort.toUpperCase());
               const diag =
                 connectDiag ||
                 (conn.last_error
                   ? {
-                      port: fallbackPort || '当前串口',
+                      port: fallbackPort || '上次串口',
                       kind: String(fallbackMeta?.kind || ''),
                       vid: String(fallbackMeta?.vid || '').toUpperCase(),
                       raw: String(conn.last_error),
@@ -147,10 +181,25 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
                     }
                   : null);
               if (!diag) return null;
-              const looksBlankEsp32 =
-                diag.kind === 'esp32_native_usb' ||
-                diag.vid === '303A' ||
-                /uart hello timed out|uart session closed/i.test(diag.raw);
+              let cleanRaw = diag.raw;
+              try {
+                const parsed = JSON.parse(diag.raw);
+                if (parsed?.error?.message) cleanRaw = String(parsed.error.message);
+              } catch {
+                /* keep raw */
+              }
+              const isMissingOldPort = /the system cannot find the file specified|cannot find the file/i.test(cleanRaw);
+              if (isMissingOldPort) {
+                return (
+                  <Banner tone="warn" icon="info" title={`上次使用的 ${diag.port} 当前未插入`}>
+                    请确认开发板数据线已插稳，并在下方「可用串口」中选择当前检测到的端口{ports[0]?.name ? `（推荐 ${String(ports[0].name)}）` : ''}。
+                  </Banner>
+                );
+              }
+              const isNativeEsp32 = diag.kind === 'esp32_native_usb' || diag.vid === '303A';
+              const isBridgePort = diag.kind === 'usb_uart_bridge';
+              const nativeAlt = ports.find((p) => (p.kind === 'esp32_native_usb' || String(p.vid || '').toUpperCase() === '303A') && String(p.name || '').toUpperCase() !== diag.port.toUpperCase());
+              const looksBlankEsp32 = isNativeEsp32 || /uart hello timed out|uart session closed/i.test(cleanRaw);
               return (
                 <Banner
                   tone="bad"
@@ -158,7 +207,12 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
                   title={`未能完成固件握手（${diag.port}）`}
                   actions={
                     <>
-                      {looksBlankEsp32 && (
+                      {nativeAlt && isBridgePort && (
+                        <button type="button" className="u2-btn primary sm" disabled={u.blocked} onClick={() => void connectTo(String(nativeAlt.name))}>
+                          改连 {String(nativeAlt.name)}（原生 USB）
+                        </button>
+                      )}
+                      {looksBlankEsp32 && !(nativeAlt && isBridgePort) && (
                         <button type="button" className="u2-btn primary sm" onClick={() => onGoTab('firmware')}>
                           去空板一键刷机
                         </button>
@@ -170,13 +224,28 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
                   }
                 >
                   <div className="stack-xs">
-                    <span>{diag.friendly}</span>
-                    {looksBlankEsp32 && (
+                    <span>{isNativeEsp32 ? '已识别到 ESP32-S3 原生 USB 芯片，但未收到本程序固件握手。' : diag.friendly}</span>
+                    {isNativeEsp32 ? (
                       <span className="u2-hint">
-                        排查建议：已识别到 ESP32-S3 芯片，但未收到本程序固件握手。如果是全新开发板（或刷过其他程序），请点击「去空板一键刷机」写入内置固件；若已刷入固件，请重新插拔数据线后再试。
+                        排查建议：如果是全新开发板（或刷过其他程序），请点击「去空板一键刷机」写入内置固件；若已刷入固件，请重新插拔数据线后再试。
                       </span>
-                    )}
-                    <span className="u2-hint mono">原始信息：{diag.raw}</span>
+                    ) : isBridgePort && nativeAlt ? (
+                      <span className="u2-hint">
+                        排查建议：当前端口是通用 USB 转串口桥接芯片（并非原生 USB）。检测到板载原生 USB 口 {String(nativeAlt.name)}，建议优先改连 {String(nativeAlt.name)}；若确实需要使用串口桥接口，请确认开发板已刷入通用固件且 RX/TX 未被占用。
+                      </span>
+                    ) : looksBlankEsp32 ? (
+                      <span className="u2-hint">
+                        排查建议：此端口未能完成固件握手，请确认它确实连接了已刷入 UART2LLM 固件的 ESP32-S3 开发板，或前往「固件与维护」执行空板一键刷机。
+                      </span>
+                    ) : null}
+                    <span className="u2-hint mono">
+                      详情：
+                      {/uart session closed/i.test(cleanRaw)
+                        ? `串口会话已关闭，未收到开发板固件应答（${cleanRaw}）`
+                        : /uart hello timed out/i.test(cleanRaw)
+                          ? `等待开发板握手响应超时（${cleanRaw}）`
+                          : cleanRaw}
+                    </span>
                   </div>
                 </Banner>
               );
@@ -185,13 +254,13 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
         )}
       </Card>
 
-      {!connected && (
+      {!connected && !connectDiag && !conn.last_error && (
         <Banner
           tone="accent"
           icon="flash"
           title="新开发板还没有刷过固件？"
           actions={
-            <button type="button" className="u2-btn sm primary" onClick={() => onGoTab('firmware')}>
+            <button type="button" className="u2-btn sm" onClick={() => onGoTab('firmware')}>
               空板一键刷机
             </button>
           }
@@ -202,7 +271,7 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
 
       <Card
         title="可用串口"
-        sub={`检测到 ${ports.length} 个串口；双口开发板请优先连接板面印有「USB」字样的接口（免驱、高速直连）。`}
+        sub={`检测到 ${ports.length} 个串口；双口开发板请优先连接板面印有「USB」字样的接口。`}
         actions={
           <button type="button" className="u2-btn sm" disabled={u.blocked} onClick={() => void u.run(loadPorts, '串口列表已更新。', '正在扫描串口')}>
             <V2Icon name="refresh" size={14} />
@@ -210,13 +279,17 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
           </button>
         }
       >
+        {ports.filter((p) => p.kind === 'esp32_native_usb').length >= 2 && (
+          <p className="u2-hint">检测到多个原生 USB 口：不确定哪个是目标板时，可拔插一下开发板再点「扫描」，消失再出现的即为目标端口。</p>
+        )}
         {ports.length === 0 ? (
           <EmptyState compact text="暂未检测到串口设备，请确认 USB 数据线已插稳后点击「扫描」。" />
         ) : (
           <div className="stack-sm" role="list">
-            {ports.map((p) => {
+            {ports.map((p, idx) => {
               const name = String(p.name || '');
               const current = Boolean(activePort) && name.toUpperCase() === activePort;
+              const isTopRecommended = idx === 0 && Boolean(p.recommended);
               return (
                 <div key={name} role="listitem" className={`u2-row-item ${current ? 'active' : ''}`}>
                   <div className="u2-row-item-main">
@@ -227,7 +300,7 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
                       <span className="u2-row-item-title">
                         <span className="mono">{name}</span>
                         <Badge tone="accent">{portKindLabel(p)}</Badge>
-                        {p.recommended && <Badge tone="ok">推荐</Badge>}
+                        {isTopRecommended && <Badge tone="ok">推荐</Badge>}
                         {current && (
                           <Badge tone="ok" dot>
                             当前
@@ -238,8 +311,13 @@ export function HardwareLink({ ui: u, notify: _notify, onGoTab }: { ui: UIContex
                     </div>
                   </div>
                   <div className="u2-row-item-actions">
-                    <button type="button" className={`u2-btn sm ${current ? '' : 'primary'}`} disabled={u.blocked} onClick={() => void connectTo(name)}>
-                      {current ? '重新连接' : connected ? '切换到此端口' : '连接'}
+                    <button
+                      type="button"
+                      className={`u2-btn sm ${!current && isTopRecommended ? 'primary' : ''}`}
+                      disabled={u.blocked || Boolean(activeConnPort)}
+                      onClick={() => void connectTo(name)}
+                    >
+                      {activeConnPort && activeConnPort.toUpperCase() === name.toUpperCase() ? '连接中…' : current ? '重新连接' : connected ? '切换到此端口' : '连接此端口'}
                     </button>
                   </div>
                 </div>

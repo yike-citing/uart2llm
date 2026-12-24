@@ -146,7 +146,7 @@ function App() {
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [feed, setFeed] = useState('正在建立实时遥测…');
+  const [feed, setFeed] = useState('正在连接后台服务…');
   const [feedExhausted, setFeedExhausted] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [error, setError] = useState('');
@@ -159,12 +159,25 @@ function App() {
   const [unlocking, setUnlocking] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastId = useRef(1);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const notify = useCallback((kind: 'ok' | 'bad', text: string) => {
     const id = toastId.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, kind, text }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), kind === 'bad' ? 8000 : 4500);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToasts([{ id, kind, text }]);
+    toastTimer.current = setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+      toastTimer.current = null;
+    }, kind === 'bad' ? 4200 : 3200);
   }, []);
+
+  useEffect(() => {
+    if (toastTimer.current) {
+      clearTimeout(toastTimer.current);
+      toastTimer.current = null;
+    }
+    setToasts([]);
+  }, [page]);
 
   const lastState = useRef<Obj>({});
   const sampleInterval = useRef(1000);
@@ -269,7 +282,7 @@ function App() {
     const recovery = new EventRecovery(() => {
       if (alive) {
         setFeedExhausted(true);
-        setFeed('实时推送已中断（已重试 5 次）');
+        setFeed('实时状态更新已中断');
       }
     });
 
@@ -278,7 +291,7 @@ function App() {
       try {
         accept(JSON.parse(e.data));
       } catch {
-        setFeed('遥测格式异常，等待下一次快照');
+        setFeed('等待下一次状态更新');
       }
     };
 
@@ -305,7 +318,7 @@ function App() {
           })
           .catch(recover);
       });
-      if (retryNumber !== null) setFeed(`遥测中断，正在重连 (${retryNumber}/5)`);
+      if (retryNumber !== null) setFeed(`后台连接中断，正在重连 (${retryNumber}/5)`);
     };
 
     const subscribe = () => {
@@ -317,7 +330,7 @@ function App() {
       stream.onmessage = receive;
       stream.onopen = () => {
         if (alive) {
-          setFeed('实时遥测在线');
+          setFeed('后台运行正常');
           recovery.opened();
         }
       };
@@ -432,11 +445,22 @@ function App() {
   const actualListen = config.effective_listeners?.api_listen;
   const baseURL = actualListen ? `http://${actualListen}/v1` : '';
 
+  const catalogObj = object(config.provider_catalog);
+  const catProviders = Array.isArray(catalogObj.providers) ? (catalogObj.providers as Obj[]) : [];
+  const catMappings = Array.isArray(catalogObj.model_mappings) ? (catalogObj.model_mappings as Obj[]) : [];
+  const readyProviderCount = catProviders.filter((p) => p.enabled !== false && p.ready === true).length;
+  const enabledModelCount = catMappings.filter((m) => m.enabled !== false).length;
+  const providerSummary =
+    catalogObj.mode === 'mapped' && (readyProviderCount > 0 || enabledModelCount > 0)
+      ? `已启用 ${readyProviderCount} 家服务商 · ${enabledModelCount} 个模型`
+      : undefined;
+
+  const connectingPort = busyLabel.startsWith('正在连接 ') ? busyLabel.slice('正在连接 '.length).trim() : '';
   const linkStatus = useMemo(
-    () => buildLinkStatus({ state, isFresh, serviceConfigured, readyProtocols, maintenance, maxConcurrent }),
+    () => buildLinkStatus({ state, isFresh, serviceConfigured, readyProtocols, providerSummary, maintenance, maxConcurrent, connectingPort }),
     // readyProtocols is derived from config; join keeps the memo key stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, isFresh, serviceConfigured, readyProtocols.join(','), maintenance, maxConcurrent],
+    [state, isFresh, serviceConfigured, readyProtocols.join(','), providerSummary, maintenance, maxConcurrent, connectingPort],
   );
   const tones = navTones(linkStatus);
   const psramFree = number(d.memory?.psram_free);
@@ -511,15 +535,17 @@ function App() {
     busyLabel,
   };
 
-  const deviceTone = worstTone(linkStatus.segments.filter((s) => s.id === 'serial' || s.id === 'pairing' || s.id === 'uplink').map((s) => (s.tone === 'neutral' ? 'warn' : s.tone)));
+  const deviceTone = !state.connected && connectingPort
+    ? 'neutral'
+    : worstTone(linkStatus.segments.filter((s) => s.id === 'serial' || s.id === 'pairing' || s.id === 'uplink').map((s) => (s.tone === 'neutral' ? 'warn' : s.tone)));
   const showCellularRow = Boolean(state.connected && (Boolean(deviceConfig['cellular.enabled']) || capabilities.device?.cellular?.supported === true));
   const deviceCard = {
     tone: deviceTone,
-    title: state.connected ? `ESP32-S3 · ${conn.port || '已连接'}` : 'ESP32-S3 未连接',
+    title: state.connected ? `ESP32-S3 · ${conn.port || '已连接'}` : connectingPort ? `正在连接 ${connectingPort}…` : 'ESP32-S3 未连接',
     rows: [
       ['链路', state.connected ? (kind === 'USB' ? '原生 USB' : kind) : '—'],
       ['设备 IP', isFresh && net.address ? String(net.address) : '—'],
-      ['空闲 PSRAM', isFresh && psramFree !== null ? bytes(psramFree) : '—'],
+      ['板载内存空闲', isFresh && psramFree !== null ? bytes(psramFree) : '—'],
       ...(showCellularRow ? ([['4G 备份', cellStatus.label.replace(/^4G /, '')]] as [string, string][]) : []),
     ] as [string, string][],
   };
@@ -550,6 +576,7 @@ function App() {
     <div className="u2-app">
       <TopBar
         status={connected ? linkStatus : null}
+        routeKey={page}
         busyLabel={busyLabel}
         paused={Boolean(llm.paused)}
         canControl={connected}
@@ -561,8 +588,8 @@ function App() {
         onRefresh={() => void run(reload, '状态与配置已同步。', '正在同步状态')}
       />
 
-      <div className="u2-body">
-        <NavRail page={page} disabled={!connected} tones={connected ? tones : {}} device={deviceCard} onNavigate={navigate} />
+      <div className={`u2-body${!connected ? ' u2-body--gate' : ''}`}>
+        {connected && <NavRail page={page} disabled={false} tones={tones} device={deviceCard} onNavigate={navigate} />}
 
         <main className="u2-main">
           {!connected ? (
@@ -671,14 +698,14 @@ function App() {
                   <Banner
                     tone="warn"
                     icon="pulse"
-                    title="实时遥测已中断"
+                    title="实时状态更新已中断"
                     actions={
                       <button type="button" className="u2-btn sm" disabled={loading} onClick={() => setAttempt((a) => a + 1)}>
                         重新连接
                       </button>
                     }
                   >
-                    已自动重试 5 次，当前显示的是最后一次快照。
+                    已自动重试 5 次，当前显示的是最后一次状态。
                   </Banner>
                 )}
 
@@ -713,16 +740,16 @@ function App() {
               <footer className="u2-footer">
                 <span className="row">
                   <span className={`u2-dot ${isFresh ? 'ok' : ''}`} />
-                  {feed} · 快照 {state.sampled_at ? new Date(String(state.sampled_at)).toLocaleTimeString('zh-CN') : '—'}
+                  {feed} · 更新于 {state.sampled_at ? new Date(String(state.sampled_at)).toLocaleTimeString('zh-CN') : '—'}
                 </span>
-                <span>本机回环管理界面 · 关闭网页不影响后台代理继续运行</span>
+                <span>仅本机可访问 · 关闭网页不影响后台运行</span>
               </footer>
             </>
           )}
         </main>
       </div>
 
-      <ToastStack toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))} />
+      <ToastStack toasts={toasts} noRail={!connected} onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))} />
     </div>
   );
 }

@@ -176,12 +176,14 @@ func (g *Gateway) finishLedger(l *requestLedger, o *observation, cancelled bool)
 		ms := float64(o.firstByte) / float64(time.Millisecond)
 		r.FirstByteMS = &ms
 	}
-	if o.firstOutput > 0 {
-		ttft := float64(o.firstOutput) / float64(time.Millisecond)
-		r.TTFTMS = &ttft
-	} else if r.FirstByteMS != nil && o.generation && o.upstreamAttempted {
-		ttft := *r.FirstByteMS
-		r.TTFTMS = &ttft
+	if o.status >= 200 && o.status < 300 {
+		if o.firstOutput > 0 {
+			ttft := float64(o.firstOutput) / float64(time.Millisecond)
+			r.TTFTMS = &ttft
+		} else if r.FirstByteMS != nil && o.generation && o.upstreamAttempted {
+			ttft := *r.FirstByteMS
+			r.TTFTMS = &ttft
+		}
 	}
 	l.request.mu.Lock()
 	var metadata struct {
