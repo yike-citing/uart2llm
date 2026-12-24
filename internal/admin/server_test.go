@@ -57,6 +57,10 @@ func testAdmin(t *testing.T) *Server {
 	}
 	secrets := &credentials.Memory{}
 	g := &gateway.Gateway{Config: c.Get, Key: func() (string, error) { return secrets.Get("upstream-key") }, ResponsesKey: func() (string, error) { return secrets.Get("responses-key") }, AnthropicKey: func() (string, error) { return secrets.Get("anthropic-key") }}
+	t.Cleanup(func() {
+		g.InvalidateOpenAIDiscovery()
+		_ = g.Pause()
+	})
 	s := New(c, secrets, fakeDevice{}, g, "admin-secret")
 	s.refresh(context.Background())
 	return s

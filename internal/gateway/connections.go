@@ -2,10 +2,13 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"time"
 )
+
+var errDialerNotConfigured = errors.New("device dialer is not configured")
 
 // requestConnections owns all dials and raw tunnels of one HTTP request.
 // Cancelling a request also covers a Dialer that returns a connection late.
@@ -38,6 +41,9 @@ func (r *requestConnections) dial(ctx context.Context, network, address string) 
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	defer cancel()
+	if r.dialer == nil {
+		return nil, errDialerNotConfigured
+	}
 	c, err := r.dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err

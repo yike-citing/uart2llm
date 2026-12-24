@@ -117,6 +117,9 @@ func (p *upstreamPool) transport(d Dialer, key poolKey) *http.Transport {
 			}
 			deadline := time.Now().Add(dialWait)
 			for {
+				if d == nil {
+					return nil, errDialerNotConfigured
+				}
 				dialCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 				c, err := d.DialContext(dialCtx, network, address)
 				cancel()

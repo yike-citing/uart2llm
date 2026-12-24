@@ -736,6 +736,9 @@ func (g *Gateway) probeOpenAIPath(ctx context.Context, cfg config.Host, key, pat
 }
 
 func (g *Gateway) probeOpenAIPathHeaders(ctx context.Context, cfg config.Host, key, path string, headers map[string]string) (string, int) {
+	if g == nil || g.Dialer == nil {
+		return "network", 0
+	}
 	if g.UserPaused() {
 		return "paused", 0
 	}

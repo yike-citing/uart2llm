@@ -300,3 +300,24 @@ func TestP0P1AdminSessionVersionConnectLogAndWebChatClientID(t *testing.T) {
 		t.Fatalf("expected POST /disconnect to clear manual connect failure port, got %s", wStateAfter.Body.String())
 	}
 }
+
+func TestProviderCredentialsDiscoveryWithNilDialerDoesNotPanic(t *testing.T) {
+	s := testAdmin(t)
+	if s.Gateway.Dialer != nil {
+		t.Fatalf("expected nil dialer in testAdmin")
+	}
+	rawProviders := json.RawMessage(`[{"id":"p1","display_name":"Provider 1","base_url":"https://provider.example/v1","credential_ref":"provider-p1","enabled":true,"protocol":"openai","timeout_seconds":30}]`)
+	if _, err := s.Config.Update(map[string]json.RawMessage{"providers": rawProviders}); err != nil {
+		t.Fatal(err)
+	}
+	w := callAdmin(s, "POST", "/provider-credentials", `{"provider_id":"p1","key":"sk-test-nil-dialer-123456"}`, "admin-secret", "http://localhost:8766")
+	if w.Code != http.StatusOK {
+		t.Fatalf("provider-credentials status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Wait past the 300ms background discovery delay to ensure nil Dialer never panics.
+	time.Sleep(400 * time.Millisecond)
+	wState := callAdmin(s, "GET", "/state", "", "admin-secret", "http://localhost:8766")
+	if wState.Code != http.StatusOK {
+		t.Fatalf("GET /state after delayed discovery status=%d body=%s", wState.Code, wState.Body.String())
+	}
+}

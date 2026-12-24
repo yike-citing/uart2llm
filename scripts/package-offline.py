@@ -5,12 +5,19 @@ from pathlib import Path, PurePosixPath
 import zipfile
 
 
+TOP_LEVEL_FILES = (
+    'uart2llm-agent-windows-x64.exe',
+    'uart2llm-cli.exe',
+    'QUICKSTART.txt',
+    'LICENSES.txt',
+    'README.md',
+)
 ARCHIVES = {
     'uart2llm-device-tools-windows-x64.zip': 'device-tools',
     'uart2llm-firmware-uart.zip': 'firmware/uart',
     'uart2llm-firmware-usb-validation.zip': 'firmware/usb-validation',
 }
-REQUIRED = {
+REQUIRED = set(TOP_LEVEL_FILES) | {
     'device-tools/tools/esptool.exe',
     'device-tools/tools/provision-device.exe',
     'device-tools/source/packaging/sources/esptool-5.4.0.tar.gz',
@@ -24,7 +31,7 @@ for transport in ('uart', 'usb-validation'):
 
 def package(assets):
     files = {}
-    for name in ('uart2llm-agent-windows-x64.exe', 'LICENSES.txt', 'README.md'):
+    for name in TOP_LEVEL_FILES:
         files[name] = (assets / name).read_bytes()
     for archive, prefix in ARCHIVES.items():
         with zipfile.ZipFile(assets / archive) as source:

@@ -18,7 +18,7 @@ class OfflinePackageTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.assets = Path(self.tmp.name)
-        for name in ('uart2llm-agent-windows-x64.exe', 'LICENSES.txt', 'README.md'):
+        for name in module.TOP_LEVEL_FILES:
             (self.assets / name).write_bytes(b'test fixture')
         for archive, prefix in module.ARCHIVES.items():
             names = sorted(name[len(prefix) + 1:] for name in module.REQUIRED if name.startswith(prefix + '/'))
@@ -40,6 +40,8 @@ class OfflinePackageTests(unittest.TestCase):
             for line in output.read('uart2llm/SHA256SUMS').decode().splitlines():
                 digest, name = line.split('  ', 1)
                 self.assertEqual(digest, hashlib.sha256(output.read('uart2llm/' + name)).hexdigest())
+            self.assertIn('uart2llm/uart2llm-cli.exe', output.namelist())
+            self.assertIn('uart2llm/QUICKSTART.txt', output.namelist())
             self.assertTrue(all('uart2llm/' + name in output.namelist() for name in module.REQUIRED))
 
     def test_missing_tools_rejected(self):
